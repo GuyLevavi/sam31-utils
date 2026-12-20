@@ -60,7 +60,7 @@ bash make_shards.sh ./sam31_kit ./sam31_shards 50     # 50 MB shards (base64 add
 bash reassemble.sh ~/sam31        # verifies every shard and the tar; keeps symlinks
 cd ~/sam31/sam31_kit
 uv venv --python /usr/bin/python3.12 .venv     # isolated: NO --system-site-packages; prefer a non-Nix python
-UV_LINK_MODE=copy uv sync --offline --frozen
+UV_LINK_MODE=copy uv sync --offline --frozen --all-groups     # + train (sam3 fine-tune) and search (PE-Core) groups
 source sam31_env.fish             # fish (bash: source sam31_env.sh)
 .venv/bin/python check_env.py
 ```
@@ -104,7 +104,7 @@ Do this only after C passes.
    # (use a VIRTUAL repo if it should also serve future PyPI packages)
    export UV_INDEX_ARTIFACTORY_USERNAME=$ART_USER UV_INDEX_ARTIFACTORY_PASSWORD=$ART_TOKEN
    uv lock                                   # resolves only from Artifactory
-   uv venv --python /usr/bin/python3.12 .venv && UV_LINK_MODE=copy uv sync --frozen
+   uv venv --python /usr/bin/python3.12 .venv && UV_LINK_MODE=copy uv sync --frozen --all-groups
    # FFmpeg: download + untar from GENERIC_REPO next to the project, then:
    set -gx SAM31_FFMPEG_DIR ~/sam31-art/ffmpeg-7.1.1     # fish
    .venv/bin/python check_env.py

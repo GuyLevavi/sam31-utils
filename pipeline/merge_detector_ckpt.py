@@ -10,6 +10,10 @@ is untouched, for sam31_video.py --checkpoint / the labeler's SAM31_CHECKPOINT_P
   python merge_detector_ckpt.py --base models/sam3.1_multiplex.pt \\
       --trained logs/ir_v1/checkpoints/checkpoint.pt --out models/sam3.1_ir_v1.pt
 
+Checked on CPU against sam3 @ 31cb7e6 with random weights: 1130 of the image model's 1134 tensors land on a
+same-shaped detector.* key of the 3.1 model. The other 4 (backbone.vision_backbone.convs.3, a neck level the video
+detector does not have) are reported as "not in base" and dropped; the 3.1 model's extra RoPE buffers stay as they are.
+
 It refuses to write when fewer than --min-match of the trained tensors find a same-shaped detector.* key
 (wrong checkpoint pair), and lists what was skipped. Keys only in the base (e.g. multiplex-specific heads) stay.
 If the vision backbone was trained (no --freeze-backbone), the tracker now sees different features: expect
@@ -67,7 +71,10 @@ def merge(base, trained, skip_prefixes=(), shape=lambda t: tuple(t.shape)):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--base", required=True, help="SAM 3.1 multiplex checkpoint (.pt)")
-    p.add_argument("--trained", required=True, help="fine-tuned image-model checkpoint from sam3/train")
+    p.add_argument("--trained", help="fine-tuned image-model checkpoint from sam3/train")
+    p.add_argument("--remap-only", action="store_true",
+                   help="just write --base with OSS key names (detector./tracker.), e.g. as the fine-tune's init "
+                        "checkpoint: the image model only loads detector.* keys and does no remapping itself")
     p.add_argument("--out", required=True)
     p.add_argument("--skip-prefix", action="append", default=[], help="trained keys to leave as in base")
     p.add_argument("--min-match", type=float, default=0.9)
@@ -77,6 +84,12 @@ def main(argv=None):
     base_raw = torch.load(a.base, map_location="cpu", weights_only=True)
     wrapped = isinstance(base_raw, dict) and "model" in base_raw and isinstance(base_raw["model"], dict)
     base, remapped = remap_base(base_raw["model"] if wrapped else base_raw)
+    if a.remap_only:
+        print("keys remapped" if remapped else "keys already use detector./tracker. names", f"-> {a.out}")
+        torch.save({"model": base} if wrapped else base, a.out)
+        return
+    if not a.trained:
+        sys.exit("--trained is required (or --remap-only)")
     trained = strip_prefix(torch.load(a.trained, map_location="cpu", weights_only=False))
     merged, rep = merge(base, trained, tuple(a.skip_prefix))
     print(f"trained tensors {rep['trained']}, replaced {rep['replaced']} ({rep['match_frac']:.1%}), "

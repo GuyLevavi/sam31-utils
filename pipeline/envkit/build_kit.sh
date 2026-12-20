@@ -26,7 +26,7 @@ rm -f "$OUT/pyproject.toml" "$OUT/uv.lock" "$OUT/sam31_env.sh" "$OUT/install.sh"
 echo "== 2. online lock (pytorch cu128 index for torch/torchvision, PyPI for the rest)"
 cp "$HERE/pyproject.build.toml" "$OUT/pyproject.toml"
 (cd "$OUT" && uv lock)
-(cd "$OUT" && uv export --frozen --no-hashes --no-header --no-annotate --no-emit-project \
+(cd "$OUT" && uv export --frozen --all-groups --no-hashes --no-header --no-annotate --no-emit-project \
    --format requirements-txt -o requirements-lock.txt)
 grep -E '^(torch|torchvision|triton|numpy|torchcodec|flash-attn-3)==' "$OUT/requirements-lock.txt"
 
@@ -36,7 +36,12 @@ PLAT=(--only-binary=:all: --no-deps --python-version 3.12 --implementation cp
       --platform manylinux_2_28_x86_64 --platform manylinux_2_27_x86_64 --platform manylinux_2_26_x86_64 --platform manylinux_2_25_x86_64 --platform manylinux_2_24_x86_64 --platform manylinux_2_23_x86_64 --platform manylinux_2_22_x86_64 --platform manylinux_2_21_x86_64 --platform manylinux_2_20_x86_64 --platform manylinux_2_19_x86_64 --platform manylinux_2_18_x86_64 --platform manylinux_2_17_x86_64 --platform manylinux_2_16_x86_64 --platform manylinux_2_15_x86_64 --platform manylinux_2_14_x86_64 --platform manylinux_2_13_x86_64 --platform manylinux_2_12_x86_64 --platform manylinux_2_11_x86_64 --platform manylinux_2_10_x86_64 --platform manylinux_2_9_x86_64 --platform manylinux_2_8_x86_64 --platform manylinux_2_7_x86_64 --platform manylinux_2_6_x86_64 --platform manylinux_2_5_x86_64 --platform manylinux2014_x86_64 --platform manylinux2010_x86_64 --platform manylinux1_x86_64 --platform any)
 # Local-only packages are NOT downloaded: PyPI has an unrelated sam3 0.1.0 (no BPE asset,
 # numpy==1.26) and the cu128 index has torchcodec 0.11.1+cu128; pip would pick those.
-grep -vE '^(sam3|torchcodec|flash-attn-3|iopath)==' "$OUT/requirements-lock.txt" > "$OUT/.req-download.txt"
+# fvcore and antlr4-python3-runtime (hydra's) are sdist-only on PyPI: build their pure-Python wheels instead
+SDIST_ONLY='fvcore|antlr4-python3-runtime'
+grep -vE "^(sam3|torchcodec|flash-attn-3|iopath|$SDIST_ONLY)==" "$OUT/requirements-lock.txt" > "$OUT/.req-download.txt"
+grep -E "^($SDIST_ONLY)==" "$OUT/requirements-lock.txt" | sed 's/ ;.*//' | while read -r req; do
+  python3 -m pip wheel -q --no-deps "$req" -w "$OUT/wheelhouse"
+done
 python3 -m pip download "${PLAT[@]}" \
   --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cu128 \
   -r "$OUT/.req-download.txt" -d "$OUT/wheelhouse"
@@ -74,7 +79,8 @@ EOF
 echo "== 6. smoke test: clean venv, offline sync, imports (no GPU needed)"
 T="$(mktemp -d)"
 cp -r "$OUT/pyproject.toml" "$OUT/uv.lock" "$T/" && ln -s "$OUT/wheelhouse" "$T/wheelhouse"
-(cd "$T" && uv venv -q --python 3.12 .venv && UV_LINK_MODE=copy uv sync --offline --frozen -q)
+(cd "$T" && uv venv -q --python 3.12 .venv && UV_LINK_MODE=copy uv sync --offline --frozen --all-groups -q)
+"$T/.venv/bin/python" -c "import hydra, submitit, torchmetrics, fvcore.common.param_scheduler, torch.utils.tensorboard, open_clip, faiss; print('train + search groups import ok')"
 SAM31_FFMPEG_DIR="$OUT/ffmpeg-7.1.1" "$T/.venv/bin/python" -c "
 import sys; sys.path.insert(0, '$OUT/scripts'); import ffmpeg_preload; ffmpeg_preload.preload()
 import torch, torchvision, numpy, sam3, torchcodec, cv2, pandas

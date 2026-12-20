@@ -17,10 +17,12 @@ The tool survey and license red flags are in the [adaptation and distillation su
 ```fish
 # SAM venv (offline kit built on the PC with pipeline/envkit/build_kit.sh, sharded, reassembled on the pod)
 bash reassemble.sh ~/sam31; cd ~/sam31/sam31_kit
-uv venv --python /usr/bin/python3.12 .venv; and env UV_LINK_MODE=copy uv sync --offline --frozen
+uv venv --python /usr/bin/python3.12 .venv; and env UV_LINK_MODE=copy uv sync --offline --frozen --all-groups
 source sam31_env.fish; .venv/bin/python check_env.py
-# pipeline code (tools/assemble_pipeline.sh on the PC) next to it; PE-Core extras into the same venv
-uv pip install --python .venv/bin/python --no-index --find-links ~/sam31_pipeline/wheels open_clip_torch faiss-cpu
+# --all-groups adds the optional groups: train (sam3 fine-tuning) and search (PE-Core open_clip + faiss).
+# A kit built before these groups existed: use the PE-Core wheels instead,
+#   uv pip install --python .venv/bin/python --no-index --find-links ~/sam31_pipeline/wheels open_clip_torch faiss-cpu
+# pipeline code (tools/assemble_pipeline.sh on the PC) goes next to it
 # labeler (tools/assemble_kit.sh on the PC): see kit/README_POD.md
 bash ~/label_ui/label_ui_kit/scripts/install.sh; and bash ~/label_ui/label_ui_kit/scripts/start_primary.sh
 ```
@@ -92,9 +94,15 @@ python pipeline/sam31_video.py ... --checkpoint models/sam3.1_ir_v1.pt --out run
 
 - Meta's training code fine-tunes the SAM 3 **image** detector on COCO folders; the 3.1 video model reuses the same
   detector under `detector.*`, so the merged checkpoint keeps the 3.1 tracker untouched. `--freeze-backbone` keeps the
-  features the tracker sees unchanged. Training needs `pip install -e ".[train]"` extras in the SAM venv
-  (not in the offline kit yet).
-- Not run on a GPU yet: check the merge report (≥ 90 % of tensors must match) and compare step 4 before/after.
+  features the tracker sees unchanged. Training needs the kit's `train` group (`uv sync ... --group train`:
+  hydra-core, submitit, torchmetrics, fvcore, tensorboard), which kits built from this repo include.
+- Checked on CPU against sam3 @ 31cb7e6 with random weights (`pipeline/tests/test_sam3_integration.py`): the
+  generated config composes in sam3's hydra setup and its dataset loads our COCO folder; the image model initialised
+  from a 3.1 checkpoint misses only one neck level (`convs.3`, starts random and is dropped again by the merge);
+  the merged checkpoint loads into the 3.1 predictor with the trained detector and the original tracker.
+- Not run on a GPU yet: an actual training run, and whether the fine-tuned detector improves step 4.
+- If the base checkpoint uses the old internal key names (`sam3_model.*`), the image model loads nothing from it:
+  `merge_detector_ckpt.py --base old.pt --remap-only --out init.pt` and pass `--checkpoint init.pt`.
 - The labeler can use the merged checkpoint too: `SAM_CKPT=models/sam3.1_ir_v1.pt bash scripts/start_primary.sh`.
 
 ## 6. Distill (Phase 3, RQ4/RQ5, gate G2)

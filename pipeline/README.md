@@ -66,6 +66,8 @@ python pe_embed.py cluster --index idx --kind frames --k 40 --out clusters
   off by a frame / empty on MPEG-TS). Verified frame-exact on h264/HEVC MP4, 29.97 fps, long GOP, TS.
 - `vidio.probe` uses `ffprobe -count_packets` (reads the whole file: exact but slow on multi-hour video).
 - Box/click prompts apply only to the chunk containing `--prompt-frame`; with `--shots`, click tracks end at the next shot.
+- `tests/test_sam3_integration.py`: opt-in (`SAM3_INTEGRATION=1`) CPU check against the real sam3 code: training config
+  composes, dataset loads, checkpoint init + merge roundtrip.
 - `tests/test_adapt_tools.py`: CPU tests for gt_io / eval_pseudo / sam3_ft_prep / merge_detector_ckpt (needs numpy, opencv, ffmpeg).
 - `tests/`: `make_testdata.sh` (synthetic RGB/IR/palette clip), `run_cli_cpu.py` + `cpu_shim.py`
   (SAM 3.1 plumbing on CPU, random weights), `test_multitext_cpu.py`. CPU testing needs `triton` and

@@ -9,6 +9,7 @@ GPU and FA3 checks are SKIP without CUDA unless --require-gpu is given.
 """
 import argparse
 import importlib
+import importlib.util
 import os
 import subprocess
 import sys
@@ -168,6 +169,20 @@ def main():
                     f"(HF_HOME={os.environ.get('HF_HOME', '~/.cache/huggingface')})")
         return f"{p} ({os.path.getsize(p) / 2**30:.2f} GiB)"
     check("checkpoint", ckpt)
+
+    # --- optional groups (uv sync --all-groups): WARN, not FAIL, when absent
+    def group(mods, name):
+        def fn():
+            missing = [m for m in mods if importlib.util.find_spec(m.split(".")[0]) is None]
+            if missing:
+                return ("WARN", f"{', '.join(missing)} missing: uv sync --offline --frozen --group {name}")
+            for m in mods:
+                importlib.import_module(m)
+            return ", ".join(mods)
+        return fn
+    check("group train", group(["hydra", "omegaconf", "submitit", "torchmetrics",
+                                "fvcore.common.param_scheduler", "torch.utils.tensorboard"], "train"))
+    check("group search", group(["open_clip", "faiss"], "search"))
 
     return finish()
 
