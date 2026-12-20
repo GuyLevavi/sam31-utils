@@ -1,0 +1,800 @@
+diff -ruN w1en_snapshot/src/api/export.ts w1patched/frontend/src/api/export.ts
+--- w1en_snapshot/src/api/export.ts	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/api/export.ts	2026-12-20 14:23:13.789378453 +0200
+@@ -8,7 +8,7 @@
+   status: "queued" | "running" | "completed" | "failed" | "cancelled";
+   progress: number;
+   stage: string;
+-  download_url?: string | null;
++  download_url?: string | null; pod_path?: string | null;
+   error?: string | null;
+ }
+ 
+diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
+--- w1en_snapshot/src/api/project.ts	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/api/project.ts	2026-12-20 16:15:05.754688690 +0200
+@@ -107,3 +107,22 @@
+ export async function permanentlyDeleteProject(projectId: string, confirmationName: string) {
+   await api.delete(`/projects/${projectId}/permanent`, { data: { confirmation_name: confirmationName } });
+ }
++
++// label_ui_kit: pod filesystem import (no upload)
++export interface PodEntry { name: string; path: string; kind: "dir" | "video"; size?: number }
++export interface PodListing { path: string | null; parent: string | null; roots: string[]; entries: PodEntry[]; image_count: number }
++
++export async function listPodDir(path?: string) {
++  const { data } = await api.get("/podfs/list", { params: path ? { path } : undefined });
++  return data as PodListing;
++}
++
++export async function importFromPod(projectId: string, paths: string[]) {
++  const { data } = await api.post(`/projects/${projectId}/videos/import`, { paths });
++  return data as { project: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
++}
++
++export async function removeVideo(projectId: string, videoId: string) {
++  const { data } = await api.delete(`/projects/${projectId}/videos/${videoId}`);
++  return data as { project: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
++}
+diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
+--- w1en_snapshot/src/App.tsx	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/App.tsx	2026-12-20 16:35:07.885392954 +0200
+@@ -1,6 +1,6 @@
+ import AccountGate from "./components/AccountGate";
+ import AnnotationPanel from "./components/AnnotationPanel";
+-import { useEffect } from "react";
++import { useEffect, useState } from "react";
+ import ObjectPanel from "./components/ObjectPanel";
+ import ProjectPanel from "./components/ProjectPanel";
+ import PromptPanel from "./components/PromptPanel";
+@@ -15,20 +15,112 @@
+   return <AccountGate><Workspace /></AccountGate>;
+ }
+ 
++const fire = (name: string, detail?: unknown) => window.dispatchEvent(new CustomEvent(name, { detail }));
++
++export const HOTKEYS: Array<[string, string]> = [
++  ["A / ←  ·  D / →", "previous / next frame (hold Shift: 10 frames)"],
++  ["Home / End", "first / last frame"],
++  ["[  /  ]", "previous / next labelled frame"],
++  ["Space", "play / pause"],
++  ["Q · W · E", "box · positive point · negative point"],
++  ["V · R · P", "edit masks · manual box · manual polygon"],
++  ["T", "type a text prompt (Enter segments, Esc leaves the box)"],
++  ["Enter", "Segment Frame"],
++  ["G", "Propagate (G again stops it)"],
++  ["N", "next prompt makes a NEW object (deselect)"],
++  ["Shift+N", "Add Object with a category"],
++  ["1 … 9", "select object 1 … 9"],
++  ["H", "hide / show the selected object"],
++  ["Esc", "clear this frame's prompts"],
++  ["PageUp / PageDown", "previous / next video in the project"],
++  ["Ctrl+Z", "undo the last mask edit / polygon point"],
++  ["?", "show / hide this list"],
++];
++
++function HotkeyHelp({ onClose }: { onClose: () => void }) {
++  return <div className="account-screen account-modal hotkey-help" role="dialog" aria-modal="true" aria-labelledby="hotkey-title" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
++    <div className="account-card" style={{ width: "min(560px, 94vw)", boxSizing: "border-box", padding: 20 }}>
++      <h2 id="hotkey-title" style={{ marginTop: 0 }}>Keyboard shortcuts</h2>
++      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}><tbody>
++        {HOTKEYS.map(([keys, what]) => <tr key={keys} style={{ borderTop: "1px solid #eef1f3" }}>
++          <td style={{ padding: "5px 12px 5px 0", whiteSpace: "nowrap", fontFamily: "monospace", fontWeight: 700 }}>{keys}</td><td style={{ padding: "5px 0" }}>{what}</td></tr>)}
++      </tbody></table>
++      <button className="command" style={{ marginTop: 12 }} onClick={onClose}>Close (Esc)</button>
++    </div>
++  </div>;
++}
++
+ function Workspace() {
+   const project = useProjectStore((state) => state.project);
++  const [help, setHelp] = useState(false);
++
++  useEffect(() => {
++    const toggle = () => setHelp(value => !value);
++    window.addEventListener("hotkey:help", toggle);
++    return () => window.removeEventListener("hotkey:help", toggle);
++  }, []);
+ 
+   useEffect(() => {
+     function onKeyDown(event: KeyboardEvent) {
++      if (document.querySelector(".hotkey-help")) {
++        if (event.key === "Escape" || event.key === "?") { event.preventDefault(); setHelp(false); }
++        return;
++      }
+       if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
++      if (event.ctrlKey || event.metaKey || event.altKey) return;
+       const key = event.key.toLowerCase();
+       const state = useAnnotationStore.getState();
+-      if (key === "a") {
++      const last = Math.max(0, (project?.frameCount ?? 1) - 1);
++      const step = event.shiftKey ? 10 : 1;
++      if (key === "a" || event.key === "ArrowLeft") {
++        event.preventDefault();
++        state.setFrameIndex(Math.max(0, state.frameIndex - step));
++      } else if (key === "d" || event.key === "ArrowRight") {
++        event.preventDefault();
++        state.setFrameIndex(Math.min(last, state.frameIndex + step));
++      } else if (event.key === "Home") {
++        event.preventDefault();
++        state.setFrameIndex(0);
++      } else if (event.key === "End") {
++        event.preventDefault();
++        state.setFrameIndex(last);
++      } else if (event.key === "[" || event.key === "]") {
++        event.preventDefault();
++        const frames = state.annotatedFrames;
++        const target = event.key === "["
++          ? [...frames].reverse().find(frame => frame < state.frameIndex)
++          : frames.find(frame => frame > state.frameIndex);
++        if (target !== undefined) state.setFrameIndex(Math.min(last, target));
++      } else if (event.key === "Enter") {
++        if (event.target instanceof HTMLButtonElement) return;
++        event.preventDefault();
++        fire("hotkey:segment");
++      } else if (key === "g") {
++        event.preventDefault();
++        fire("hotkey:propagate");
++      } else if (key === "n") {
++        event.preventDefault();
++        if (event.shiftKey) fire("hotkey:add-object");
++        else { useProjectStore.getState().setSelectedObjectId(undefined); fire("hotkey:message", "Next prompt creates a new object"); }
++      } else if (/^[1-9]$/.test(event.key)) {
++        const object = useProjectStore.getState().objects[Number(event.key) - 1];
++        if (object) { event.preventDefault(); useProjectStore.getState().setSelectedObjectId(object.objectId); }
++      } else if (key === "h") {
++        event.preventDefault();
++        fire("hotkey:toggle-visible");
++      } else if (key === "t") {
++        event.preventDefault();
++        document.querySelector<HTMLInputElement>(".top-text-prompt")?.focus();
++      } else if (event.key === "Escape") {
++        if (state.tool === "manual-polygon" || state.tool === "manual-bbox") return;  // canvas clears the draft
++        event.preventDefault();
++        state.clearPrompts();
++      } else if (event.key === "PageUp" || event.key === "PageDown") {
+         event.preventDefault();
+-        state.setFrameIndex(Math.max(0, state.frameIndex - 1));
+-      } else if (key === "d") {
++        fire("hotkey:video", event.key === "PageDown" ? 1 : -1);
++      } else if (event.key === "?") {
+         event.preventDefault();
+-        state.setFrameIndex(Math.min((project?.frameCount ?? 1) - 1, state.frameIndex + 1));
++        setHelp(true);
+       } else if (event.code === "Space") {
+         event.preventDefault();
+         state.togglePlaying();
+@@ -70,6 +162,7 @@
+         <PromptPanel />
+       </aside>
+       <Timeline />
++      {help && <HotkeyHelp onClose={() => setHelp(false)} />}
+     </div>
+   );
+ }
+diff -ruN w1en_snapshot/src/components/ExportPanel.tsx w1patched/frontend/src/components/ExportPanel.tsx
+--- w1en_snapshot/src/components/ExportPanel.tsx	2026-12-20 13:42:29.932362973 +0200
++++ w1patched/frontend/src/components/ExportPanel.tsx	2026-12-20 14:23:24.183448877 +0200
+@@ -94,7 +94,8 @@
+       <div className="propagation-progress-head"><span>{job.stage}</span><span>{Math.floor(job.progress)}%</span></div>
+       <progress aria-label="Export progress" value={job.progress} max={100} />
+       {job.status === "queued" && <span className="status-line">Job queued; you can keep labeling.</span>}
+-      {job.status === "completed" && job.download_url && <a className="command" href={job.download_url} download><Download size={16} />Download export</a>}
++      {job.status === "completed" && job.download_url && <a className="command" href={job.download_url.replace(/^\/+/, "")} download><Download size={16} />Download export</a>}
++      {job.status === "completed" && job.pod_path && <span className="status-line" title={job.pod_path}>Saved on pod: <code style={{ wordBreak: "break-all", userSelect: "all" }}>{job.pod_path}</code></span>}
+       {job.error && <span className="status-line" role="alert">{job.error}</span>}
+     </div>}
+     {error && <span className="status-line" role="alert">{error}</span>}
+diff -ruN w1en_snapshot/src/components/ObjectPanel.tsx w1patched/frontend/src/components/ObjectPanel.tsx
+--- w1en_snapshot/src/components/ObjectPanel.tsx	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/components/ObjectPanel.tsx	2026-12-20 16:35:42.754691205 +0200
+@@ -1,4 +1,5 @@
+ import { Eye, EyeOff, Link2Off, Trash2 } from "lucide-react";
++import { useEffect, useRef } from "react";
+ import { createObject, deleteObject, removeObjectFromSession, updateObject } from "../api/project";
+ import { useAnnotationStore } from "../store/annotationStore";
+ import { useProjectStore } from "../store/projectStore";
+@@ -34,6 +35,22 @@
+     setSelectedObjectId(obj.objectId);
+   }
+ 
++  const hotkeyRef = useRef({ add: () => undefined as unknown, toggle: () => undefined as unknown });
++  hotkeyRef.current = {
++    add: () => void addObject(),
++    toggle: () => {
++      const selected = objects.find(obj => obj.objectId === selectedObjectId);
++      if (selected) void patchObject(selected.objectId, { visible: !selected.visible });
++    },
++  };
++  useEffect(() => {
++    const add = () => hotkeyRef.current.add();
++    const toggle = () => hotkeyRef.current.toggle();
++    window.addEventListener("hotkey:add-object", add);
++    window.addEventListener("hotkey:toggle-visible", toggle);
++    return () => { window.removeEventListener("hotkey:add-object", add); window.removeEventListener("hotkey:toggle-visible", toggle); };
++  }, []);
++
+   async function patchObject(objectId: number, patch: Record<string, unknown>) {
+     if (!project) return;
+     const updated = normalizeObject(await updateObject(project.projectId, objectId, patch, project.activeVideoId));
+@@ -68,21 +85,21 @@
+     <section className="panel object-panel">
+       <div className="panel-title object-panel-title">
+         <span>Objects</span>
+-        <button disabled={selectedObjectId === undefined} onClick={() => setSelectedObjectId(undefined)}>Clear</button>
++        <button disabled={selectedObjectId === undefined} title="Deselect: the next prompt creates a new object (N)" onClick={() => setSelectedObjectId(undefined)}>Clear</button>
+       </div>
+-      <button className="command" disabled={!project} onClick={addObject}>Add Object</button>
++      <button className="command" disabled={!project} title="Add Object with a category (Shift+N)" onClick={addObject}>Add Object</button>
+       {objects.length === 0 && <span className="empty-prompts">No objects</span>}
+       <div className="object-list">
+-        {objects.map((obj) => {
++        {objects.map((obj, index) => {
+           const trackedInSession = sessionObjectIds.includes(obj.objectId);
+           return (
+-          <div className={`object-row ${selectedObjectId === obj.objectId ? "selected" : ""}`} key={obj.objectId} onClick={() => setSelectedObjectId(obj.objectId)}>
++          <div className={`object-row ${selectedObjectId === obj.objectId ? "selected" : ""}`} key={obj.objectId} title={index < 9 ? `Select (${index + 1})` : undefined} onClick={() => setSelectedObjectId(obj.objectId)}>
+             <span className="swatch" style={{ background: rgb(obj.color) }} />
+             <label className="object-category">
+               <span>#{obj.objectId}</span>
+               <input aria-label={`Object ${obj.objectId} category`} value={obj.category} onChange={(e) => patchObject(obj.objectId, { category: e.target.value })} />
+             </label>
+-            <button title="Toggle visibility" onClick={(e) => { e.stopPropagation(); patchObject(obj.objectId, { visible: !obj.visible }); }}>
++            <button title="Toggle visibility (H for the selected object)" onClick={(e) => { e.stopPropagation(); patchObject(obj.objectId, { visible: !obj.visible }); }}>
+               {obj.visible ? <Eye size={16} /> : <EyeOff size={16} />}
+             </button>
+             <button disabled={!trackedInSession || !sessionId} title="Remove from current SAM session" onClick={(e) => { e.stopPropagation(); removeTrackedObject(obj.objectId); }}>
+diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/components/PodBrowser.tsx
+--- w1en_snapshot/src/components/PodBrowser.tsx	1970-01-01 02:00:00.000000000 +0200
++++ w1patched/frontend/src/components/PodBrowser.tsx	2026-12-20 14:27:16.402293377 +0200
+@@ -0,0 +1,94 @@
++// label_ui_kit: pick videos / frame folders that already live on the pod. Nothing is uploaded.
++import axios from "axios";
++import { ArrowUp, Film, Folder, FolderOpen, Images, RefreshCw } from "lucide-react";
++import { useEffect, useState } from "react";
++import { listPodDir, type PodListing } from "../api/project";
++
++function errorText(error: unknown) {
++  if (axios.isAxiosError(error) && typeof error.response?.data?.detail === "string") return error.response.data.detail;
++  return error instanceof Error ? error.message : "Request failed";
++}
++
++function size(bytes?: number) {
++  if (!bytes) return "";
++  return bytes > 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)} GB` : `${(bytes / (1 << 20)).toFixed(1)} MB`;
++}
++
++export default function PodBrowser({ onClose, onImport }: { onClose: () => void; onImport: (paths: string[]) => Promise<void> }) {
++  const [listing, setListing] = useState<PodListing | null>(null);
++  const [path, setPath] = useState<string>(() => localStorage.getItem("podBrowserPath") ?? "");
++  const [typed, setTyped] = useState(path);
++  const [selected, setSelected] = useState<string[]>([]);
++  const [error, setError] = useState("");
++  const [busy, setBusy] = useState(false);
++
++  async function load(target: string) {
++    setError("");
++    try {
++      const data = await listPodDir(target || undefined);
++      setListing(data);
++      setPath(data.path ?? "");
++      setTyped(data.path ?? "");
++      if (data.path) localStorage.setItem("podBrowserPath", data.path);
++    } catch (failure) {
++      setError(errorText(failure));
++      if (target && !listing) void load("");
++    }
++  }
++
++  useEffect(() => { void load(path); }, []); // eslint-disable-line react-hooks/exhaustive-deps
++
++  const toggle = (item: string) => setSelected(value => value.includes(item) ? value.filter(v => v !== item) : [...value, item]);
++
++  async function submit() {
++    if (!selected.length || busy) return;
++    setBusy(true);
++    setError("");
++    try {
++      await onImport(selected);
++      onClose();
++    } catch (failure) {
++      setError(errorText(failure));
++    } finally {
++      setBusy(false);
++    }
++  }
++
++  const videos = listing?.entries.filter(e => e.kind === "video") ?? [];
++  return <div className="account-screen account-modal" role="dialog" aria-modal="true" aria-labelledby="pod-browser-title" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
++    <div className="account-card" style={{ width: "min(760px, 94vw)", boxSizing: "border-box", padding: 20, display: "grid", gap: 12 }}>
++      <h2 id="pod-browser-title">Add videos from the pod</h2>
++      <p style={{ margin: 0 }}>Files stay on the pod; only the frames you look at are sent to your browser. Tick video files, or a folder of frames.</p>
++      <form style={{ display: "flex", gap: 8 }} onSubmit={e => { e.preventDefault(); void load(typed.trim()); }}>
++        <button type="button" className="command" title="Up" disabled={!listing?.parent} onClick={() => listing?.parent && void load(listing.parent)}><ArrowUp size={16} /></button>
++        <input className="text-input" style={{ flex: 1, fontFamily: "monospace" }} value={typed} placeholder="/path/on/pod" onChange={e => setTyped(e.target.value)} aria-label="Pod path" />
++        <button type="submit" className="command">Go</button>
++        <button type="button" className="command" title="Refresh" onClick={() => void load(path)}><RefreshCw size={16} /></button>
++      </form>
++      {listing && listing.path && listing.image_count > 0 && <label style={{ display: "flex", gap: 8, alignItems: "center", padding: "8px 10px", border: "1px solid #b7d8cf", borderRadius: 8, background: "#eef8f5" }}>
++        <input type="checkbox" checked={selected.includes(listing.path)} onChange={() => toggle(listing.path!)} />
++        <Images size={16} /> This folder as one clip ({listing.image_count} images)
++      </label>}
++      <div style={{ maxHeight: "48vh", overflow: "auto", border: "1px solid #d6dde0", borderRadius: 8 }}>
++        {!listing && !error && <div style={{ padding: 12 }}>Loading…</div>}
++        {listing?.entries.length === 0 && <div style={{ padding: 12, color: "#64748b" }}>No folders or videos here.</div>}
++        {listing?.entries.map(entry => <div key={entry.path} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 10px", borderBottom: "1px solid #eef1f3" }}>
++          {entry.kind === "dir"
++            ? <><input type="checkbox" title="Add this folder as a frame-folder clip" checked={selected.includes(entry.path)} onChange={() => toggle(entry.path)} />
++                <button type="button" onClick={() => void load(entry.path)} style={{ all: "unset", cursor: "pointer", display: "flex", gap: 8, alignItems: "center", flex: 1 }}>
++                  {listing.path ? <Folder size={16} /> : <FolderOpen size={16} />}<span>{entry.name}</span></button></>
++            : <label style={{ display: "flex", gap: 8, alignItems: "center", flex: 1, cursor: "pointer", fontWeight: 400 }}>
++                <input type="checkbox" checked={selected.includes(entry.path)} onChange={() => toggle(entry.path)} />
++                <Film size={16} /><span style={{ flex: 1 }}>{entry.name}</span><span style={{ color: "#64748b" }}>{size(entry.size)}</span></label>}
++        </div>)}
++      </div>
++      {error && <span className="status-line" role="alert" style={{ color: "#b42318" }}>{error}</span>}
++      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
++        <button className="primary" disabled={!selected.length || busy} onClick={() => void submit()}>{busy ? "Adding…" : `Add ${selected.length || ""} to project`}</button>
++        {videos.length > 1 && <button className="command" onClick={() => setSelected(value => Array.from(new Set([...value, ...videos.map(v => v.path)])))}>Select all videos here</button>}
++        <button className="command" onClick={onClose}>Cancel</button>
++        {selected.length > 0 && <span style={{ color: "#64748b", fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }} title={selected.join("\n")}>{selected.map(s => s.split("/").pop()).join(", ")}</span>}
++      </div>
++    </div>
++  </div>;
++}
+diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/components/ProjectPanel.tsx
+--- w1en_snapshot/src/components/ProjectPanel.tsx	2026-12-20 13:42:29.928431699 +0200
++++ w1patched/frontend/src/components/ProjectPanel.tsx	2026-12-20 16:35:07.886022624 +0200
+@@ -1,11 +1,12 @@
+ import axios from "axios";
+-import { normalizeProject, applyProjectPayload, defaultProjectName } from "../utils/project";
+-import { FolderPlus, Search, Upload } from "lucide-react";
+-import { activateVideo, createProject, getProject, listProjects, uploadVideo, uploadVideoFolder, type ProjectSummary } from "../api/project";
++import { normalizeProject, applyProjectPayload, defaultProjectName, clearWorkspace } from "../utils/project";
++import { FolderPlus, HardDrive, Search, Trash2 } from "lucide-react";
++import { activateVideo, createProject, getProject, importFromPod, listProjects, removeVideo, type ProjectSummary } from "../api/project";
++import PodBrowser from "./PodBrowser";
+ import { useProjectStore } from "../store/projectStore";
+ import { useAnnotationStore } from "../store/annotationStore";
+ import type { ProjectInfo } from "../types/project";
+-import { useEffect, useMemo, useState } from "react";
++import { useEffect, useMemo, useRef, useState } from "react";
+ 
+ 
+ export default function ProjectPanel() {
+@@ -23,7 +24,36 @@
+   const [creating, setCreating] = useState(false);
+   const [createMessage, setCreateMessage] = useState("");
+   const [videoFilter, setVideoFilter] = useState("");
+-  const [uploadProgress, setUploadProgress] = useState<{ completed: number; total: number } | null>(null);
++  const [podOpen, setPodOpen] = useState(false);
++  const importing = (project?.videos ?? []).some(video => video.importState === "queued" || video.importState === "processing");
++
++  // While videos are importing on the pod, refresh the project list of videos every 2 s.
++  useEffect(() => {
++    if (!project || !importing) return;
++    const projectId = project.projectId;
++    const timer = window.setInterval(async () => {
++      try {
++        const data = await getProject(projectId);
++        const current = useProjectStore.getState().project;
++        if (current?.projectId !== projectId) return;
++        const fresh = normalizeProject(data.project);
++        const ready = (id?: string) => { const v = fresh.videos.find(item => item.videoId === id); return Boolean(v && (!v.importState || v.importState === "ready")); };
++        if (ready(current.activeVideoId)) setProject({ ...current, videos: fresh.videos });
++        else if (ready(fresh.activeVideoId)) { applyProjectPayload(data); setFrameIndex(0); }  // first clip finished: open it
++        else setProject({ ...current, videos: fresh.videos, activeVideoId: undefined });
++      } catch { /* keep polling */ }
++    }, 2000);
++    return () => window.clearInterval(timer);
++  }, [project?.projectId, importing]); // eslint-disable-line react-hooks/exhaustive-deps
++
++  async function onImportFromPod(paths: string[]) {
++    if (!project) return;
++    const data = await importFromPod(project.projectId, paths);
++    const current = useProjectStore.getState().project;
++    const fresh = normalizeProject(data.project);
++    if (current && current.projectId === fresh.projectId) setProject({ ...current, videos: fresh.videos });
++    else setProject(fresh);
++  }
+ 
+   const filteredVideos = useMemo(() => {
+     const videos = project?.videos ?? [];
+@@ -55,6 +85,40 @@
+     applyProjectPayload(data);
+   }
+ 
++  async function onRemoveVideo(videoId: string, name: string) {
++    if (!project) return;
++    if (!window.confirm(`Remove "${name}" from this project?\n\nThe file on the pod is not touched. Its labels, masks and exports are kept in removed_videos/ in the project folder.`)) return;
++    const projectId = project.projectId;
++    const wasActive = project.activeVideoId === videoId;
++    try {
++      const data = await removeVideo(projectId, videoId);
++      if (useProjectStore.getState().project?.projectId !== projectId) return;
++      const fresh = normalizeProject(data.project);
++      if (!wasActive) { setProject({ ...useProjectStore.getState().project!, videos: fresh.videos }); return; }
++      useAnnotationStore.getState().clearSession();
++      if (fresh.activeVideoId) applyProjectPayload(await getProject(projectId, fresh.activeVideoId));
++      else { clearWorkspace(); setProject(fresh); }
++    } catch (error) {
++      const detail = axios.isAxiosError(error) ? error.response?.data?.detail : undefined;
++      window.alert(typeof detail === "string" ? detail : "Could not remove the video.");
++    }
++  }
++
++  const videoKeyRef = useRef<(step: number) => void>(() => undefined);
++  videoKeyRef.current = (step: number) => {
++    if (!project) return;
++    const ready = project.videos.filter(video => !video.importState || video.importState === "ready");
++    if (ready.length < 2) return;
++    const at = ready.findIndex(video => video.videoId === project.activeVideoId);
++    const next = ready[(at + step + ready.length) % ready.length];
++    if (next?.videoId) void openVideo(next.videoId);
++  };
++  useEffect(() => {
++    const run = (event: Event) => videoKeyRef.current(Number((event as CustomEvent).detail) || 1);
++    window.addEventListener("hotkey:video", run);
++    return () => window.removeEventListener("hotkey:video", run);
++  }, []);
++
+   async function openVideo(videoId: string) {
+     if (!project || !videoId) return;
+     const data = await activateVideo(project.projectId, videoId);
+@@ -90,43 +154,6 @@
+     }
+   }
+ 
+-  async function onUpload(file?: File) {
+-    if (!project || !file) return;
+-    const info = await uploadVideo(project.projectId, file);
+-    setProject(normalizeProject(info.project ?? { ...info, name: project.name }));
+-    setObjects([]);
+-    setFrameIndex(0);
+-    setAnnotatedFrames([]);
+-  }
+-
+-  async function onUploadFolder(files?: FileList | null) {
+-    if (!project || !files?.length) return;
+-    const videoFiles: File[] = [];
+-    for (const file of Array.from(files)) {
+-      if (isVideoFile(file)) videoFiles.push(file);
+-    }
+-    if (videoFiles.length === 0) {
+-      setCreateMessage("No video files found in selected folder.");
+-      return;
+-    }
+-    setCreateMessage(`Uploading ${videoFiles.length} videos...`);
+-    setUploadProgress({ completed: 0, total: videoFiles.length });
+-    try {
+-      const data = await uploadVideoFolder(project.projectId, videoFiles, {
+-        onProgress: (completed, total) => setUploadProgress({ completed, total })
+-      });
+-      setProject(normalizeProject(data.project));
+-      setObjects([]);
+-      setFrameIndex(0);
+-      setAnnotatedFrames([]);
+-      setCreateMessage("");
+-      setUploadProgress(null);
+-    } catch (error) {
+-      setCreateMessage(error instanceof Error ? error.message : "Failed to upload folder.");
+-      setUploadProgress(null);
+-    }
+-  }
+-
+   return (
+     <section className="panel">
+       <div className="panel-title">Project</div>
+@@ -190,37 +217,16 @@
+         <button className="command" disabled={projectOffset + 50 >= projectTotal} onClick={() => setProjectOffset(value => value + 50)}>Next</button>
+       </div>
+       <div className="upload-actions">
+-        <label className={`command ${project && !uploadProgress ? "" : "disabled"}`} title="Upload video">
+-          <Upload size={18} /> Upload
+-          <input disabled={!project || Boolean(uploadProgress)} hidden type="file" accept="video/*" onChange={(e) => onUpload(e.target.files?.[0])} />
+-        </label>
+-        <label className={`command ${project && !uploadProgress ? "" : "disabled"}`} title="Upload folder">
+-          <Upload size={18} /> Folder
+-          <input
+-            disabled={!project || Boolean(uploadProgress)}
+-            hidden
+-            type="file"
+-            accept="video/*"
+-            multiple
+-            {...{ webkitdirectory: "", directory: "" }}
+-            onChange={(e) => onUploadFolder(e.target.files)}
+-          />
+-        </label>
++        <button className="command" disabled={!project} title={project ? "Add videos or frame folders that are on the pod" : "Open or create a project first"} onClick={() => setPodOpen(true)} style={{ gridColumn: "1 / -1" }}>
++          <HardDrive size={18} /> Add from pod
++        </button>
+       </div>
++      {podOpen && <PodBrowser onClose={() => setPodOpen(false)} onImport={onImportFromPod} />}
+       {createMessage && !showCreate && <span className="status-line">{createMessage}</span>}
+-      {uploadProgress && (
+-        <div className="upload-progress">
+-          <div className="upload-progress-head">
+-            <span>Uploading</span>
+-            <span>{uploadProgress.completed}/{uploadProgress.total}</span>
+-          </div>
+-          <progress value={uploadProgress.completed} max={uploadProgress.total} />
+-        </div>
+-      )}
+       {project && (
+         <div className="meta project-meta">
+           <strong>{project.name}</strong>
+-          {project.videos.length === 0 && <span>No videos uploaded</span>}
++          {project.videos.length === 0 && <span>No videos yet: click Add from pod</span>}
+         </div>
+       )}
+       {project && project.videos.length > 0 && (
+@@ -240,19 +246,32 @@
+               const active = video.videoId === project.activeVideoId;
+               const label = videoDisplayLabel(video);
+               return (
++                <div key={video.videoId} style={{ position: "relative", display: "grid" }}>
+                 <button
+                   className={`video-item ${active ? "selected" : ""}`}
+-                  key={video.videoId}
++                  style={{ paddingRight: 30 }}
++                  disabled={Boolean(video.importState && video.importState !== "ready")}
+                   onClick={() => video.videoId && openVideo(video.videoId)}
+-                  title={label}
++                  title={video.sourcePath ?? label}
+                 >
+                   <span className="video-name-row">
+                     <span className="video-index">#{index + 1}</span>
+                     <span className="video-name">{video.name}</span>
+                   </span>
+                   <span className="video-path">{video.relativePath ?? video.videoId}</span>
+-                  <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps</span>
++                  {(!video.importState || video.importState === "ready") && <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps · {video.width}×{video.height}</span>}
++                  {(video.importState === "queued" || video.importState === "processing") && <span className="video-meta">
++                    Preparing on pod… {video.importDone ?? 0}{video.importTotal ? ` / ${video.importTotal}` : ""} frames
++                    <progress style={{ width: "100%" }} value={video.importDone ?? 0} max={video.importTotal || undefined} />
++                  </span>}
++                  {video.importState === "failed" && <span className="video-meta" style={{ color: "#b42318" }}>Failed: {video.importError}</span>}
++                </button>
++                <button type="button" className="video-remove" title="Remove from project (the pod file is not touched)" aria-label={`Remove ${video.name}`}
++                  onClick={() => video.videoId && void onRemoveVideo(video.videoId, video.name)}
++                  style={{ position: "absolute", top: 4, right: 4, border: "none", background: "transparent", color: "#64748b", cursor: "pointer", padding: 4, borderRadius: 5, lineHeight: 0 }}>
++                  <Trash2 size={15} />
+                 </button>
++                </div>
+               );
+             })}
+             {filteredVideos.length === 0 && <span className="empty-prompts">No matching videos</span>}
+diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/components/PromptPanel.tsx
+--- w1en_snapshot/src/components/PromptPanel.tsx	2026-12-20 13:42:29.931073648 +0200
++++ w1patched/frontend/src/components/PromptPanel.tsx	2026-12-20 16:35:29.634233790 +0200
+@@ -81,6 +81,9 @@
+         const fresh = await getProject(run.projectId, run.videoId);
+         if (isCurrentProject(run.projectId, run.videoId)) {
+           state.setAnnotatedFrames(fresh.annotations.annotated_frames ?? Object.keys(fresh.annotations.frames ?? {}).map(Number));
++          useProjectStore.getState().setObjects(Object.values(fresh.annotations.objects ?? {}).map((obj: any) => ({ // eslint-disable-line @typescript-eslint/no-explicit-any
++            objectId: obj.object_id, trackId: obj.track_id, category: obj.category, color: obj.color,
++            visible: obj.visible, locked: obj.locked, createdFrame: obj.created_frame })));
+           state.refreshOverlay();
+         }
+       }
+@@ -109,6 +112,14 @@
+     }
+   }
+ 
++  const propagateRef = useRef<() => void>(() => undefined);
++  propagateRef.current = () => { if (activeRunRef.current) void onCancelPropagation(); else void onPropagate(); };
++  useEffect(() => {
++    const run = () => propagateRef.current();
++    window.addEventListener("hotkey:propagate", run);
++    return () => window.removeEventListener("hotkey:propagate", run);
++  }, []);
++
+   async function onCancelPropagation() {
+     const run = activeRunRef.current;
+     if (!run || stopping) return;
+@@ -137,11 +148,11 @@
+         <option value="bidirectional">bidirectional</option>
+       </select>
+       {propagating ? (
+-        <button className="command danger" disabled={stopping} onClick={onCancelPropagation}>
++        <button className="command danger" title="Stop Propagation (G)" disabled={stopping} onClick={onCancelPropagation}>
+           <Square size={18} /> {stopping ? "Stopping..." : "Stop Propagation"}
+         </button>
+       ) : (
+-        <button className="command" disabled={!project || !state.sessionId || state.sessionObjectIds.length === 0} onClick={onPropagate}>
++        <button className="command" title="Propagate (G)" disabled={!project || !state.sessionId || state.sessionObjectIds.length === 0} onClick={onPropagate}>
+           <Repeat size={18} /> Propagate {state.sessionObjectIds.length > 0 ? `(${state.sessionObjectIds.length})` : ""}
+         </button>
+       )}
+diff -ruN w1en_snapshot/src/components/Timeline.tsx w1patched/frontend/src/components/Timeline.tsx
+--- w1en_snapshot/src/components/Timeline.tsx	2026-12-20 11:10:04.028710574 +0200
++++ w1patched/frontend/src/components/Timeline.tsx	2026-12-20 16:35:29.633768330 +0200
+@@ -79,11 +79,11 @@
+ 
+   return (
+     <footer className="timeline">
+-      <button title="Previous frame" onClick={() => setFrameIndex(Math.max(0, frameIndex - 1))}><ChevronLeft size={18} /></button>
+-      <button title="Play or pause" onClick={togglePlaying}>{playing ? <Pause size={18} /> : <Play size={18} />}</button>
+-      <button title="Next frame" onClick={() => setFrameIndex(Math.min(project.frameCount - 1, frameIndex + 1))}><ChevronRight size={18} /></button>
+-      <button title="Jump to first annotated frame" disabled={firstAnnotatedFrame === undefined} onClick={() => firstAnnotatedFrame !== undefined && setFrameIndex(firstAnnotatedFrame)}><SkipBack size={17} /></button>
+-      <button title="Jump to last annotated frame" disabled={lastAnnotatedFrame === undefined} onClick={() => lastAnnotatedFrame !== undefined && setFrameIndex(lastAnnotatedFrame)}><SkipForward size={17} /></button>
++      <button title="Previous frame (A or ←, Shift: 10)" onClick={() => setFrameIndex(Math.max(0, frameIndex - 1))}><ChevronLeft size={18} /></button>
++      <button title="Play or pause (Space)" onClick={togglePlaying}>{playing ? <Pause size={18} /> : <Play size={18} />}</button>
++      <button title="Next frame (D or →, Shift: 10)" onClick={() => setFrameIndex(Math.min(project.frameCount - 1, frameIndex + 1))}><ChevronRight size={18} /></button>
++      <button title="Jump to first annotated frame ([ / ] step between labelled frames)" disabled={firstAnnotatedFrame === undefined} onClick={() => firstAnnotatedFrame !== undefined && setFrameIndex(firstAnnotatedFrame)}><SkipBack size={17} /></button>
++      <button title="Jump to last annotated frame ([ / ] step between labelled frames)" disabled={lastAnnotatedFrame === undefined} onClick={() => lastAnnotatedFrame !== undefined && setFrameIndex(lastAnnotatedFrame)}><SkipForward size={17} /></button>
+       <div className="timeline-range">
+         <input
+           className="timeline-scrubber"
+diff -ruN w1en_snapshot/src/components/ToolPanel.tsx w1patched/frontend/src/components/ToolPanel.tsx
+--- w1en_snapshot/src/components/ToolPanel.tsx	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/components/ToolPanel.tsx	2026-12-20 16:35:29.633990275 +0200
+@@ -32,6 +32,14 @@
+     return () => window.removeEventListener("focus-prompt-row", onFocusPromptRow);
+   }, []);
+ 
++  const segmentRef = useRef<() => void>(() => undefined);
++  segmentRef.current = () => { if (busy === null) void onSegment(); };
++  useEffect(() => {
++    const run = () => segmentRef.current();
++    window.addEventListener("hotkey:segment", run);
++    return () => window.removeEventListener("hotkey:segment", run);
++  }, []);
++
+   async function onSegment() {
+     if (!project) return;
+     if (!state.sessionId && state.backend !== "mock") {
+@@ -81,12 +89,16 @@
+       }
+       invalidateFrameAnnotations(project.projectId, state.frameIndex, project.activeVideoId);
+       state.setAnnotatedFrames(fresh.annotations.annotated_frames ?? Object.keys(fresh.annotations.frames ?? {}).map(Number));
+-      state.addSessionObjectIds(sessionObjectIds);
++      // SAM 3.1: a text/box prompt restarts tracking; only the objects it just found are in the session now
++      if (response.session_reset) useAnnotationStore.setState({ sessionObjectIds: [...new Set(sessionObjectIds)] });
++      else state.addSessionObjectIds(sessionObjectIds);
+       state.clearPrompts();
+       state.refreshOverlay();
+       const health = await getHealth();
+       state.setBackend(health.sam_backend);
+-      if (isCurrentProject(project.projectId, project.activeVideoId)) setMessage("Segmentation saved.");
++      if (isCurrentProject(project.projectId, project.activeVideoId)) setMessage(response.session_reset
++        ? `Found ${responseObjectIds.length} object${responseObjectIds.length === 1 ? "" : "s"}. Text/box prompts restart SAM tracking: objects added earlier keep their labels but won't propagate again unless re-added with points.`
++        : "Segmentation saved.");
+     } catch (error) {
+       if (!isCurrentProject(project.projectId, project.activeVideoId)) return;
+       const health = await getHealth().catch(() => null);
+@@ -104,7 +116,7 @@
+         <div className="prompt-list-title">
+           <span>Current Frame Prompts</span>
+           {(state.box || state.points.length > 0 || state.textPrompt) && (
+-            <button title="Clear all prompts" onClick={() => state.clearPrompts()}><Trash2 size={15} /></button>
++            <button title="Clear all prompts (Esc)" onClick={() => state.clearPrompts()}><Trash2 size={15} /></button>
+           )}
+         </div>
+         <div className="prompt-scroll-list">
+@@ -147,7 +159,7 @@
+           {!state.box && state.points.length === 0 && !state.textPrompt && <span className="empty-prompts">No pending prompts</span>}
+         </div>
+       </div>
+-      <button className="primary" disabled={!project || busy !== null} onClick={onSegment}><Sparkles size={18} /> {busy === "segment" ? "Segmenting..." : "Segment Frame"}</button>
++      <button className="primary" title="Segment Frame (Enter)" disabled={!project || busy !== null} onClick={onSegment}><Sparkles size={18} /> {busy === "segment" ? "Segmenting..." : "Segment Frame"}</button>
+       {statusMessage && <span className="status-line">{statusMessage}</span>}
+     </section>
+   );
+diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/components/TopControls.tsx
+--- w1en_snapshot/src/components/TopControls.tsx	2026-12-20 13:42:29.932060388 +0200
++++ w1patched/frontend/src/components/TopControls.tsx	2026-12-20 16:37:28.630002171 +0200
+@@ -12,6 +12,11 @@
+   const state = useAnnotationStore();
+   const [busy, setBusy] = useState<"session" | "reset" | "release" | null>(null);
+   const [message, setMessage] = useState("");
++  useEffect(() => {
++    const show = (event: Event) => setMessage(String((event as CustomEvent).detail ?? ""));
++    window.addEventListener("hotkey:message", show);
++    return () => window.removeEventListener("hotkey:message", show);
++  }, []);
+   const [resources, setResources] = useState<{ pool: boolean; free: number } | null>(null);
+ 
+   useEffect(() => {
+@@ -136,14 +141,18 @@
+   return (
+     <header className="top-controls">
+       <div className="segmented top-prompt-tools">
+-        <button className={state.tool === "view" ? "active" : ""} onClick={() => state.setTool("view")} title="Edit annotations"><MousePointer2 size={18} /></button>
+-        <button className={state.tool === "box" ? "active" : ""} onClick={() => state.setTool("box")} title="Box prompt"><BoxSelect size={18} /></button>
+-        <button className={state.tool === "point-positive" ? "active" : ""} onClick={() => state.setTool("point-positive")} title="Positive point"><CirclePlus size={18} /></button>
+-        <button className={state.tool === "point-negative" ? "active" : ""} onClick={() => state.setTool("point-negative")} title="Negative point"><CircleMinus size={18} /></button>
+-        <button className={state.tool === "manual-bbox" ? "active" : ""} onClick={() => state.setTool("manual-bbox")} title="Manual bbox mask"><RectangleHorizontal size={18} /></button>
+-        <button className={state.tool === "manual-polygon" ? "active" : ""} onClick={() => state.setTool("manual-polygon")} title="Manual polygon mask"><PencilLine size={18} /></button>
++        <button className={state.tool === "view" ? "active" : ""} onClick={() => state.setTool("view")} title="Edit annotations (V)"><MousePointer2 size={18} /></button>
++        <button className={state.tool === "box" ? "active" : ""} onClick={() => state.setTool("box")} title="Box prompt (Q)"><BoxSelect size={18} /></button>
++        <button className={state.tool === "point-positive" ? "active" : ""} onClick={() => state.setTool("point-positive")} title="Positive point (W)"><CirclePlus size={18} /></button>
++        <button className={state.tool === "point-negative" ? "active" : ""} onClick={() => state.setTool("point-negative")} title="Negative point (E)"><CircleMinus size={18} /></button>
++        <button className={state.tool === "manual-bbox" ? "active" : ""} onClick={() => state.setTool("manual-bbox")} title="Manual bbox mask (R)"><RectangleHorizontal size={18} /></button>
++        <button className={state.tool === "manual-polygon" ? "active" : ""} onClick={() => state.setTool("manual-polygon")} title="Manual polygon mask (P)"><PencilLine size={18} /></button>
+       </div>
+-      <input className="text-input top-text-prompt" value={state.textPrompt} onChange={(e) => state.setTextPrompt(e.target.value)} placeholder="text prompt" />
++      <input className="text-input top-text-prompt" value={state.textPrompt} onChange={(e) => state.setTextPrompt(e.target.value)} placeholder="text prompt (T)"
++        onKeyDown={(e) => {
++          if (e.key === "Enter") { e.preventDefault(); window.dispatchEvent(new CustomEvent("hotkey:segment")); }
++          else if (e.key === "Escape") { e.preventDefault(); e.currentTarget.blur(); }
++        }} />
+       <div className="top-session-actions">
+         <button className="command top-session" disabled={!project || busy !== null} onClick={onSession}>
+           <Play size={18} /> {busy === "session" ? "Starting..." : "Start Session"}
+@@ -154,6 +163,7 @@
+         <button className="command top-session" disabled={!project || !state.sessionId || busy !== null} onClick={onRelease} title="Close the session and release the GPU; saved annotations are kept">
+           <Power size={18} /> {busy === "release" ? "Releasing..." : "Release GPU"}
+         </button>
++        <button className="command top-session" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" onClick={() => window.dispatchEvent(new CustomEvent("hotkey:help"))} style={{ fontWeight: 800 }}>? Keys</button>
+       </div>
+       <div className="top-status" title={message}>
+         <span>{formatBackendName(state.backend)} · {state.samDevice}{resources?.pool ? ` · Idle GPU ${resources.free}` : ""}</span>
+diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/components/VideoCanvas.tsx
+--- w1en_snapshot/src/components/VideoCanvas.tsx	2026-12-20 11:10:04.029320164 +0200
++++ w1patched/frontend/src/components/VideoCanvas.tsx	2026-12-20 14:27:16.391861907 +0200
+@@ -353,7 +353,7 @@
+   }
+ 
+   if (!project || project.frameCount === 0) {
+-    return <main className="canvas-empty">Create a project and upload a video.</main>;
++    return <main className="canvas-empty">Create or open a project, then click Add from pod.</main>;
+   }
+ 
+   return (
+diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
+--- w1en_snapshot/src/styles.css	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/styles.css	2026-12-20 16:15:06.164683906 +0200
+@@ -1613,3 +1613,5 @@
+   .account-manager-editor fieldset { grid-template-columns: 1fr; }
+   .account-manager-footer { flex-wrap: wrap; }
+ }
++
++.video-remove:hover { background: #fde8e8 !important; color: #b42318 !important; }
+diff -ruN w1en_snapshot/src/types/project.ts w1patched/frontend/src/types/project.ts
+--- w1en_snapshot/src/types/project.ts	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/types/project.ts	2026-12-20 14:24:21.262423836 +0200
+@@ -7,6 +7,11 @@
+   height: number;
+   frameCount: number;
+   duration: number;
++  importState?: string;
++  importDone?: number;
++  importTotal?: number;
++  importError?: string;
++  sourcePath?: string;
+ }
+ 
+ export interface ProjectInfo {
+diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/project.ts
+--- w1en_snapshot/src/utils/project.ts	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/utils/project.ts	2026-12-20 14:27:29.326018480 +0200
+@@ -5,6 +5,7 @@
+ interface RawVideo {
+   video_id?: string; name?: string; relative_path?: string;
+   fps?: number; width?: number; height?: number; frame_count?: number; duration?: number;
++  import_state?: string; import_done?: number; import_total?: number; import_error?: string; source_path?: string;
+ }
+ interface RawProject extends RawVideo {
+   project_id: string; videos?: RawVideo[]; active_video_id?: string; paths?: Record<string, string>;
+@@ -27,13 +28,18 @@
+     width: video.width ?? 0,
+     height: video.height ?? 0,
+     frameCount: video.frame_count ?? 0,
+-    duration: video.duration ?? 0
++    duration: video.duration ?? 0,
++    importState: video.import_state,
++    importDone: video.import_done,
++    importTotal: video.import_total,
++    importError: video.import_error,
++    sourcePath: video.source_path
+   }));
+   return {
+     projectId: data.project_id,
+     name: data.name ?? "Untitled",
+     videos,
+-    activeVideoId: data.active_video_id ?? videos[0]?.videoId,
++    activeVideoId: data.active_video_id ?? videos.find(video => !video.importState || video.importState === "ready")?.videoId,
+     paths: data.paths ?? {},
+     fps: data.fps ?? 0,
+     width: data.width ?? 0,

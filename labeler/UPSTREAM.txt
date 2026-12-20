@@ -1,0 +1,4 @@
+VideoSegLabeling https://github.com/Alioth5670/VideoSegLabeling @ df4de7f (2026-11-17), Apache-2.0, patched by build/patch_w1.py
+Translated all Chinese UI and API strings to English (build/translate_w1.py).
+label_ui_kit: 'Add from pod' import (pod_import.py, api/podfs.py, PodBrowser.tsx), background decode, relative export links; see build/w1_podimport_*.patch.
+label_ui_kit v4: SAM 3.1 multiplex uncached-frame guard (sam_state.tolerate_uncached_frames: first Propagate now keeps masks), app<->SAM object id map (text/box prompts restart SAM and get fresh object ids; no overwrite of earlier objects), propagated unknown ids get object records, remove video (DELETE /videos/{id}, labels moved to removed_videos/), keyboard shortcuts (? overlay, tooltips).

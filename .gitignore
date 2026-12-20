@@ -1,0 +1,9 @@
+out/
+node_modules/
+labeler/frontend/dist/
+__pycache__/
+*.pyc
+.venv/
+kit/wheelhouse/
+kit/fallback/kasm-prefix/
+*.delta_backup*/

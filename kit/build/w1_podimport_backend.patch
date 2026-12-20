@@ -1,0 +1,862 @@
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/exports.py w1patched/backend/app/api/exports.py
+--- w1en_snapshot/app/api/exports.py	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/backend/app/api/exports.py	2026-12-20 14:23:09.695241658 +0200
+@@ -39,4 +39,4 @@
+         raise HTTPException(status_code=400, detail="Invalid download path")
+     if not file_path.exists():
+         raise HTTPException(status_code=404, detail="File not found")
+-    return FileResponse(file_path)
++    return FileResponse(file_path, filename=file_path.name, media_type="application/zip" if file_path.suffix == ".zip" else None)
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/podfs.py w1patched/backend/app/api/podfs.py
+--- w1en_snapshot/app/api/podfs.py	1970-01-01 02:00:00.000000000 +0200
++++ w1patched/backend/app/api/podfs.py	2026-12-20 16:14:27.862130836 +0200
+@@ -0,0 +1,46 @@
++"""label_ui_kit: browse the pod filesystem and add videos/frame folders from it (nothing is uploaded)."""
++from fastapi import APIRouter, HTTPException, Query
++from pydantic import BaseModel
++
++from app.api.deps import annotation_store, sam_service, video_service
++from app.services import pod_import
++
++router = APIRouter(tags=["pod-files"])
++
++
++class ImportRequest(BaseModel):
++    paths: list[str]
++
++
++@router.get("/api/podfs/list")
++def list_pod_dir(path: str | None = Query(default=None)) -> dict:
++    try:
++        return pod_import.list_dir(path)
++    except PermissionError as exc:
++        raise HTTPException(403, str(exc)) from exc
++    except (FileNotFoundError, NotADirectoryError) as exc:
++        raise HTTPException(404, f"Folder not found: {path}") from exc
++
++
++@router.post("/api/projects/{project_id}/videos/import")
++def import_from_pod(project_id: str, payload: ImportRequest) -> dict:
++    if not payload.paths:
++        raise HTTPException(400, "Pick at least one video file or frame folder")
++    try:
++        return {"project": pod_import.start_imports(video_service, annotation_store, project_id, payload.paths)}
++    except PermissionError as exc:
++        raise HTTPException(403, str(exc)) from exc
++    except (ValueError, FileNotFoundError) as exc:
++        raise HTTPException(400, str(exc)) from exc
++
++
++@router.delete("/api/projects/{project_id}/videos/{video_id}")
++def remove_video(project_id: str, video_id: str) -> dict:
++    try:
++        return {"project": pod_import.remove_video(video_service, sam_service, project_id, video_id)}
++    except FileNotFoundError as exc:
++        raise HTTPException(404, "Project not found") from exc
++    except KeyError as exc:
++        raise HTTPException(404, "Video not found") from exc
++    except Exception as exc:  # GPU session busy (propagation running) etc.
++        raise HTTPException(409, f"Cannot remove the video now: {exc}") from exc
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/backend/app/api/projects.py
+--- w1en_snapshot/app/api/projects.py	2026-12-20 13:42:29.939821487 +0200
++++ w1patched/backend/app/api/projects.py	2026-12-20 14:22:54.944542460 +0200
+@@ -117,6 +117,8 @@
+         raise HTTPException(status_code=404, detail="Project not found") from exc
+     except KeyError as exc:
+         raise HTTPException(status_code=404, detail="Video not found") from exc
++    except ValueError as exc:
++        raise HTTPException(status_code=409, detail=str(exc)) from exc
+     return {"project": project, "annotations": (annotation_store.summary(project_id, video_id) if summary else annotation_store.load(project_id, video_id))}
+ 
+ 
+@@ -135,6 +137,8 @@
+         project = video_service.set_active_video(project_id, video_id)
+     except KeyError as exc:
+         raise HTTPException(status_code=404, detail="Video not found") from exc
++    except ValueError as exc:
++        raise HTTPException(status_code=409, detail=str(exc)) from exc
+     return {"project": project, "annotations": (annotation_store.summary(project_id, video_id) if summary else annotation_store.load(project_id, video_id))}
+ 
+ 
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend/app/api/sam.py
+--- w1en_snapshot/app/api/sam.py	2026-12-20 13:42:29.939422788 +0200
++++ w1patched/backend/app/api/sam.py	2026-12-20 16:26:19.504001148 +0200
+@@ -209,7 +209,12 @@
+         raise HTTPException(status_code=404, detail="Frame not found")
+     object_id = payload.object_id
+     created_object_id = None
+-    if object_id is None and (payload.points or payload.box):
++    # SAM 3.1: text/box = concept prompt (new objects, session restarts); points = add/refine one object
++    concept = not payload.points and bool(payload.text or payload.box)
++    if concept:
++        object_id = None
++    id_base = max([int(k) for k in annotation_store.object_records(project_id, resolved_video_id)] + [0]) + 1
++    if object_id is None and payload.points:
+         created = annotation_store.ensure_object(project_id, None, payload.category or payload.text, payload.frame_index, resolved_video_id)
+         object_id = int(created["object_id"])
+         created_object_id = object_id
+@@ -224,6 +229,7 @@
+             box=payload.box,
+             points=[p.model_dump() for p in payload.points],
+             category=payload.category,
++            id_base=id_base,
+         )
+     except Exception as exc:
+         logger.exception('SAM segmentation failed: project=%s video=%s session=%s frame=%s object=%s',
+@@ -235,6 +241,7 @@
+         if created_object_id is not None:
+             annotation_store.delete_object(project_id, created_object_id, resolved_video_id)
+         raise HTTPException(status_code=400, detail="SAM returned no masks for this prompt. Select only one prompt type, then try a larger box or a positive point near the object center.")
++    session_reset = any(result.pop("session_reset", False) for result in results)
+     if object_id is not None:
+         results = [_merge_results_for_object(results, object_id)]
+     objects = {}
+@@ -263,7 +270,7 @@
+         "points": [p.model_dump() for p in payload.points],
+         "text": payload.text,
+     }, resolved_video_id)
+-    return {"frame_index": payload.frame_index, "objects": objects}
++    return {"frame_index": payload.frame_index, "objects": objects, "session_reset": session_reset}
+ 
+ 
+ @router.post("/propagate")
+@@ -287,11 +294,12 @@
+ 
+     def worker() -> None:
+         output_frames: set[int] = set()
++        known = {int(k) for k in annotation_store.object_records(project_id, resolved_video_id)}
+ 
+         def save_propagated_frame(frame: dict) -> None:
+             if cancel_event.is_set():
+                 return
+-            saved = _save_propagated_frame(project_id, frame, resolved_video_id)
++            saved = _save_propagated_frame(project_id, frame, resolved_video_id, known)
+             output_frames.add(int(saved["frame_index"]))
+             publish({"type": "frame", "frame": saved})
+ 
+@@ -352,9 +360,14 @@
+     return {"cancelled": True}
+ 
+ 
+-def _save_propagated_frame(project_id: str, frame: dict, video_id: str | None) -> dict:
++def _save_propagated_frame(project_id: str, frame: dict, video_id: str | None, known: set[int] | None = None) -> dict:
+     objects = {}
+     annotations = []
++    if known is not None:
++        for result in frame["objects"]:
++            if int(result["object_id"]) not in known:
++                annotation_store.ensure_object(project_id, int(result["object_id"]), None, frame["frame_index"], video_id)
++                known.add(int(result["object_id"]))
+     for result in frame["objects"]:
+         path = mask_path(settings.projects_dir, project_id, result["object_id"], frame["frame_index"], video_id)
+         save_mask_png(result["mask"], path)
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/app/main.py
+--- w1en_snapshot/app/main.py	2026-12-20 13:42:29.933381886 +0200
++++ w1patched/backend/app/main.py	2026-12-20 14:23:04.054462475 +0200
+@@ -8,7 +8,7 @@
+ from fastapi.middleware.cors import CORSMiddleware
+ from fastapi.staticfiles import StaticFiles
+ 
+-from app.api import annotations, auth, exports, projects, sam, videos
++from app.api import annotations, auth, exports, podfs, projects, sam, videos
+ from app.api.deps import sam_service, account_store, video_service, export_jobs
+ from app.config import get_settings
+ 
+@@ -72,6 +72,7 @@
+ app.include_router(sam.router)
+ app.include_router(annotations.router)
+ app.include_router(exports.router)
++app.include_router(podfs.router)
+ 
+ 
+ 
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_worker.py w1patched/backend/app/services/export_worker.py
+--- w1en_snapshot/app/services/export_worker.py	2026-12-20 13:42:29.936196365 +0200
++++ w1patched/backend/app/services/export_worker.py	2026-12-20 14:23:09.690279425 +0200
+@@ -33,7 +33,7 @@
+         result = service.export(project_id, spec['format'], progress=progress, project_snapshot=spec['project'])
+         relative = result.relative_to(project_root(projects_dir, project_id)).as_posix()
+         status.update(status='completed', progress=100, stage='Export done', finished_at=time.time(),
+-                      download_url=f'/api/projects/{project_id}/download/{relative}')
++                      download_url=f'api/projects/{project_id}/download/{relative}', pod_path=str(result))
+     except Exception as exc:
+         status.update(status='failed', stage='Export failed', error=str(exc), finished_at=time.time())
+     write_status(path, status)
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1patched/backend/app/services/pod_import.py
+--- w1en_snapshot/app/services/pod_import.py	1970-01-01 02:00:00.000000000 +0200
++++ w1patched/backend/app/services/pod_import.py	2026-12-20 16:16:34.459919770 +0200
+@@ -0,0 +1,324 @@
++"""label_ui_kit: add videos that already live on the pod filesystem (no browser upload).
++
++- Video files are symlinked into the project and decoded to JPEG frames in a background thread.
++- Folders of JPEG frames are linked as-is (no re-encoding); PNG/other images are converted in the background.
++- Progress lives in <video_root>/import_status.json, so it survives concurrent project.json writes and
++  is merged into every project payload until the video is ready.
++"""
++import json
++import os
++import re
++import shutil
++import threading
++import time
++import uuid
++from concurrent.futures import ThreadPoolExecutor
++from datetime import datetime, timezone
++from pathlib import Path
++
++import cv2
++
++VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".webm", ".ts"}
++IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
++JPEG_QUALITY = int(os.getenv("LABEL_UI_JPEG_QUALITY", "85"))
++STATUS = "import_status.json"
++_lock = threading.Lock()
++_active: set[str] = set()   # video_ids queued/running in this process
++_cancel: set[str] = set()   # video_ids being removed while importing
++_running: set[str] = set()  # video_ids whose import thread has started
++
++
++class _Cancelled(Exception):
++    pass
++_pool = ThreadPoolExecutor(max_workers=max(1, int(os.getenv("LABEL_UI_IMPORT_WORKERS", "2"))), thread_name_prefix="pod-import")
++
++
++def media_roots() -> list[Path]:
++    raw = os.getenv("LABEL_UI_MEDIA_ROOTS", "")
++    items = [p for p in raw.split(":") if p.strip()] if raw.strip() else \
++        [str(Path.home()), "/data", "/datasets", "/mnt", "/workspace", "/scratch"]
++    roots = []
++    for item in items:
++        path = Path(item).expanduser()
++        if path.is_dir():
++            resolved = path.resolve()
++            if resolved not in roots:
++                roots.append(resolved)
++    return roots
++
++
++def check_allowed(path: str) -> Path:
++    resolved = Path(path).expanduser().resolve()
++    for root in media_roots():
++        if resolved == root or root in resolved.parents:
++            return resolved
++    raise PermissionError(f"Not under an allowed folder (LABEL_UI_MEDIA_ROOTS): {path}")
++
++
++def _natural_key(path: Path):
++    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", path.name)]
++
++
++def image_files(folder: Path) -> list[Path]:
++    return sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS), key=_natural_key)
++
++
++def list_dir(path: str | None) -> dict:
++    roots = media_roots()
++    if not path:
++        return {"path": None, "parent": None, "roots": [str(r) for r in roots], "entries": [
++            {"name": str(r), "path": str(r), "kind": "dir"} for r in roots], "image_count": 0}
++    folder = check_allowed(path)
++    if not folder.is_dir():
++        raise NotADirectoryError(path)
++    entries, images = [], 0
++    with os.scandir(folder) as it:
++        for entry in it:
++            if entry.name.startswith("."):
++                continue
++            suffix = Path(entry.name).suffix.lower()
++            try:
++                if entry.is_dir():
++                    entries.append({"name": entry.name, "path": str(folder / entry.name), "kind": "dir"})
++                elif suffix in VIDEO_EXTENSIONS:
++                    entries.append({"name": entry.name, "path": str(folder / entry.name), "kind": "video",
++                                    "size": entry.stat().st_size})
++                elif suffix in IMAGE_EXTENSIONS:
++                    images += 1
++            except OSError:
++                continue
++    entries.sort(key=lambda e: (e["kind"] != "dir", [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", e["name"])]))
++    parent = str(folder.parent) if any(folder != r and r in folder.parents for r in roots) else None
++    return {"path": str(folder), "parent": parent, "roots": [str(r) for r in roots], "entries": entries, "image_count": images}
++
++
++def read_status(video_root: Path) -> dict | None:
++    try:
++        return json.loads((video_root / STATUS).read_text(encoding="utf-8"))
++    except (OSError, ValueError):
++        return None
++
++
++def _write_status(video_root: Path, data: dict) -> None:
++    tmp = video_root / (STATUS + ".tmp")
++    tmp.write_text(json.dumps(data), encoding="utf-8")
++    os.replace(tmp, video_root / STATUS)
++
++
++def merge_status(root: Path, project: dict) -> dict:
++    """Overlay import progress onto videos that are not finished yet (called on every project load)."""
++    for video in project.get("videos", []):
++        if video.get("import_state") in (None, "ready"):
++            continue
++        status = read_status(root / video.get("storage_dir", ""))
++        if status and status.get("import_state") in ("queued", "processing") and video.get("video_id") not in _active:
++            status.update(import_state="failed", import_error="Server restarted during import; remove this video and add it again")
++        if status:
++            for key in ("import_state", "import_done", "import_total", "import_error", "fps", "width", "height", "frame_count", "duration"):
++                if key in status:
++                    video[key] = status[key]
++    active = next((v for v in project.get("videos", []) if v.get("video_id") == project.get("active_video_id")), None)
++    if active:
++        for field in ("fps", "width", "height", "frame_count", "duration"):
++            project[field] = active.get(field)
++    return project
++
++
++def start_imports(service, annotation_store, project_id: str, paths: list[str]) -> dict:
++    sources = []
++    for raw in paths:
++        source = check_allowed(raw)
++        if source.is_file() and source.suffix.lower() in VIDEO_EXTENSIONS:
++            sources.append((source, "video"))
++        elif source.is_dir():
++            if not image_files(source):
++                raise ValueError(f"No images in folder: {source}")
++            sources.append((source, "frames"))
++        else:
++            raise ValueError(f"Not a video file or frame folder: {source}")
++    root = service.project_path(project_id)
++    jobs = []
++    with _lock:
++        project = service.load_project(project_id)
++        for source, kind in sources:
++            video_id = uuid.uuid4().hex[:12]
++            base = re.sub(r"[^A-Za-z0-9._-]+", "_", source.stem if kind == "video" else source.name).strip("_") or "video"
++            storage_dir = Path("videos") / f"{base}_{video_id[:6]}"
++            video_root = root / storage_dir
++            for folder in ("frames", "masks", "overlays", "exports"):
++                (video_root / folder).mkdir(parents=True, exist_ok=True)
++            link_name = source.name if kind == "video" else "source"
++            link = video_root / link_name
++            if not link.exists():
++                link.symlink_to(source)
++            now = datetime.now(timezone.utc).isoformat()
++            video = {
++                "video_id": video_id, "name": source.name, "relative_path": str(source), "source_path": str(source),
++                "source_kind": kind, "storage_dir": storage_dir.as_posix(),
++                "video_path": (storage_dir / link_name).as_posix(), "frames_dir": (storage_dir / "frames").as_posix(),
++                "masks_dir": (storage_dir / "masks").as_posix(), "overlays_dir": (storage_dir / "overlays").as_posix(),
++                "created_at": now, "updated_at": now, "fps": 0, "width": 0, "height": 0, "frame_count": 0, "duration": 0,
++                "import_state": "queued", "import_done": 0, "import_total": 0,
++            }
++            _write_status(video_root, {"import_state": "queued", "import_done": 0, "import_total": 0})
++            project.setdefault("videos", []).append(video)
++            jobs.append((video_id, source, kind, video_root, storage_dir))
++        service.save_project(project_id, project)
++    for video_id, *_ in jobs:
++        annotation_store.init_annotations(project_id, video_id)
++    for job in jobs:
++        _active.add(job[0])
++        _pool.submit(_run, service, project_id, *job)
++    return service.load_project(project_id)
++
++
++def _run(service, project_id, video_id, source: Path, kind: str, video_root: Path, storage_dir: Path) -> None:
++    _running.add(video_id)
++    try:
++        _run_inner(service, project_id, video_id, source, kind, video_root)
++    finally:
++        _running.discard(video_id)
++        _active.discard(video_id)
++        _cancel.discard(video_id)
++
++
++def _run_inner(service, project_id, video_id, source: Path, kind: str, video_root: Path) -> None:
++    if video_id in _cancel:
++        return
++    status = {"import_state": "processing", "import_done": 0, "import_total": 0}
++    try:
++        _write_status(video_root, status)
++        info = _decode_video(source, video_root, status, video_id) if kind == "video" else _link_frames(source, video_root, status, video_id)
++        status.update(info, import_state="ready", import_done=info["frame_count"], import_total=info["frame_count"])
++        _write_status(video_root, status)
++    except _Cancelled:
++        return
++    except Exception as exc:  # noqa: BLE001 - reported to the UI
++        if video_id in _cancel:
++            return
++        status.update(import_state="failed", import_error=str(exc)[:500])
++        try:
++            _write_status(video_root, status)
++        except OSError:
++            pass
++        return
++    with _lock:  # persist the final metadata (the status file already makes it visible)
++        try:
++            project = service.load_project(project_id)
++            if not any(v.get("video_id") == video_id for v in project.get("videos", [])):
++                return  # removed while importing
++            for video in project.get("videos", []):
++                if video.get("video_id") == video_id:
++                    video.update({k: status[k] for k in ("fps", "width", "height", "frame_count", "duration")})
++                    video["import_state"] = "ready"
++            if not project.get("active_video_id"):
++                project["active_video_id"] = video_id
++            service.save_project(project_id, merge_status(service.project_path(project_id), project))
++        except Exception:  # noqa: BLE001 - status file still says ready
++            pass
++
++
++def _decode_video(source: Path, video_root: Path, status: dict, video_id: str = "") -> dict:
++    cap = cv2.VideoCapture(str(source))
++    if not cap.isOpened():
++        raise ValueError(f"OpenCV cannot open {source.name} (codec not supported?)")
++    fps = float(cap.get(cv2.CAP_PROP_FPS) or 0)
++    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
++    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
++    status.update(import_total=int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0), fps=fps, width=width, height=height)
++    frames_dir = video_root / "frames"
++    params = [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]
++    index = 0
++    try:
++        while True:
++            if video_id in _cancel:
++                raise _Cancelled()
++            ok, frame = cap.read()
++            if not ok:
++                break
++            if not cv2.imwrite(str(frames_dir / f"{index:06d}.jpg"), frame, params):
++                raise OSError(f"Cannot write frames to {frames_dir} (disk full?)")
++            index += 1
++            if index % 25 == 0:
++                status["import_done"] = index
++                _write_status(video_root, status)
++    finally:
++        cap.release()
++    if index == 0:
++        raise ValueError(f"No frames decoded from {source.name}")
++    return {"fps": fps, "width": width, "height": height, "frame_count": index, "duration": index / fps if fps > 0 else 0}
++
++
++def _link_frames(source: Path, video_root: Path, status: dict, video_id: str = "") -> dict:
++    files = image_files(source)
++    status["import_total"] = len(files)
++    frames_dir = video_root / "frames"
++    params = [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]
++    width = height = 0
++    for index, path in enumerate(files):
++        if video_id in _cancel:
++            raise _Cancelled()
++        target = frames_dir / f"{index:06d}.jpg"
++        if path.suffix.lower() in (".jpg", ".jpeg"):
++            if not target.exists():
++                target.symlink_to(path)
++            if index == 0:
++                image = cv2.imread(str(path))
++                if image is None:
++                    raise ValueError(f"Cannot read {path}")
++                height, width = image.shape[:2]
++        else:
++            image = cv2.imread(str(path), cv2.IMREAD_COLOR)
++            if image is None:
++                raise ValueError(f"Cannot read {path}")
++            height, width = image.shape[:2]
++            if not cv2.imwrite(str(target), image, params):
++                raise OSError(f"Cannot write frames to {frames_dir} (disk full?)")
++        if index % 50 == 0:
++            status["import_done"] = index
++            _write_status(video_root, status)
++    fps = float(os.getenv("LABEL_UI_FRAMES_FPS", "30"))
++    return {"fps": fps, "width": width, "height": height, "frame_count": len(files), "duration": len(files) / fps}
++
++
++def remove_video(service, sam_service, project_id: str, video_id: str) -> dict:
++    """Take a video out of the project. The pod source file/folder is never touched; the clip's
++    project folder (frames, masks, labels, exports) is moved to <project>/removed_videos/."""
++    root = service.project_path(project_id).resolve()
++    project = service.load_project(project_id)
++    video = next((v for v in project.get("videos", []) if v.get("video_id") == video_id), None)
++    if video is None:
++        raise KeyError(video_id)
++    video_root = (root / (video.get("storage_dir") or f"videos/{video_id}"))
++    frames_dir = str(video_root / "frames")
++    # release SAM sessions on this clip (refuses while a propagation is running)
++    for _ in range(8):
++        session = sam_service.find_video_session(project_id, frames_dir)
++        if not session:
++            break
++        sam_service.close_session(project_id, session["session_id"])
++    if video_id in _active:  # stop a running import (a queued one just skips)
++        _cancel.add(video_id)
++        deadline = time.monotonic() + 10
++        while video_id in _running and time.monotonic() < deadline:
++            time.sleep(0.1)
++    with _lock:
++        project = service.load_project(project_id)
++        project["videos"] = [v for v in project.get("videos", []) if v.get("video_id") != video_id]
++        if project.get("active_video_id") == video_id:
++            nxt = next((v for v in project["videos"] if v.get("import_state") in (None, "ready")), None)
++            project["active_video_id"] = nxt.get("video_id") if nxt else None
++            for field in ("video_path", "frames_dir", "fps", "width", "height", "frame_count", "duration"):
++                project[field] = nxt.get(field) if nxt else (0 if field in ("fps", "width", "height", "frame_count", "duration") else None)
++        service.save_project(project_id, project)
++    resolved = video_root.resolve() if video_root.exists() else None
++    if resolved and resolved != root and root in resolved.parents:
++        trash = root / "removed_videos"
++        trash.mkdir(exist_ok=True)
++        target = trash / f"{resolved.name}_{datetime.now().strftime('%Y%m%d-%H%M%S')}"
++        shutil.move(str(resolved), str(target))
++        for regenerable in ("frames", "overlays"):  # keep labels, masks, exports; drop decoded frames (disk)
++            shutil.rmtree(target / regenerable, ignore_errors=True)
++    if video_id not in _active:
++        _cancel.discard(video_id)
++    return service.load_project(project_id)
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1patched/backend/app/services/sam_service.py
+--- w1en_snapshot/app/services/sam_service.py	2026-12-20 11:10:04.034978822 +0200
++++ w1patched/backend/app/services/sam_service.py	2026-12-20 16:26:19.503376974 +0200
+@@ -16,7 +16,7 @@
+ from app.config import Settings
+ from app.services.annotation_store import AnnotationStore
+ from app.services.frame_loader import LazyFrameLoader, lazy_frame_source
+-from app.services.sam_state import preserve_prompt_cache, align_multiplex_devices
++from app.services.sam_state import preserve_prompt_cache, align_multiplex_devices, tolerate_uncached_frames
+ from app.utils.mask import area_from_mask, bbox_from_mask, read_mask_png
+ 
+ 
+@@ -193,19 +193,46 @@
+         points: list[dict] | None = None,
+         mask: np.ndarray | None = None,
+         category: str | None = None,
++        id_base: int | None = None,
+     ) -> list[dict]:
+         self._check_project_session(project_id, session_id)
+         if self._active_backend != 'mock':
+             if not session_id:
+                 raise RuntimeError('Start a video session before segmenting')
+-            results = self._real_segment(frame_index, image_path, session_id, object_id, text, box, points or [])
++            results = self._real_segment(frame_index, image_path, session_id, object_id, text, box, points or [], id_base)
+         else:
+             results = self._mock_segment(project_id, frame_index, image_path, object_id, text, box, points or [], mask, category)
+         if session_id:
+             record = self._sessions[session_id]
+-            record['object_ids'] = sorted(set(record.get('object_ids', [])) | {int(result['object_id']) for result in results})
++            previous = [] if any(result.get('session_reset') for result in results) else record.get('object_ids', [])
++            record['object_ids'] = sorted(set(previous) | {int(result['object_id']) for result in results})
+         return results
+ 
++    # label_ui_kit: app object ids <-> SAM obj ids. SAM 3.1 treats a text or box prompt as a *concept*
++    # prompt: it resets the session and numbers the detections 0..n. Without a map those ids collide with
++    # objects already labelled (overwriting their category and masks). Each concept prompt therefore maps
++    # SAM id s -> app id (id_base + s); point prompts map an app id to a free SAM id.
++    def _maps(self, session_id: str) -> tuple[dict[int, int], dict[int, int]]:
++        record = self._sessions[session_id]
++        return record.setdefault('app_of', {}), record.setdefault('sam_of', {})
++
++    def _sam_id_for(self, session_id: str, app_id: int) -> int:
++        app_of, sam_of = self._maps(session_id)
++        if app_id in sam_of:
++            return sam_of[app_id]
++        sam_id = max([int(app_id)] + [value + 1 for value in app_of])  # identity when it is free
++        app_of[sam_id] = int(app_id)
++        sam_of[int(app_id)] = sam_id
++        return sam_id
++
++    def _reset_maps(self, session_id: str, sam_ids: list[int], id_base: int) -> None:
++        app_of, sam_of = self._maps(session_id)
++        app_of.clear()
++        sam_of.clear()
++        for sam_id in sam_ids:
++            app_of[int(sam_id)] = int(id_base) + int(sam_id)
++            sam_of[int(id_base) + int(sam_id)] = int(sam_id)
++
+     def _check_project_session(self, project_id: str, session_id: str | None) -> None:
+         if session_id and self._sessions.get(session_id, {}).get("project_id") != project_id:
+             raise ValueError("Session does not belong to this project")
+@@ -268,13 +295,17 @@
+             return
+         if self._model is None:
+             raise RuntimeError("SAM model is not loaded.")
+-        request = {
+-            "type": "remove_object",
+-            "session_id": session_id,
+-            "obj_id": int(object_id),
+-        }
+-        with self._inference_context():
+-            self._model.handle_request(request)
++        app_of, sam_of = self._maps(session_id)
++        sam_id = sam_of.pop(int(object_id), None)
++        if sam_id is not None:
++            app_of.pop(sam_id, None)
++            request = {
++                "type": "remove_object",
++                "session_id": session_id,
++                "obj_id": int(sam_id),
++            }
++            with self._inference_context():
++                self._model.handle_request(request)
+         record = self._sessions[session_id]
+         record['object_ids'] = [value for value in record.get('object_ids', []) if value != object_id]
+ 
+@@ -285,6 +316,8 @@
+             with self._inference_context():
+                 self._model.handle_request({'type': 'reset_session', 'session_id': session_id})
+         self._sessions[session_id]['object_ids'] = []
++        self._sessions[session_id].pop('app_of', None)
++        self._sessions[session_id].pop('sam_of', None)
+ 
+     def close_project_sessions(self, project_id: str) -> None:
+         if not any(session['project_id'] == project_id for session in self._sessions.values()):
+@@ -409,13 +442,18 @@
+         torch.cuda.set_device(index)
+         return torch.cuda.device(index)
+ 
+-    def _real_segment(self, frame_index: int, image_path: str, session_id: str | None, object_id: int | None, text: str | None, box: list[float] | None, points: list[dict]) -> list[dict]:
++    def _real_segment(self, frame_index: int, image_path: str, session_id: str | None, object_id: int | None, text: str | None, box: list[float] | None, points: list[dict], id_base: int | None = None) -> list[dict]:
+         if not session_id:
+             raise RuntimeError("A SAM video session is required for real SAM segmentation.")
+         height, width = self._image_shape(image_path)
+         if points:
+             text = None
+             box = None
++        concept = not points  # text and/or box: SAM resets the session and detects every match
++        if concept:
++            object_id = None
++            if id_base is None:
++                id_base = max([int(v) for v in self.store.object_records(self._sessions[session_id]['project_id'])] + [0]) + 1
+         request: dict[str, Any] = {
+             "type": "add_prompt",
+             "session_id": session_id,
+@@ -423,7 +461,7 @@
+             "text": text,
+         }
+         if object_id is not None:
+-            request["obj_id"] = object_id
++            request["obj_id"] = self._sam_id_for(session_id, int(object_id))
+         if box:
+             x1, y1, x2, y2 = box
+             x1 = max(0.0, min(float(width), float(x1)))
+@@ -451,30 +489,42 @@
+                 for p in points
+             ]
+             request["point_labels"] = [int(p.get("label", 1)) for p in points]
+-        results = self._run_real_prompt_request(frame_index, width, height, request)
++        base = id_base if concept else None
++        results = self._run_real_prompt_request(frame_index, width, height, request, base)
+         if not results:
+             time.sleep(0.15)
+             print("SAM prompt returned no masks on first attempt; retrying once.", flush=True)
+-            results = self._run_real_prompt_request(frame_index, width, height, request)
+-        if not results and self._active_backend == "sam3_multiplex_video" and points and any(int(p.get("label", 1)) == 1 for p in points):
+-            fallback_request = self._point_box_fallback_request(request, points, width, height)
+-            results = self._run_real_prompt_request(frame_index, width, height, fallback_request)
++            results = self._run_real_prompt_request(frame_index, width, height, request, base)
++        # (the old point->box fallback is gone: a box prompt silently reset the whole SAM session)
+         if box and len(results) > 1:
+             results = [max(results, key=lambda result: self._box_iou(result["bbox"], box))]
++        if points and object_id is not None:
++            own = [result for result in results if int(result["object_id"]) == int(object_id)]
++            if own:
++                results = own
+         if points and len(results) > 1:
+             results = [min(results, key=lambda result: self._point_bbox_distance(result["bbox"], points))]
+         if object_id is not None and len(results) == 1:
+             results[0]["object_id"] = object_id
+             results[0]["track_id"] = object_id
++        if concept:
++            for result in results:
++                result["session_reset"] = True
+         return results
+ 
+-    def _run_real_prompt_request(self, frame_index: int, width: int, height: int, request: dict[str, Any]) -> list[dict]:
++    def _run_real_prompt_request(self, frame_index: int, width: int, height: int, request: dict[str, Any], concept_base: int | None = None) -> list[dict]:
+         self._log_real_prompt_request(frame_index, width, height, request)
++        session_id = request['session_id']
+         try:
+             with self._inference_context():
+                 response = self._model.handle_request(request)
+-                self._log_real_prompt_response(response.get("outputs", {}))
+-                return self._results_from_outputs(frame_index, response.get("outputs", {}), width, height, self._source_name())
++                outputs = response.get("outputs", {})
++                self._log_real_prompt_response(outputs)
++                if concept_base is not None:
++                    sam_ids = [int(v) for v in self._to_numpy(outputs.get("out_obj_ids", [])).reshape(-1)]
++                    self._reset_maps(session_id, sam_ids, concept_base)
++                    print(f"SAM concept prompt reset the session: sam ids {sam_ids} -> app ids {[concept_base + v for v in sam_ids]}", flush=True)
++                return self._results_from_outputs(frame_index, outputs, width, height, self._source_name(), session_id=session_id)
+         finally:
+             self._trim_feature_cache(request['session_id'])
+ 
+@@ -514,13 +564,23 @@
+         on_frame: Callable[[dict], None] | None = None,
+         should_cancel: Callable[[], bool] | None = None,
+     ) -> list[dict]:
++        sam_of = self._maps(session_id)[1]
++        if object_ids:
++            untracked = [int(v) for v in object_ids if int(v) not in sam_of]
++            if untracked:
++                print(f"SAM propagate: objects {untracked} are not tracked in this SAM session (labelled before a text/box prompt reset it); skipping them", flush=True)
++            object_ids = [sam_of[int(v)] for v in object_ids if int(v) in sam_of]
++            if not object_ids:
++                raise RuntimeError("None of these objects are tracked in the current SAM session (a text or box prompt restarts it). Re-add them with point prompts, then propagate.")
+         propagation_object_ids = self._multiplex_propagation_object_ids(session_id, object_ids)
++        app_of = self._maps(session_id)[0]
++        result_filter = [app_of[v] for v in propagation_object_ids if v in app_of] if propagation_object_ids else None
+         request = self._propagation_request(session_id, start_frame, end_frame, direction)
+         self._force_multiplex_partial_propagation(session_id, propagation_object_ids, start_frame)
+         self._log_multiplex_propagation_state(session_id, start_frame, propagation_object_ids, "before-propagation")
+         print(f"SAM propagate request: {request}", flush=True)
+         frames: list[dict] = []
+-        aborted_empty_start = self._consume_real_propagation_stream(request, start_frame, end_frame, propagation_object_ids, on_frame, frames, abort_on_empty_start=True, should_cancel=should_cancel)
++        aborted_empty_start = self._consume_real_propagation_stream(request, start_frame, end_frame, propagation_object_ids, on_frame, frames, abort_on_empty_start=True, should_cancel=should_cancel, result_filter=result_filter)
+         if should_cancel and should_cancel():
+             print(f"SAM propagate cancelled after {len(frames)} frame(s).", flush=True)
+             return frames
+@@ -531,7 +591,7 @@
+             else:
+                 reason = "no frames"
+             print(f"SAM propagate returned {reason} on first attempt; retrying once.", flush=True)
+-            self._consume_real_propagation_stream(request, start_frame, end_frame, propagation_object_ids, on_frame, frames, abort_on_empty_start=False, should_cancel=should_cancel)
++            self._consume_real_propagation_stream(request, start_frame, end_frame, propagation_object_ids, on_frame, frames, abort_on_empty_start=False, should_cancel=should_cancel, result_filter=result_filter)
+         print(f"SAM propagate frames saved candidates: {len(frames)}", flush=True)
+         return frames
+ 
+@@ -563,6 +623,7 @@
+         frames: list[dict],
+         abort_on_empty_start: bool,
+         should_cancel: Callable[[], bool] | None = None,
++        result_filter: list[int] | None = None,
+     ) -> bool:
+         with self._inference_context():
+             from contextlib import closing
+@@ -592,7 +653,7 @@
+                         height, width = masks.shape[-2], masks.shape[-1]
+                     else:
+                         height, width = 0, 0
+-                    results = self._results_from_outputs(frame_index, outputs, width, height, self._source_name(), propagation_object_ids)
++                    results = self._results_from_outputs(frame_index, outputs, width, height, self._source_name(), result_filter, session_id=str(request['session_id']))
+                     if results:
+                         frame = {"frame_index": frame_index, "objects": results}
+                         if should_cancel and should_cancel():
+@@ -687,14 +748,19 @@
+             "source": source,
+         }
+ 
+-    def _results_from_outputs(self, frame_index: int, outputs: dict[str, Any], width: int, height: int, source: str, filter_object_ids: list[int] | None = None) -> list[dict]:
++    def _results_from_outputs(self, frame_index: int, outputs: dict[str, Any], width: int, height: int, source: str, filter_object_ids: list[int] | None = None, session_id: str | None = None) -> list[dict]:
+         obj_ids = self._to_numpy(outputs.get("out_obj_ids", []))
+         masks = self._to_numpy(outputs.get("out_binary_masks", []))
+         if masks.ndim == 2:
+             masks = masks[None, :, :]
++        app_of = self._maps(session_id)[0] if session_id in self._sessions else None
+         results: list[dict] = []
+         for index, mask in enumerate(masks):
+             object_id = int(obj_ids[index]) if index < len(obj_ids) else index + 1
++            if app_of is not None:
++                if object_id not in app_of:
++                    continue  # a SAM id this session never handed to the app
++                object_id = app_of[object_id]
+             if filter_object_ids and object_id not in filter_object_ids:
+                 continue
+             binary = mask.astype(bool)
+@@ -909,6 +975,7 @@
+         if tracker is not None:
+             preserve_prompt_cache(tracker)
+             align_multiplex_devices(tracker)
++        guarded = tolerate_uncached_frames(model)
+         for name, value in {
+             "hotstart_delay": 0,
+             "masklet_confirmation_enable": False,
+@@ -918,6 +985,7 @@
+                 setattr(model, name, value)
+         print(
+             "SAM3.1 multiplex interactive tracking config: "
++            f"uncached_frame_guard={guarded}, "
+             f"hotstart_delay={getattr(model, 'hotstart_delay', None)}, "
+             f"masklet_confirmation_enable={getattr(model, 'masklet_confirmation_enable', None)}, "
+             f"postprocess_batch_size={getattr(model, 'postprocess_batch_size', None)}",
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_state.py w1patched/backend/app/services/sam_state.py
+--- w1en_snapshot/app/services/sam_state.py	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/backend/app/services/sam_state.py	2026-12-20 16:23:12.446567212 +0200
+@@ -82,3 +82,36 @@
+     get_state._vsl_mux_device_guard = True
+     controller.get_state = get_state
+     return True
++
++
++def tolerate_uncached_frames(model: Any) -> bool:
++    """SAM3.1 multiplex drops freshly tracked masks on frames it has not cached yet.
++
++    In a partial propagation (and when a point prompt lands on a frame never visited),
++    `_build_sam2_output` returns {} if `frame_idx` is missing from `cached_frame_outputs`,
++    discarding the refined masks it was given; the empty result is then cached, which is
++    why a *second* Propagate used to work. Treat an uncached frame as "no masks yet" so the
++    new masks are returned (and cached) on the first run. `fetch_and_process_single_frame_results`
++    gets the same guard instead of raising KeyError.
++    """
++    done = False
++    for name in ('_build_sam2_output', 'fetch_and_process_single_frame_results'):
++        original = getattr(model, name, None)
++        if not callable(original):
++            continue
++        if getattr(original, '_vsl_uncached_guard', False):
++            done = True
++            continue
++
++        def wrap(operation):
++            @wraps(operation)
++            def guarded(inference_state, frame_idx, *args, **kwargs):
++                if isinstance(inference_state, dict) and frame_idx is not None:
++                    inference_state.setdefault('cached_frame_outputs', {}).setdefault(frame_idx, {})
++                return operation(inference_state, frame_idx, *args, **kwargs)
++            guarded._vsl_uncached_guard = True
++            return guarded
++
++        setattr(model, name, wrap(original))
++        done = True
++    return done
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_service.py w1patched/backend/app/services/video_service.py
+--- w1en_snapshot/app/services/video_service.py	2026-12-20 13:42:29.935955671 +0200
++++ w1patched/backend/app/services/video_service.py	2026-12-20 14:22:54.943990596 +0200
+@@ -90,7 +90,8 @@
+         path = self.project_json_path(project_id)
+         if not path.exists():
+             raise FileNotFoundError(project_id)
+-        return self._with_paths(json.loads(path.read_text(encoding="utf-8")))
++        from app.services.pod_import import merge_status
++        return self._with_paths(merge_status(path.parent, json.loads(path.read_text(encoding="utf-8"))))
+ 
+     def save_project(self, project_id: str, project: dict, *, update_index: bool = True) -> None:
+         saved = {**project}
+@@ -156,9 +157,12 @@
+         for folder in ["frames", "masks", "overlays", "exports"]:
+             (video_root / folder).mkdir(parents=True, exist_ok=True)
+         video_path = video_root / video_name
+-        with video_path.open("wb") as out:
+-            shutil.copyfileobj(upload.file, out)
+-        info = self.decode_video(project_id, video_path, video_id, video_root)
++        from starlette.concurrency import run_in_threadpool
++        def _store_and_decode():
++            with video_path.open("wb") as out:
++                shutil.copyfileobj(upload.file, out, 4 << 20)
++            return self.decode_video(project_id, video_path, video_id, video_root)
++        info = await run_in_threadpool(_store_and_decode)
+         now = datetime.now(timezone.utc).isoformat()
+         video = {
+             "video_id": video_id,
+@@ -196,7 +200,7 @@
+             ok, frame = cap.read()
+             if not ok:
+                 break
+-            cv2.imwrite(str(frames_dir / f"{frame_index:06d}.jpg"), frame)
++            cv2.imwrite(str(frames_dir / f"{frame_index:06d}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+             frame_index += 1
+         cap.release()
+         duration = frame_index / fps if fps > 0 else 0
+@@ -240,6 +244,8 @@
+         video = next((item for item in project.get("videos", []) if item.get("video_id") == video_id), None)
+         if video is None:
+             raise KeyError(video_id)
++        if video.get("import_state") not in (None, "ready"):
++            raise ValueError(f"{video.get('name')} is still importing ({video.get('import_state')})")
+         if project.get("active_video_id") != video_id:
+             project["active_video_id"] = video_id
+             self._apply_active_video(project, video)

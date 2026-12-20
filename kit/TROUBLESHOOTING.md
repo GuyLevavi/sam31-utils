@@ -1,0 +1,60 @@
+# Troubleshooting
+
+## Reassembly
+| symptom | fix |
+|---|---|
+| `expected N shards, found M` | a shard is missing: copy it again |
+| `re-copy the FAILED shard(s)` | `sha256sum -c SHA256SUMS` names the bad one; copy only that one |
+| `tar sha256 mismatch` | shards from two different builds are mixed: use one folder |
+| `install.sh` warns "broken symlinks in kasm-prefix" | extracted on SMB/NTFS: re-run `reassemble.sh` onto a Linux disk (PVC/home) |
+
+## Shell, Python, Nix
+| symptom | fix |
+|---|---|
+| `set -gx`/`export` errors | env files: `source env/label_ui_env.fish` (fish) or `env/label_ui_env.sh` (bash). Scripts: always `bash script.sh` |
+| wrong `uv`/`python` | `type -a uv python3.12`; Nix ones first in PATH → put `/usr/bin` first or set `SAM_VENV` |
+| check_env: numpy/cv2/torch "ELSEWHERE" | the SAM venv link is wrong: `SAM_VENV=<proj>/.venv bash scripts/install.sh` again |
+| `GLIBC`/`libstdc++` errors | stray `LD_LIBRARY_PATH`: test with `env -u LD_LIBRARY_PATH bash scripts/start_primary.sh` (the scripts already drop `/nix/` entries) |
+
+## Port-forward / access
+| symptom | fix |
+|---|---|
+| `port is in use` | `LABEL_UI_PORT=8020` (or `KASM_BASE_PORT`), forward that port |
+| forward dies when idle | `port_forward.ps1` pings every 20 s and restarts the forward |
+| page loads, API 404 behind a Run:ai tool | the gateway path differs: `set -gx LABEL_UI_PREFIX <project>/<job>` (or `""` to disable) |
+| POST → 403 "Cross-site modification not allowed" | gateway rewrites Host without X-Forwarded-Host: report the gateway URL; quick test via port-forward works |
+| slow frames | measure the tunnel (BENCH.md "pod run"); ask admins for a host-routed Ingress (path-based routing breaks websockets for the fallback) |
+
+## Primary (web labeler)
+| symptom | fix |
+|---|---|
+| health shows `backend=mock` + `fallback_error` | SAM did not load: check the checkpoint path (`SAM_CKPT`), `check_env.py --sam`; restart after fixing (a CUDA error poisons the process) |
+| `sam3` error on 3.1 checkpoint | sam3 too old: needs `build_sam3_predictor` (pod's 31cb7e6 has it) |
+| FA3 import error at load | `set -gx SAM_USE_FA3 false` |
+| GPU OOM with several users | one model is shared; sessions keep state per user. Fewer concurrent sessions, shorter clips, or a bigger GPU portion. Idle sessions close after `SAM_SESSION_IDLE_SECONDS` (600) |
+| first open of a clip is slow | frames are fetched as JPEGs and prefetched 20 ahead; 1080p ≈ 285 KB/frame. Re-visited frames come from browser cache |
+| Add from pod: "Not under an allowed folder" / folder missing | `set -gx LABEL_UI_MEDIA_ROOTS /your/data:/other` and restart `start_primary.sh` |
+| video shows "Failed: OpenCV cannot open" | codec not in OpenCV's ffmpeg: convert on the pod (`ffmpeg -i in.mkv -c:v libx264 out.mp4`) or add a folder of JPEG frames instead |
+| video shows "Failed: Server restarted during import" | remove it (trash icon) and add it again |
+| "Cannot remove the video now" | a propagation is running on that clip: Stop Propagation first |
+| Propagate saved only the first frame, worked on the 2nd try (old version) | fixed in v4: SAM 3.1 multiplex dropped new masks on frames it had not cached yet |
+| "None of these objects are tracked in the current SAM session" | a text/box prompt restarted SAM after you added them. Their labels are kept; re-add with points to track them further |
+| second text prompt overwrote the first class (old version) | fixed in v4: each text/box prompt gets new object ids |
+| slow frame stepping | frames are JPEG q85 (~250–430 kB at 720p–1080p); `set -gx LABEL_UI_JPEG_QUALITY 75` before adding videos makes them smaller |
+| downloaded export zip is invalid (old version) | fixed: the link was absolute and broke behind the Run:ai path prefix. The zip is also on the pod (path shown under the progress bar) |
+
+## Fallback (KasmVNC + X-AnyLabeling)
+| symptom | fix |
+|---|---|
+| black page / `Xkasmvnc did not start` | see `~/label_ui_data/run/fallback/homes/<name>/xvnc.log`. Stale lock: `rm /tmp/.X11-lock /tmp/.X11-unix/X11` (display 11 = first annotator) |
+| `XKB: Failed to compile keymap` | `/tmp/kxb/xkbcomp` symlink missing (start script creates it); `/tmp` must be writable |
+| window not maximized / no title bar | openbox log in the same folder |
+| wrong keyboard layout | KasmVNC sends keysyms; US layout on the server is fine for any client layout. Odd keys: use KasmVNC's side panel keyboard |
+| clipboard | KasmVNC side panel → clipboard (text only) |
+| high CPU | `set -gx KASM_FPS 15`; fewer annotators per pod |
+| NVENC | not used; KasmVNC encodes JPEG/WebP on the CPU. `NVIDIA_DRIVER_CAPABILITIES` needs no `video` |
+| SAM not responding | the client needs X-AnyLabeling-Server on 8000 (`~/label_ui_data/run/fallback/xal_server.log`) |
+
+## SAM 3.1
+`check_env.py --sam` prints the predictor class; it should be the multiplex one for `version="sam3.1"`.
+If it's not, the checkpoint isn't the 3.1 multiplex file.

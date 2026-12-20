@@ -1,0 +1,200 @@
+version = 1
+revision = 5
+requires-python = "==3.12.*"
+resolution-markers = [
+    "platform_machine == 'x86_64' and sys_platform == 'linux'",
+]
+supported-markers = [
+    "platform_machine == 'x86_64' and sys_platform == 'linux'",
+]
+
+[[package]]
+name = "aiofiles"
+version = "25.1.0"
+source = { registry = "wheelhouse" }
+wheels = [
+    { path = "aiofiles-25.1.0-py3-none-any.whl" },
+]
+
+[[package]]
+name = "annotated-doc"
+version = "0.0.7"
+source = { registry = "wheelhouse" }
+wheels = [
+    { path = "annotated_doc-0.0.7-py3-none-any.whl" },
+]
+
+[[package]]
+name = "annotated-types"
+version = "0.8.0"
+source = { registry = "wheelhouse" }
+wheels = [
+    { path = "annotated_types-0.8.0-py3-none-any.whl" },
+]
+
+[[package]]
+name = "anyio"
+version = "4.16.0"
+source = { registry = "wheelhouse" }
+dependencies = [
+    { name = "idna" },
+    { name = "typing-extensions" },
+]
+wheels = [
+    { path = "anyio-4.16.0-py3-none-any.whl" },
+]
+
+[[package]]
+name = "click"
+version = "8.5.1"
+source = { registry = "wheelhouse" }
+wheels = [
+    { path = "click-8.5.1-py3-none-any.whl" },
+]
+
+[[package]]
+name = "fastapi"
+version = "0.168.1"
+source = { registry = "wheelhouse" }
+dependencies = [
+    { name = "annotated-doc" },
+    { name = "anyio" },
+    { name = "opentelemetry-api" },
+    { name = "pydantic" },
+    { name = "starlette" },
+    { name = "typing-extensions" },
+    { name = "typing-inspection" },
+]
+wheels = [
+    { path = "fastapi-0.168.1-py3-none-any.whl" },
+]
+
+[[package]]
+name = "h11"
+version = "0.16.0"
+source = { registry = "wheelhouse" }
+wheels = [
+    { path = "h11-0.16.0-py3-none-any.whl" },
+]
+
+[[package]]
+name = "idna"
+version = "3.22"
+source = { registry = "wheelhouse" }
+wheels = [
+    { path = "idna-3.22-py3-none-any.whl" },
+]
+
+[[package]]
+name = "label-ui-addon"
+version = "2026.12.20"
+source = { virtual = "." }
+dependencies = [
+    { name = "aiofiles" },
+    { name = "fastapi" },
+    { name = "h11" },
+    { name = "pydantic" },
+    { name = "pydantic-core" },
+    { name = "python-multipart" },
+    { name = "starlette" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiofiles" },
+    { name = "fastapi", specifier = "==0.168.1" },
+    { name = "h11", specifier = "==0.16.0" },
+    { name = "pydantic", specifier = "==2.14.4" },
+    { name = "pydantic-core", specifier = "==2.50.5" },
+    { name = "python-multipart", specifier = "==0.0.34" },
+    { name = "starlette", specifier = "==1.10.0" },
+    { name = "uvicorn", specifier = "==0.57.0" },
+]
+
+[[package]]
+name = "opentelemetry-api"
+version = "1.46.2"
+source = { registry = "wheelhouse" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+wheels = [
+    { path = "opentelemetry_api-1.46.2-py3-none-any.whl" },
+]
+
+[[package]]
+name = "pydantic"
+version = "2.14.4"
+source = { registry = "wheelhouse" }
+dependencies = [
+    { name = "annotated-types" },
+    { name = "pydantic-core" },
+    { name = "typing-extensions" },
+    { name = "typing-inspection" },
+]
+wheels = [
+    { path = "pydantic-2.14.4-py3-none-any.whl" },
+]
+
+[[package]]
+name = "pydantic-core"
+version = "2.50.5"
+source = { registry = "wheelhouse" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+wheels = [
+    { path = "pydantic_core-2.50.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" },
+]
+
+[[package]]
+name = "python-multipart"
+version = "0.0.34"
+source = { registry = "wheelhouse" }
+wheels = [
+    { path = "python_multipart-0.0.34-py3-none-any.whl" },
+]
+
+[[package]]
+name = "starlette"
+version = "1.10.0"
+source = { registry = "wheelhouse" }
+dependencies = [
+    { name = "anyio" },
+    { name = "typing-extensions" },
+]
+wheels = [
+    { path = "starlette-1.10.0-py3-none-any.whl" },
+]
+
+[[package]]
+name = "typing-extensions"
+version = "4.16.0"
+source = { registry = "wheelhouse" }
+wheels = [
+    { path = "typing_extensions-4.16.0-py3-none-any.whl" },
+]
+
+[[package]]
+name = "typing-inspection"
+version = "0.4.5"
+source = { registry = "wheelhouse" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+wheels = [
+    { path = "typing_inspection-0.4.5-py3-none-any.whl" },
+]
+
+[[package]]
+name = "uvicorn"
+version = "0.57.0"
+source = { registry = "wheelhouse" }
+dependencies = [
+    { name = "click" },
+    { name = "h11" },
+]
+wheels = [
+    { path = "uvicorn-0.57.0-py3-none-any.whl" },
+]

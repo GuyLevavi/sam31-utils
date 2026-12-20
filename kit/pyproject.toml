@@ -1,0 +1,26 @@
+# Add-on venv for the web labeler (primary). Holds ONLY the web stack.
+# torch, numpy, opencv, pillow, pycocotools, psutil and sam3 come from the existing SAM 3.1 venv,
+# which scripts/install.sh appends to this venv's sys.path with a .pth file (read-only use, never modified).
+#   UV_LINK_MODE=copy uv sync --offline --frozen     (scripts/install.sh does this)
+[project]
+name = "label-ui-addon"
+version = "2026.12.20"
+requires-python = "==3.12.*"
+dependencies = [
+  # same versions the pod already runs in the XAL server wheelhouse (2026-12-17)
+  "fastapi==0.168.1",
+  "starlette==1.10.0",
+  "uvicorn==0.57.0",
+  "h11==0.16.0",
+  "pydantic==2.14.4",
+  "pydantic-core==2.50.5",
+  "python-multipart==0.0.34",
+  "aiofiles",
+]
+
+[tool.uv]
+package = false
+no-index = true
+find-links = ["wheelhouse"]
+no-build = true
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

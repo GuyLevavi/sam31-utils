@@ -1,0 +1,14 @@
+# Run:ai workspace sketch - same image + PVC as the SAM 3.1 pod. Placeholders in <>; check flags with your admins.
+#   runai workspace submit label-ui -p <project> -i <same image as the SAM 3.1 pod> \
+#     --gpu-portion-request 0.5 --cpu-core-request 8 --cpu-memory-request 32G \
+#     --existing-pvc claimname=<pvc>,path=<MOUNT> \
+#     -e LABEL_UI_HOST=0.0.0.0 -e LABEL_UI_DATA=<MOUNT>/label_ui_data \
+#     --command -- bash -c 'cd <MOUNT>/<sam3.1 project> && bash <MOUNT>/label_ui/label_ui_kit/scripts/start_primary.sh'
+#   Tool (browser access without port-forward): add a tool on container port 8010 (primary) or 6901 (fallback).
+#   Use LABEL_UI_PASSWORD for the fallback whenever LABEL_UI_HOST/KASM_HOST is 0.0.0.0.
+name: label-ui
+gpu: {portion: 0.5}            # one SAM 3.1 model + a few sessions; measure on the H100 and adjust
+ports: [8010, 6901]
+env:
+  LABEL_UI_HOST: "0.0.0.0"     # only when using a Run:ai tool / Service; port-forward works with 127.0.0.1
+  NVIDIA_DRIVER_CAPABILITIES: "compute,utility"   # nothing here needs "video" (no NVENC used)
