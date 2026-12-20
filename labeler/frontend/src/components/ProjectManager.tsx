@@ -113,8 +113,8 @@ export default function ProjectManager({ user, onClose }: { user: User; onClose:
       {deleted && <p className="project-manager-hint">Projects in the trash keep their videos, annotations and exports; restore to keep labeling.</p>}
       <div className="project-manager-table" aria-busy={loading}>
         <table className={user.admin ? "project-table-admin" : "project-table-own"}>
-          <colgroup><col className="project-col-name" />{Boolean(user.admin) && <col className="project-col-owner" />}<col className="project-col-status" /><col className="project-col-updated" /><col className="project-col-actions" /></colgroup>
-          <thead><tr><th>Project name</th>{Boolean(user.admin) && <th>Owner</th>}<th>Data status</th><th>Updated</th><th>Actions</th></tr></thead>
+          <colgroup><col className="project-col-name" />{Boolean(user.admin) && <col className="project-col-owner" />}<col className="project-col-status" /><col className="project-col-videos" /><col className="project-col-updated" /><col className="project-col-actions" /></colgroup>
+          <thead><tr><th>Project name</th>{Boolean(user.admin) && <th>Owner</th>}<th>Data status</th><th>Videos</th><th>Updated</th><th>Actions</th></tr></thead>
           <tbody>{rows.map(row => <tr key={row.project_id}><td>
             {editing?.project_id === row.project_id ? <form className="project-cell-editor" onSubmit={event => {
               event.preventDefault();
@@ -143,6 +143,7 @@ export default function ProjectManager({ user, onClose }: { user: User; onClose:
             </td>}
             <td><span className={`project-data-status ${row.data_status === "missing" ? "missing" : ""}`} title={row.missing_reason ?? ""}>{row.data_status === "missing" ? "Files missing" : "OK"}</span>
 </td>
+            <td className="project-videos">{typeof row.video_count === "number" ? <span title="videos marked Done / all videos">{row.videos_done ?? 0} / {row.video_count} done</span> : "—"}</td>
             <td className="project-updated"><time dateTime={row.updated_at}>{formatUpdatedTime(row.updated_at)}</time></td>
             <td><div className="project-manager-actions">{deleted ? <><button className="command" disabled={busy || row.data_status === "missing"} title={row.data_status === "missing" ? "Restore the project directory and project.json first, then refresh and restore the project" : ""} onClick={() => void act(async () => { await restoreProject(row.project_id); }, "Project restored")}>Restore project</button>
               <button className="command danger" disabled={busy} onClick={() => { setPurging(row); setConfirmationName(""); setError(""); setNotice(""); }}>Delete permanently</button></> : <>
@@ -155,7 +156,7 @@ export default function ProjectManager({ user, onClose }: { user: User; onClose:
                 }, "Project moved to trash");
               }}>Move to trash</button>
             </>}</div></td></tr>)}
-            {!rows.length && <tr><td colSpan={user.admin ? 5 : 4} className="project-manager-empty">{loading ? "Loading projects…" : deleted ? "Trash is empty" : "No projects yet. Click New project to start."}</td></tr>}
+            {!rows.length && <tr><td colSpan={user.admin ? 6 : 5} className="project-manager-empty">{loading ? "Loading projects…" : deleted ? "Trash is empty" : "No projects yet. Click New project to start."}</td></tr>}
           </tbody></table>
       </div>
       <footer className="project-manager-footer"><span>{total} projects{loading ? " · Loading…" : ""}</span><div className="project-pagination">
@@ -171,5 +172,5 @@ export default function ProjectManager({ user, onClose }: { user: User; onClose:
 function formatUpdatedTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+  return date.toLocaleString(undefined, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 }

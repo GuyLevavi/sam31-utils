@@ -46,6 +46,12 @@ def list_projects(request: Request, q: str = Query(default='', max_length=120),
     availability = video_service.project_availability([row['project_id'] for row in result['projects']])
     for row in result['projects']:
         row.update(availability[row['project_id']])
+        try:  # label_ui_kit: progress at a glance in the Projects screen
+            videos = video_service.load_project(row['project_id']).get('videos', [])
+            row['video_count'] = len(videos)
+            row['videos_done'] = sum(1 for video in videos if video.get('label_status') == 'done')
+        except Exception:  # noqa: BLE001 - missing project files are reported by data_status
+            row['video_count'] = row['videos_done'] = None
     return result
 
 

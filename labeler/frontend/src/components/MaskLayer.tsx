@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
-import { getFrameAnnotations, savePolygonAnnotation } from "../api/annotation";
+import { getFrameAnnotations, peekFrameAnnotations, savePolygonAnnotation } from "../api/annotation";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
 import type { FrameAnnotation, MaskPolygon } from "../types/annotation";
@@ -68,17 +68,26 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
       return;
     }
     const forceRefresh = overlayVersion !== overlayVersionRef.current;
-    getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId, { force: forceRefresh })
+    const showAnnotation = (annotation: FrameAnnotation) => {
+      setFrameAnnotation(annotation);
+      const next: Record<number, MaskPolygon[]> = {};
+      for (const annotationObject of Object.values(annotation.objects)) {
+        next[annotationObject.objectId] = annotationObject.polygons ?? [];
+      }
+      polygonsRef.current = next;
+      setPolygonsByObject(next);
+    };
+    // Show a cached frame immediately, but outside playback always revalidate it: the cache
+    // may predate a propagation whose per-frame events arrived late, out of order or not at all.
+    const cached = forceRefresh ? undefined : peekFrameAnnotations(project.projectId, frameIndex, project.activeVideoId);
+    if (cached) showAnnotation(cached);
+    const playing = useAnnotationStore.getState().playing;
+    if (cached && playing) return;
+    getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId, { force: forceRefresh || Boolean(cached) })
       .then((annotation) => {
         if (cancelled) return;
         overlayVersionRef.current = overlayVersion;
-        setFrameAnnotation(annotation);
-        const next: Record<number, MaskPolygon[]> = {};
-        for (const annotationObject of Object.values(annotation.objects)) {
-          next[annotationObject.objectId] = annotationObject.polygons ?? [];
-        }
-        polygonsRef.current = next;
-        setPolygonsByObject(next);
+        showAnnotation(annotation);
       })
       .catch((error) => {
         if (!cancelled) setMessage(error instanceof Error ? error.message : "Failed to load frame masks.");

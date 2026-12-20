@@ -56,6 +56,12 @@ export default function AccountGate({ children }: { children: ReactNode }) {
     <button className="primary" disabled={busy}>{busy ? "Working…" : setup ? "Create admin and log in" : "Log in"}</button>
   </form>;
 
+  useEffect(() => {
+    const open = () => setPage("projects");
+    window.addEventListener("open-projects", open);
+    return () => window.removeEventListener("open-projects", open);
+  }, []);
+
   if (!ready) return <div className="account-screen">Connecting…</div>;
   if (!user) return <div className="account-screen"><section className="panel account-card">
     <h2>{setup ? "Create the admin account" : "Log in to video labeling"}</h2>

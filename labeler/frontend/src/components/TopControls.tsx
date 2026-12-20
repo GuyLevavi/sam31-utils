@@ -1,6 +1,6 @@
 import { isCurrentProject } from "../utils/project";
 import { BoxSelect, CircleMinus, CirclePlus, MousePointer2, PencilLine, Play, RectangleHorizontal, RotateCcw, Power } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { getHealth } from "../api/health";
 import { getVideoSession, resetSession, startSession, closeSession, getGPUResources } from "../api/sam";
@@ -12,6 +12,10 @@ export default function TopControls() {
   const state = useAnnotationStore();
   const [busy, setBusy] = useState<"session" | "reset" | "release" | null>(null);
   const [message, setMessage] = useState("");
+  const [autoStart, setAutoStart] = useState(() => { try { return localStorage.getItem("autoStartSession") !== "0"; } catch { return true; } });
+  const autoStartRef = useRef(autoStart);
+  autoStartRef.current = autoStart;
+  useEffect(() => { try { localStorage.setItem("autoStartSession", autoStart ? "1" : "0"); } catch { /* private mode */ } }, [autoStart]);
   useEffect(() => {
     const show = (event: Event) => setMessage(String((event as CustomEvent).detail ?? ""));
     window.addEventListener("hotkey:message", show);
@@ -51,6 +55,7 @@ export default function TopControls() {
     setMessage("");
     if (!project) return;
     const current = project;
+    let autoTimer: number | undefined;
     getVideoSession(current.projectId, current.activeVideoId, controller.signal).then(result => {
       if (controller.signal.aborted || !isCurrentProject(current.projectId, current.activeVideoId)) return;
       if (result.session) {
@@ -60,12 +65,17 @@ export default function TopControls() {
         store.addSessionObjectIds(result.session.object_ids);
         store.setSamDevice(result.device);
         setMessage("Restored this video’s session");
+      } else if (autoStartRef.current && current.frameCount > 0) {
+        // auto-start (debounced so flipping through videos does not load SAM for each one)
+        autoTimer = window.setTimeout(() => {
+          if (!controller.signal.aborted && isCurrentProject(current.projectId, current.activeVideoId) && !useAnnotationStore.getState().sessionId) void onSession();
+        }, 1500);
       }
     }).catch(error => {
       if (!controller.signal.aborted && isCurrentProject(current.projectId, current.activeVideoId)) setMessage(errorMessage(error));
     });
-    return () => controller.abort();
-  }, [project?.projectId, project?.activeVideoId]);
+    return () => { controller.abort(); window.clearTimeout(autoTimer); };
+  }, [project?.projectId, project?.activeVideoId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!project) return;
@@ -157,6 +167,9 @@ export default function TopControls() {
         <button className="command top-session" disabled={!project || busy !== null} onClick={onSession}>
           <Play size={18} /> {busy === "session" ? "Starting..." : "Start Session"}
         </button>
+        <label className="top-session" title="Start a SAM session automatically when a video opens (Segment also starts one when needed)" style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, whiteSpace: "nowrap" }}>
+          <input type="checkbox" checked={autoStart} onChange={(event) => setAutoStart(event.target.checked)} /> Auto
+        </label>
         <button className="command top-session reset" disabled={!project || !state.sessionId || busy !== null} onClick={onResetSession} title="Reset current SAM session">
           <RotateCcw size={18} /> {busy === "reset" ? "Resetting..." : "Reset"}
         </button>

@@ -25,6 +25,10 @@ class ImportRunRequest(BaseModel):
     modalities: list[str] | None = None
 
 
+class VideoStatusRequest(BaseModel):
+    label_status: str | None = None
+
+
 @router.get("/api/podfs/list")
 def list_pod_dir(path: str | None = Query(default=None)) -> dict:
     try:
@@ -74,3 +78,22 @@ def import_pipeline_run(project_id: str, payload: ImportRunRequest, video_id: st
     except (ValueError, KeyError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"result": result.as_dict()}
+
+
+@router.get("/api/projects/{project_id}/videos/stats")
+def video_stats(project_id: str) -> dict:
+    try:
+        return {"videos": pod_import.video_stats(video_service, annotation_store, project_id)}
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "Project not found") from exc
+
+
+@router.patch("/api/projects/{project_id}/videos/{video_id}")
+def set_video_status(project_id: str, video_id: str, payload: VideoStatusRequest) -> dict:
+    try:
+        pod_import.set_label_status(video_service, project_id, video_id, payload.label_status)
+        return {"videos": pod_import.video_stats(video_service, annotation_store, project_id)}
+    except KeyError as exc:
+        raise HTTPException(404, "Video not found") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc

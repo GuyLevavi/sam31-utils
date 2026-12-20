@@ -282,6 +282,8 @@ class SAMService:
                 if on_frame:
                     on_frame(frame)
                 frames.append({'frame_index': frame_index} if on_frame else frame)
+            elif on_frame:
+                on_frame({"frame_index": frame_index, "objects": []})  # progress only
         return frames
 
     @exclusive_inference
@@ -648,6 +650,8 @@ class SAMService:
                         )
                     masks = outputs.get("out_binary_masks")
                     if masks is None:
+                        if on_frame:
+                            on_frame({"frame_index": frame_index, "objects": []})
                         continue
                     if len(masks.shape) >= 3:
                         height, width = masks.shape[-2], masks.shape[-1]
@@ -661,6 +665,9 @@ class SAMService:
                         if on_frame:
                             on_frame(frame)
                         frames.append({'frame_index': frame_index} if on_frame else frame)
+                        self._trim_feature_cache(str(request['session_id']))
+                    elif on_frame:
+                        on_frame({"frame_index": frame_index, "objects": []})  # progress only
                         self._trim_feature_cache(str(request['session_id']))
         return False
 

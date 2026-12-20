@@ -39,6 +39,8 @@ Labeler highlights:
 - **SAM 3.1 prompts.** A text or box prompt finds every instance. Points add an object or refine one.
 - **Propagation.** Forward, backward or both, from any frame.
 - **Export.** COCO-video, mask PNGs or project JSON, saved on the pod and downloadable.
+- **Batch and per-point prompts.** Several objects in one Segment, or one object per click, with a class name.
+- **Video status.** To do / In progress / Done per clip, labelled-frame counts, progress per project.
 - **Keyboard shortcuts.** Press `?` in the app.
 - **Import pseudo-labels.** Load a `pipeline/sam31_video.py` run into the open video: each track becomes an object named
   by its class (`source = sam31_pseudo`) to correct. Exports carry each object's class.

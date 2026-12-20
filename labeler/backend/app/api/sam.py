@@ -3,6 +3,7 @@ import json
 import queue
 import asyncio
 import threading
+import time
 import traceback
 import logging
 import uuid
@@ -299,6 +300,9 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
         def save_propagated_frame(frame: dict) -> None:
             if cancel_event.is_set():
                 return
+            if not frame.get("objects"):  # nothing found on this frame: move the progress bar, save nothing
+                publish({"type": "progress", "frame_index": int(frame["frame_index"])})
+                return
             saved = _save_propagated_frame(project_id, frame, resolved_video_id, known)
             output_frames.add(int(saved["frame_index"]))
             publish({"type": "frame", "frame": saved})
@@ -333,20 +337,25 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
 
     async def stream():
         threading.Thread(target=worker, daemon=True).start()
+        last_sent = time.monotonic()
         try:
             while not await request.is_disconnected():
                 try:
                     event = await asyncio.to_thread(events.get, True, 0.25)
                 except queue.Empty:
+                    if time.monotonic() - last_sent > 10:  # keep idle-timeout proxies from cutting a slow start
+                        last_sent = time.monotonic()
+                        yield "{\"type\":\"heartbeat\"}\n"
                     continue
                 yield json.dumps(event, ensure_ascii=False) + "\n"
+                last_sent = time.monotonic()
                 if event['type'] in {'done', 'cancelled', 'error'}:
                     break
         finally:
             disconnected.set()
             cancel_event.set()
 
-    return StreamingResponse(stream(), media_type="application/x-ndjson")
+    return StreamingResponse(stream(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
 
 
 @router.post("/propagate/cancel")

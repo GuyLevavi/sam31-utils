@@ -1,3 +1,79 @@
+diff -ruN w1en_snapshot/src/api/annotation.ts w1patched/frontend/src/api/annotation.ts
+--- w1en_snapshot/src/api/annotation.ts	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/api/annotation.ts	2026-12-20 16:53:19.447891474 +0200
+@@ -4,12 +4,19 @@
+ const MAX_CACHED_FRAME_ANNOTATIONS = 240;
+ const frameAnnotationCache = new Map<string, { annotation: FrameAnnotation; lastUsed: number }>();
+ const frameAnnotationRequests = new Map<string, Promise<FrameAnnotation>>();
++// Bumped on every invalidation/forced reload so a response that was already in flight
++// (read on the server before a propagated frame was saved) can never repopulate the cache.
++const frameAnnotationGenerations = new Map<string, number>();
+ 
+ export async function getAnnotations(projectId: string, videoId?: string) {
+   const { data } = await api.get(`/projects/${projectId}/annotations`, { params: videoId ? { video_id: videoId } : undefined });
+   return data;
+ }
+ 
++export function peekFrameAnnotations(projectId: string, frameIndex: number, videoId?: string) {
++  return frameAnnotationCache.get(frameAnnotationKey(projectId, frameIndex, videoId))?.annotation;
++}
++
+ export async function getFrameAnnotations(projectId: string, frameIndex: number, videoId?: string, options?: { force?: boolean }) {
+   const key = frameAnnotationKey(projectId, frameIndex, videoId);
+   const cached = frameAnnotationCache.get(key);
+@@ -19,8 +26,11 @@
+   }
+   const existing = frameAnnotationRequests.get(key);
+   if (existing && !options?.force) return existing;
++  if (options?.force) bumpGeneration(key);
+ 
+-  const request = fetchFrameAnnotations(projectId, frameIndex, videoId, key);
++  const request: Promise<FrameAnnotation> = fetchFrameAnnotations(projectId, frameIndex, videoId, key).finally(() => {
++    if (frameAnnotationRequests.get(key) === request) frameAnnotationRequests.delete(key);
++  });
+   frameAnnotationRequests.set(key, request);
+   return request;
+ }
+@@ -31,19 +41,36 @@
+ 
+ export function invalidateFrameAnnotations(projectId: string, frameIndex: number, videoId?: string) {
+   const key = frameAnnotationKey(projectId, frameIndex, videoId);
++  bumpGeneration(key);
+   frameAnnotationCache.delete(key);
+   frameAnnotationRequests.delete(key);
+ }
+ 
++export function invalidateVideoAnnotations(projectId: string, videoId?: string) {
++  const prefix = `${projectId}:${videoId ?? ""}:`;
++  for (const key of new Set([...frameAnnotationCache.keys(), ...frameAnnotationRequests.keys()])) {
++    if (!key.startsWith(prefix)) continue;
++    bumpGeneration(key);
++    frameAnnotationCache.delete(key);
++    frameAnnotationRequests.delete(key);
++  }
++}
++
+ async function fetchFrameAnnotations(projectId: string, frameIndex: number, videoId: string | undefined, key: string) {
++  const generation = frameAnnotationGenerations.get(key) ?? 0;
+   const { data } = await api.get(`/projects/${projectId}/annotations/${frameIndex}`, { params: videoId ? { video_id: videoId } : undefined });
+   const annotation = normalizeFrameAnnotation(data);
+-  frameAnnotationCache.set(key, { annotation, lastUsed: Date.now() });
+-  frameAnnotationRequests.delete(key);
+-  trimFrameAnnotationCache();
++  if ((frameAnnotationGenerations.get(key) ?? 0) === generation) {
++    frameAnnotationCache.set(key, { annotation, lastUsed: Date.now() });
++    trimFrameAnnotationCache();
++  }
+   return annotation;
+ }
+ 
++function bumpGeneration(key: string) {
++  frameAnnotationGenerations.set(key, (frameAnnotationGenerations.get(key) ?? 0) + 1);
++}
++
+ interface SaveAnnotationOptions {
+   allowOverwrite?: boolean;
+ }
 diff -ruN w1en_snapshot/src/api/export.ts w1patched/frontend/src/api/export.ts
 --- w1en_snapshot/src/api/export.ts	2026-11-17 11:20:32.000000000 +0200
 +++ w1patched/frontend/src/api/export.ts	2026-12-20 14:23:13.789378453 +0200
@@ -12,8 +88,17 @@ diff -ruN w1en_snapshot/src/api/export.ts w1patched/frontend/src/api/export.ts
  
 diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
 --- w1en_snapshot/src/api/project.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/api/project.ts	2026-12-20 16:15:05.754688690 +0200
-@@ -107,3 +107,22 @@
++++ w1patched/frontend/src/api/project.ts	2026-12-20 21:46:03.807601603 +0200
+@@ -76,6 +76,8 @@
+ 
+ 
+ export interface ProjectSummary {
++  video_count?: number | null;
++  videos_done?: number | null;
+   project_id: string;
+   name: string;
+   owner_id: string;
+@@ -107,3 +109,35 @@
  export async function permanentlyDeleteProject(projectId: string, confirmationName: string) {
    await api.delete(`/projects/${projectId}/permanent`, { data: { confirmation_name: confirmationName } });
  }
@@ -36,9 +121,62 @@ diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
 +  const { data } = await api.delete(`/projects/${projectId}/videos/${videoId}`);
 +  return data as { project: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
 +}
++
++export type LabelStatus = "todo" | "in_progress" | "done";
++export interface VideoStats { annotated_frames: number; objects: number; frame_count: number; label_status: LabelStatus; label_status_manual: boolean }
++
++export async function getVideoStats(projectId: string) {
++  const { data } = await api.get(`/projects/${projectId}/videos/stats`);
++  return (data as { videos: Record<string, VideoStats> }).videos;
++}
++
++export async function setVideoStatus(projectId: string, videoId: string, labelStatus: LabelStatus | null) {
++  const { data } = await api.patch(`/projects/${projectId}/videos/${videoId}`, { label_status: labelStatus });
++  return (data as { videos: Record<string, VideoStats> }).videos;
++}
+diff -ruN w1en_snapshot/src/api/sam.ts w1patched/frontend/src/api/sam.ts
+--- w1en_snapshot/src/api/sam.ts	2026-12-20 11:10:04.028093942 +0200
++++ w1patched/frontend/src/api/sam.ts	2026-12-20 21:47:33.141461521 +0200
+@@ -58,7 +58,7 @@
+   projectId: string,
+   payload: Record<string, unknown>,
+   videoId?: string,
+-  options?: { onFrame?: (frame: PropagatedFrame) => void; signal?: AbortSignal }
++  options?: { onFrame?: (frame: PropagatedFrame) => void; onProgress?: (frameIndex: number) => void; signal?: AbortSignal }
+ ) {
+   const params = videoId ? `?video_id=${encodeURIComponent(videoId)}` : "";
+   const response = await fetch(`api/projects/${projectId}/sam/propagate${params}`, {
+@@ -91,12 +91,18 @@
+       if (event.type === "frame") {
+         frames.push(event.frame);
+         options?.onFrame?.(event.frame);
++      } else if (event.type === "progress") {
++        options?.onProgress?.(Number(event.frame_index));
+       } else if (event.type === "done") {
+         backend = event.backend;
+         if (event.frames.length) frames.splice(0, frames.length, ...event.frames);
++        // Do not wait for EOF: a proxy may keep the connection open after the last event.
++        void reader.cancel().catch(() => undefined);
++        return { backend, frames, cancelled: false };
+       } else if (event.type === "cancelled") {
+         backend = event.backend;
+         if (event.frames.length) frames.splice(0, frames.length, ...event.frames);
++        void reader.cancel().catch(() => undefined);
+         return { backend, frames, cancelled: true };
+       } else if (event.type === "error") {
+         throw new Error(event.detail);
+@@ -138,6 +144,8 @@
+ 
+ type PropagateEvent =
+   | { type: "frame"; frame: PropagatedFrame }
++  | { type: "progress"; frame_index: number }
++  | { type: "heartbeat" }
+   | { type: "done"; backend: string; frames: PropagatedFrame[] }
+   | { type: "cancelled"; backend: string; frames: PropagatedFrame[] }
+   | { type: "error"; detail: string };
 diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
 --- w1en_snapshot/src/App.tsx	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/App.tsx	2026-12-20 16:35:07.885392954 +0200
++++ w1patched/frontend/src/App.tsx	2026-12-20 21:47:33.141026110 +0200
 @@ -1,6 +1,6 @@
  import AccountGate from "./components/AccountGate";
  import AnnotationPanel from "./components/AnnotationPanel";
@@ -47,7 +185,7 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
  import ObjectPanel from "./components/ObjectPanel";
  import ProjectPanel from "./components/ProjectPanel";
  import PromptPanel from "./components/PromptPanel";
-@@ -15,20 +15,112 @@
+@@ -15,20 +15,118 @@
    return <AccountGate><Workspace /></AccountGate>;
  }
  
@@ -63,6 +201,7 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
 +  ["T", "type a text prompt (Enter segments, Esc leaves the box)"],
 +  ["Enter", "Segment Frame"],
 +  ["G", "Propagate (G again stops it)"],
++  ["B", "add the current prompt to the batch as a new object (Enter segments the whole batch)"],
 +  ["N", "next prompt makes a NEW object (deselect)"],
 +  ["Shift+N", "Add Object with a category"],
 +  ["1 … 9", "select object 1 … 9"],
@@ -104,6 +243,8 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
 +      }
        if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
 +      if (event.ctrlKey || event.metaKey || event.altKey) return;
++      // a focused timeline slider moves itself with arrows/Home/End (and updates the frame)
++      if (event.target instanceof HTMLInputElement && event.target.type === "range" && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) return;
        const key = event.key.toLowerCase();
        const state = useAnnotationStore.getState();
 -      if (key === "a") {
@@ -132,6 +273,9 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
 +        if (event.target instanceof HTMLButtonElement) return;
 +        event.preventDefault();
 +        fire("hotkey:segment");
++      } else if (key === "b") {
++        event.preventDefault();
++        fire("hotkey:queue");
 +      } else if (key === "g") {
 +        event.preventDefault();
 +        fire("hotkey:propagate");
@@ -164,7 +308,7 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
        } else if (event.code === "Space") {
          event.preventDefault();
          state.togglePlaying();
-@@ -70,6 +162,7 @@
+@@ -70,6 +168,7 @@
          <PromptPanel />
        </aside>
        <Timeline />
@@ -172,6 +316,30 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
      </div>
    );
  }
+@@ -77,5 +176,7 @@
+ function isEditableTarget(target: EventTarget | null) {
+   if (!(target instanceof HTMLElement)) return false;
+   const tagName = target.tagName.toLowerCase();
++  // sliders, checkboxes and buttons keep focus after a click; they must not swallow the hotkeys
++  if (target instanceof HTMLInputElement && ["range", "checkbox", "radio", "button", "submit"].includes(target.type)) return false;
+   return tagName === "input" || tagName === "textarea" || tagName === "select" || target.isContentEditable;
+ }
+diff -ruN w1en_snapshot/src/components/AccountGate.tsx w1patched/frontend/src/components/AccountGate.tsx
+--- w1en_snapshot/src/components/AccountGate.tsx	2026-12-20 13:42:29.927304798 +0200
++++ w1patched/frontend/src/components/AccountGate.tsx	2026-12-20 21:46:18.157439490 +0200
+@@ -56,6 +56,12 @@
+     <button className="primary" disabled={busy}>{busy ? "Working…" : setup ? "Create admin and log in" : "Log in"}</button>
+   </form>;
+ 
++  useEffect(() => {
++    const open = () => setPage("projects");
++    window.addEventListener("open-projects", open);
++    return () => window.removeEventListener("open-projects", open);
++  }, []);
++
+   if (!ready) return <div className="account-screen">Connecting…</div>;
+   if (!user) return <div className="account-screen"><section className="panel account-card">
+     <h2>{setup ? "Create the admin account" : "Log in to video labeling"}</h2>
 diff -ruN w1en_snapshot/src/components/ExportPanel.tsx w1patched/frontend/src/components/ExportPanel.tsx
 --- w1en_snapshot/src/components/ExportPanel.tsx	2026-12-20 13:42:29.932362973 +0200
 +++ w1patched/frontend/src/components/ExportPanel.tsx	2026-12-20 14:23:24.183448877 +0200
@@ -185,9 +353,55 @@ diff -ruN w1en_snapshot/src/components/ExportPanel.tsx w1patched/frontend/src/co
        {job.error && <span className="status-line" role="alert">{job.error}</span>}
      </div>}
      {error && <span className="status-line" role="alert">{error}</span>}
+diff -ruN w1en_snapshot/src/components/MaskLayer.tsx w1patched/frontend/src/components/MaskLayer.tsx
+--- w1en_snapshot/src/components/MaskLayer.tsx	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/components/MaskLayer.tsx	2026-12-20 16:53:19.448188290 +0200
+@@ -1,6 +1,6 @@
+ import { useEffect, useMemo, useRef, useState } from "react";
+ import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
+-import { getFrameAnnotations, savePolygonAnnotation } from "../api/annotation";
++import { getFrameAnnotations, peekFrameAnnotations, savePolygonAnnotation } from "../api/annotation";
+ import { useAnnotationStore } from "../store/annotationStore";
+ import { useProjectStore } from "../store/projectStore";
+ import type { FrameAnnotation, MaskPolygon } from "../types/annotation";
+@@ -68,17 +68,26 @@
+       return;
+     }
+     const forceRefresh = overlayVersion !== overlayVersionRef.current;
+-    getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId, { force: forceRefresh })
++    const showAnnotation = (annotation: FrameAnnotation) => {
++      setFrameAnnotation(annotation);
++      const next: Record<number, MaskPolygon[]> = {};
++      for (const annotationObject of Object.values(annotation.objects)) {
++        next[annotationObject.objectId] = annotationObject.polygons ?? [];
++      }
++      polygonsRef.current = next;
++      setPolygonsByObject(next);
++    };
++    // Show a cached frame immediately, but outside playback always revalidate it: the cache
++    // may predate a propagation whose per-frame events arrived late, out of order or not at all.
++    const cached = forceRefresh ? undefined : peekFrameAnnotations(project.projectId, frameIndex, project.activeVideoId);
++    if (cached) showAnnotation(cached);
++    const playing = useAnnotationStore.getState().playing;
++    if (cached && playing) return;
++    getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId, { force: forceRefresh || Boolean(cached) })
+       .then((annotation) => {
+         if (cancelled) return;
+         overlayVersionRef.current = overlayVersion;
+-        setFrameAnnotation(annotation);
+-        const next: Record<number, MaskPolygon[]> = {};
+-        for (const annotationObject of Object.values(annotation.objects)) {
+-          next[annotationObject.objectId] = annotationObject.polygons ?? [];
+-        }
+-        polygonsRef.current = next;
+-        setPolygonsByObject(next);
++        showAnnotation(annotation);
+       })
+       .catch((error) => {
+         if (!cancelled) setMessage(error instanceof Error ? error.message : "Failed to load frame masks.");
 diff -ruN w1en_snapshot/src/components/ObjectPanel.tsx w1patched/frontend/src/components/ObjectPanel.tsx
 --- w1en_snapshot/src/components/ObjectPanel.tsx	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/components/ObjectPanel.tsx	2026-12-20 16:35:42.754691205 +0200
++++ w1patched/frontend/src/components/ObjectPanel.tsx	2026-12-20 21:47:33.141609872 +0200
 @@ -1,4 +1,5 @@
  import { Eye, EyeOff, Link2Off, Trash2 } from "lucide-react";
 +import { useEffect, useRef } from "react";
@@ -217,7 +431,15 @@ diff -ruN w1en_snapshot/src/components/ObjectPanel.tsx w1patched/frontend/src/co
    async function patchObject(objectId: number, patch: Record<string, unknown>) {
      if (!project) return;
      const updated = normalizeObject(await updateObject(project.projectId, objectId, patch, project.activeVideoId));
-@@ -68,21 +85,21 @@
+@@ -56,6 +73,7 @@
+     setSelectedObjectId(next[0]?.objectId);
+     removeSessionObjectId(objectId);
+     refreshOverlay();
++    window.dispatchEvent(new Event("video-stats-changed"));
+   }
+ 
+   async function removeTrackedObject(objectId: number) {
+@@ -68,21 +86,21 @@
      <section className="panel object-panel">
        <div className="panel-title object-panel-title">
          <span>Objects</span>
@@ -342,17 +564,55 @@ diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/com
 +    </div>
 +  </div>;
 +}
+diff -ruN w1en_snapshot/src/components/ProjectManager.tsx w1patched/frontend/src/components/ProjectManager.tsx
+--- w1en_snapshot/src/components/ProjectManager.tsx	2026-12-20 13:42:29.929182186 +0200
++++ w1patched/frontend/src/components/ProjectManager.tsx	2026-12-20 21:46:03.809041594 +0200
+@@ -113,8 +113,8 @@
+       {deleted && <p className="project-manager-hint">Projects in the trash keep their videos, annotations and exports; restore to keep labeling.</p>}
+       <div className="project-manager-table" aria-busy={loading}>
+         <table className={user.admin ? "project-table-admin" : "project-table-own"}>
+-          <colgroup><col className="project-col-name" />{Boolean(user.admin) && <col className="project-col-owner" />}<col className="project-col-status" /><col className="project-col-updated" /><col className="project-col-actions" /></colgroup>
+-          <thead><tr><th>Project name</th>{Boolean(user.admin) && <th>Owner</th>}<th>Data status</th><th>Updated</th><th>Actions</th></tr></thead>
++          <colgroup><col className="project-col-name" />{Boolean(user.admin) && <col className="project-col-owner" />}<col className="project-col-status" /><col className="project-col-videos" /><col className="project-col-updated" /><col className="project-col-actions" /></colgroup>
++          <thead><tr><th>Project name</th>{Boolean(user.admin) && <th>Owner</th>}<th>Data status</th><th>Videos</th><th>Updated</th><th>Actions</th></tr></thead>
+           <tbody>{rows.map(row => <tr key={row.project_id}><td>
+             {editing?.project_id === row.project_id ? <form className="project-cell-editor" onSubmit={event => {
+               event.preventDefault();
+@@ -143,6 +143,7 @@
+             </td>}
+             <td><span className={`project-data-status ${row.data_status === "missing" ? "missing" : ""}`} title={row.missing_reason ?? ""}>{row.data_status === "missing" ? "Files missing" : "OK"}</span>
+ </td>
++            <td className="project-videos">{typeof row.video_count === "number" ? <span title="videos marked Done / all videos">{row.videos_done ?? 0} / {row.video_count} done</span> : "—"}</td>
+             <td className="project-updated"><time dateTime={row.updated_at}>{formatUpdatedTime(row.updated_at)}</time></td>
+             <td><div className="project-manager-actions">{deleted ? <><button className="command" disabled={busy || row.data_status === "missing"} title={row.data_status === "missing" ? "Restore the project directory and project.json first, then refresh and restore the project" : ""} onClick={() => void act(async () => { await restoreProject(row.project_id); }, "Project restored")}>Restore project</button>
+               <button className="command danger" disabled={busy} onClick={() => { setPurging(row); setConfirmationName(""); setError(""); setNotice(""); }}>Delete permanently</button></> : <>
+@@ -155,7 +156,7 @@
+                 }, "Project moved to trash");
+               }}>Move to trash</button>
+             </>}</div></td></tr>)}
+-            {!rows.length && <tr><td colSpan={user.admin ? 5 : 4} className="project-manager-empty">{loading ? "Loading projects…" : deleted ? "Trash is empty" : "No projects yet. Click New project to start."}</td></tr>}
++            {!rows.length && <tr><td colSpan={user.admin ? 6 : 5} className="project-manager-empty">{loading ? "Loading projects…" : deleted ? "Trash is empty" : "No projects yet. Click New project to start."}</td></tr>}
+           </tbody></table>
+       </div>
+       <footer className="project-manager-footer"><span>{total} projects{loading ? " · Loading…" : ""}</span><div className="project-pagination">
+@@ -171,5 +172,5 @@
+ function formatUpdatedTime(value: string): string {
+   const date = new Date(value);
+   if (Number.isNaN(date.getTime())) return "—";
+-  return date.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
++  return date.toLocaleString(undefined, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+ }
 diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/components/ProjectPanel.tsx
 --- w1en_snapshot/src/components/ProjectPanel.tsx	2026-12-20 13:42:29.928431699 +0200
-+++ w1patched/frontend/src/components/ProjectPanel.tsx	2026-12-20 16:35:07.886022624 +0200
++++ w1patched/frontend/src/components/ProjectPanel.tsx	2026-12-20 21:50:21.918964973 +0200
 @@ -1,11 +1,12 @@
  import axios from "axios";
 -import { normalizeProject, applyProjectPayload, defaultProjectName } from "../utils/project";
 -import { FolderPlus, Search, Upload } from "lucide-react";
 -import { activateVideo, createProject, getProject, listProjects, uploadVideo, uploadVideoFolder, type ProjectSummary } from "../api/project";
 +import { normalizeProject, applyProjectPayload, defaultProjectName, clearWorkspace } from "../utils/project";
-+import { FolderPlus, HardDrive, Search, Trash2 } from "lucide-react";
-+import { activateVideo, createProject, getProject, importFromPod, listProjects, removeVideo, type ProjectSummary } from "../api/project";
++import { CheckCircle2, Circle, CircleDot, FolderOpen, FolderPlus, HardDrive, Search, Trash2 } from "lucide-react";
++import { activateVideo, createProject, getProject, getVideoStats, importFromPod, listProjects, removeVideo, setVideoStatus, type LabelStatus, type ProjectSummary, type VideoStats } from "../api/project";
 +import PodBrowser from "./PodBrowser";
  import { useProjectStore } from "../store/projectStore";
  import { useAnnotationStore } from "../store/annotationStore";
@@ -362,12 +622,37 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
  
  
  export default function ProjectPanel() {
-@@ -23,7 +24,36 @@
+@@ -23,7 +24,61 @@
    const [creating, setCreating] = useState(false);
    const [createMessage, setCreateMessage] = useState("");
    const [videoFilter, setVideoFilter] = useState("");
 -  const [uploadProgress, setUploadProgress] = useState<{ completed: number; total: number } | null>(null);
 +  const [podOpen, setPodOpen] = useState(false);
++  const [stats, setStats] = useState<Record<string, VideoStats>>({});
++
++  // per-video progress (labelled frames, objects, status); refreshed after segment / propagate / delete
++  useEffect(() => {
++    if (!project) { setStats({}); return; }
++    const projectId = project.projectId;
++    let active = true;
++    const load = () => { getVideoStats(projectId).then(value => { if (active) setStats(value); }).catch(() => undefined); };
++    load();
++    window.addEventListener("video-stats-changed", load);
++    return () => { active = false; window.removeEventListener("video-stats-changed", load); };
++  }, [project?.projectId, project?.videos.length, project?.videos.filter(video => video.importState === "ready" || !video.importState).length]); // eslint-disable-line react-hooks/exhaustive-deps
++
++  // reopen the last project after a page reload
++  useEffect(() => {
++    let last: string | null = null;
++    try { last = localStorage.getItem("lastProjectId"); } catch { /* private mode */ }
++    if (last && !useProjectStore.getState().project) getProject(last).then(data => { if (!useProjectStore.getState().project) applyProjectPayload(data); }).catch(() => { try { localStorage.removeItem("lastProjectId"); } catch { /* ignore */ } });
++  }, []);
++
++  async function onStatus(videoId: string, status: LabelStatus | null) {
++    if (!project) return;
++    try { setStats(await setVideoStatus(project.projectId, videoId, status)); window.dispatchEvent(new Event("projects-changed")); }
++    catch (error) { window.alert(axios.isAxiosError(error) && typeof error.response?.data?.detail === "string" ? error.response.data.detail : "Could not change the status."); }
++  }
 +  const importing = (project?.videos ?? []).some(video => video.importState === "queued" || video.importState === "processing");
 +
 +  // While videos are importing on the pod, refresh the project list of videos every 2 s.
@@ -400,7 +685,16 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
  
    const filteredVideos = useMemo(() => {
      const videos = project?.videos ?? [];
-@@ -55,6 +85,40 @@
+@@ -36,7 +91,7 @@
+   useEffect(() => {
+     let active = true;
+     const timer = window.setTimeout(() => {
+-      listProjects(projectFilter, projectOffset).then(data => {
++      listProjects("", 0, 6).then(data => {
+         if (active) { setProjects(data.projects); setProjectTotal(data.total); }
+       }).catch(() => { if (active) setCreateMessage("Failed to load project list"); });
+     }, 200);
+@@ -55,6 +110,40 @@
      applyProjectPayload(data);
    }
  
@@ -441,7 +735,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
    async function openVideo(videoId: string) {
      if (!project || !videoId) return;
      const data = await activateVideo(project.projectId, videoId);
-@@ -90,43 +154,6 @@
+@@ -90,46 +179,17 @@
      }
    }
  
@@ -485,9 +779,49 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
    return (
      <section className="panel">
        <div className="panel-title">Project</div>
-@@ -190,37 +217,16 @@
-         <button className="command" disabled={projectOffset + 50 >= projectTotal} onClick={() => setProjectOffset(value => value + 50)}>Next</button>
-       </div>
++      <div className="current-project" style={{ display: "grid", gap: 2 }}>
++        <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={project?.name}>{project ? project.name : "No project open"}</strong>
++        {project && <span style={{ color: "#64748b", fontSize: 12 }}>{project.videos.length} video{project.videos.length === 1 ? "" : "s"}{Object.keys(stats).length ? ` · ${Object.values(stats).filter(item => item.label_status === "done").length} done` : ""}</span>}
++      </div>
++      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
++      <button className="command" title="All projects: open, rename, trash, restore" onClick={() => window.dispatchEvent(new Event("open-projects"))}>
++        <FolderOpen size={18} /> Projects
++      </button>
+       <button className="command" disabled={creating} onClick={() => {
+         if (!showCreate) {
+           const name = defaultProjectName();
+@@ -141,6 +201,7 @@
+       }} title="Create project">
+         <FolderPlus size={18} /> New
+       </button>
++      </div>
+       {showCreate && (
+         <div className="create-project-panel">
+           <label>
+@@ -178,51 +239,23 @@
+           {createMessage && <span className="status-line">{createMessage}</span>}
+         </div>
+       )}
+-      <input className="text-input" placeholder="Search my projects" value={projectFilter} onChange={e => { setProjectFilter(e.target.value); setProjectOffset(0); }} />
+-      <select className="text-input" value={project?.projectId ?? ""} onChange={(e) => openProject(e.target.value)}>
+-        <option value="">Open project</option>
+-        {project && !projects.some(item => item.project_id === project.projectId) && <option value={project.projectId}>{project.name}</option>}
+-        {projects.map((item) => <option value={item.project_id} key={item.project_id} disabled={item.data_status === "missing"}>{item.name}{item.data_status === "missing" ? " (files missing)" : ""}</option>)}
+-      </select>
+-      <div className="project-pagination">
+-        <button className="command" disabled={projectOffset === 0} onClick={() => setProjectOffset(value => Math.max(0, value - 50))}>Previous</button>
+-        <span>{projectTotal} projects</span>
+-        <button className="command" disabled={projectOffset + 50 >= projectTotal} onClick={() => setProjectOffset(value => value + 50)}>Next</button>
+-      </div>
++      {projects.filter(item => item.project_id !== project?.projectId).length > 0 && <div className="recent-projects" style={{ display: "grid", gap: 3 }}>
++        <span style={{ color: "#64748b", fontSize: 12 }}>Recent</span>
++        {projects.filter(item => item.project_id !== project?.projectId).slice(0, 5).map(item => (
++          <button key={item.project_id} className="command" disabled={item.data_status === "missing"} title={item.data_status === "missing" ? "Project files missing" : `Open ${item.name}`}
++            style={{ justifyContent: "space-between", fontWeight: 400, minHeight: 30 }} onClick={() => void openProject(item.project_id)}>
++            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.name}</span>
++            {typeof item.video_count === "number" && <span style={{ color: "#64748b", fontSize: 11, whiteSpace: "nowrap" }}>{item.videos_done ?? 0}/{item.video_count}</span>}
++          </button>))}
++      </div>}
        <div className="upload-actions">
 -        <label className={`command ${project && !uploadProgress ? "" : "disabled"}`} title="Upload video">
 -          <Upload size={18} /> Upload
@@ -520,15 +854,17 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
 -          <progress value={uploadProgress.completed} max={uploadProgress.total} />
 -        </div>
 -      )}
-       {project && (
-         <div className="meta project-meta">
-           <strong>{project.name}</strong>
+-      {project && (
+-        <div className="meta project-meta">
+-          <strong>{project.name}</strong>
 -          {project.videos.length === 0 && <span>No videos uploaded</span>}
-+          {project.videos.length === 0 && <span>No videos yet: click Add from pod</span>}
-         </div>
-       )}
+-        </div>
+-      )}
++      {project && project.videos.length === 0 && <span className="empty-prompts">No videos yet: click Add from pod</span>}
        {project && project.videos.length > 0 && (
-@@ -240,19 +246,32 @@
+         <div className="video-picker">
+           <div className="video-picker-title">
+@@ -240,19 +273,42 @@
                const active = video.videoId === project.activeVideoId;
                const label = videoDisplayLabel(video);
                return (
@@ -549,12 +885,22 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
                    <span className="video-path">{video.relativePath ?? video.videoId}</span>
 -                  <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps</span>
 +                  {(!video.importState || video.importState === "ready") && <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps · {video.width}×{video.height}</span>}
++                  {(!video.importState || video.importState === "ready") && video.videoId && stats[video.videoId] && <span className="video-meta" style={{ display: "flex", gap: 6, alignItems: "center" }}>
++                    <StatusChip status={stats[video.videoId].label_status} />
++                    <span>{stats[video.videoId].annotated_frames}/{stats[video.videoId].frame_count || video.frameCount} labelled · {stats[video.videoId].objects} obj</span>
++                  </span>}
 +                  {(video.importState === "queued" || video.importState === "processing") && <span className="video-meta">
 +                    Preparing on pod… {video.importDone ?? 0}{video.importTotal ? ` / ${video.importTotal}` : ""} frames
 +                    <progress style={{ width: "100%" }} value={video.importDone ?? 0} max={video.importTotal || undefined} />
 +                  </span>}
 +                  {video.importState === "failed" && <span className="video-meta" style={{ color: "#b42318" }}>Failed: {video.importError}</span>}
 +                </button>
++                {video.videoId && stats[video.videoId] && <select aria-label={`Status of ${video.name}`} title="Label status (Done is set by you; the others follow the labels)"
++                  value={stats[video.videoId].label_status_manual ? stats[video.videoId].label_status : ""}
++                  onChange={(event) => video.videoId && void onStatus(video.videoId, (event.target.value || null) as LabelStatus | null)}
++                  style={{ position: "absolute", top: 6, right: 30, fontSize: 11, border: "1px solid #d6dde0", borderRadius: 5, background: "#fff", padding: "1px 2px", maxWidth: 92 }}>
++                  <option value="">Auto</option><option value="todo">To do</option><option value="in_progress">In progress</option><option value="done">Done</option>
++                </select>}
 +                <button type="button" className="video-remove" title="Remove from project (the pod file is not touched)" aria-label={`Remove ${video.name}`}
 +                  onClick={() => video.videoId && void onRemoveVideo(video.videoId, video.name)}
 +                  style={{ position: "absolute", top: 4, right: 4, border: "none", background: "transparent", color: "#64748b", cursor: "pointer", padding: 4, borderRadius: 5, lineHeight: 0 }}>
@@ -564,10 +910,72 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
                );
              })}
              {filteredVideos.length === 0 && <span className="empty-prompts">No matching videos</span>}
+@@ -291,6 +347,14 @@
+   return [video.name, video.relativePath, video.videoId].filter(Boolean).join(" ");
+ }
+ 
++function StatusChip({ status }: { status: LabelStatus }) {
++  const look = { todo: { label: "To do", color: "#64748b", bg: "#f1f5f9", Icon: Circle },
++    in_progress: { label: "In progress", color: "#b45309", bg: "#fef3c7", Icon: CircleDot },
++    done: { label: "Done", color: "#047857", bg: "#d1fae5", Icon: CheckCircle2 } }[status];
++  return <span style={{ display: "inline-flex", alignItems: "center", gap: 3, color: look.color, background: look.bg, borderRadius: 999, padding: "1px 7px", fontWeight: 700, fontSize: 11 }}>
++    <look.Icon size={11} />{look.label}</span>;
++}
++
+ function PathRow({ label, value }: { label: string; value?: string }) {
+   if (!value) return null;
+   return (
 diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/components/PromptPanel.tsx
 --- w1en_snapshot/src/components/PromptPanel.tsx	2026-12-20 13:42:29.931073648 +0200
-+++ w1patched/frontend/src/components/PromptPanel.tsx	2026-12-20 16:35:29.634233790 +0200
-@@ -81,6 +81,9 @@
++++ w1patched/frontend/src/components/PromptPanel.tsx	2026-12-20 21:47:33.141274065 +0200
+@@ -4,7 +4,7 @@
+ import { getProject } from "../api/project";
+ import ExportPanel from "./ExportPanel";
+ import { cancelPropagation, propagate } from "../api/sam";
+-import { invalidateFrameAnnotations } from "../api/annotation";
++import { invalidateFrameAnnotations, invalidateVideoAnnotations } from "../api/annotation";
+ import { useAnnotationStore } from "../store/annotationStore";
+ import { useProjectStore } from "../store/projectStore";
+ 
+@@ -29,11 +29,17 @@
+   const [activeRun, setActiveRun] = useState<PropagationRun | null>(null);
+   const [stopping, setStopping] = useState(false);
+ 
++  // The end frame is reset only when the video changes; the start follows the current frame until the user edits it.
++  const [startTouched, setStartTouched] = useState(false);
+   useEffect(() => {
+     if (!project) return;
+-    setStartFrame(state.frameIndex);
++    setStartTouched(false);
++    setStartFrame(useAnnotationStore.getState().frameIndex);
+     setEndFrame(project.frameCount > 0 ? project.frameCount - 1 : 0);
+-  }, [project?.projectId, project?.activeVideoId, project?.frameCount, state.frameIndex]);
++  }, [project?.projectId, project?.activeVideoId, project?.frameCount]);
++  useEffect(() => {
++    if (!startTouched) setStartFrame(state.frameIndex);
++  }, [state.frameIndex, startTouched]);
+ 
+   useEffect(() => () => {
+     const run = activeRunRef.current;
+@@ -64,6 +70,11 @@
+         start_frame: start, end_frame: end, direction, mode: "auto"
+       }, run.videoId, {
+         signal: run.controller.signal,
++        onProgress: (frameIndex) => {
++          if (activeRunRef.current !== run) return;
++          completedFrames.add(frameIndex);
++          setPropagationProgress({ frameIndex, completed: Math.min(completedFrames.size, totalFrames), total: totalFrames });
++        },
+         onFrame: (frame) => {
+           if (activeRunRef.current !== run) return;
+           const frameIndex = Number(frame.frame_index);
+@@ -76,14 +87,18 @@
+             if (annotationState.frameIndex === frameIndex) annotationState.refreshOverlay();
+           }
+         }
+-      });
++      }).finally(() => invalidateVideoAnnotations(run.projectId, run.videoId));
+       if (isCurrentProject(run.projectId, run.videoId)) {
          const fresh = await getProject(run.projectId, run.videoId);
          if (isCurrentProject(run.projectId, run.videoId)) {
            state.setAnnotatedFrames(fresh.annotations.annotated_frames ?? Object.keys(fresh.annotations.frames ?? {}).map(Number));
@@ -577,7 +985,11 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
            state.refreshOverlay();
          }
        }
-@@ -109,6 +112,14 @@
++      window.dispatchEvent(new Event("video-stats-changed"));
+       setMessage(result.cancelled ? "Propagation stopped." : "Propagation finished.");
+     } catch (error) {
+       if (isAbortError(error)) {
+@@ -109,6 +124,14 @@
      }
    }
  
@@ -592,7 +1004,18 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
    async function onCancelPropagation() {
      const run = activeRunRef.current;
      if (!run || stopping) return;
-@@ -137,11 +148,11 @@
+@@ -128,8 +151,8 @@
+     <section className="panel">
+       <div className="panel-title">Actions</div>
+       <div className="field-row">
+-        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={startFrame} onChange={(e) => setStartFrame(Number(e.target.value))} />
+-        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={endFrame} onChange={(e) => setEndFrame(Number(e.target.value))} />
++        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={startFrame} title="Start frame (follows the current frame until you edit it)" onChange={(e) => { setStartTouched(true); setStartFrame(Number(e.target.value)); }} />
++        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={endFrame} title="End frame" onChange={(e) => setEndFrame(Number(e.target.value))} />
+       </div>
+       <select className="text-input" value={direction} onChange={(e) => setDirection(e.target.value as "forward" | "backward" | "bidirectional")}>
+         <option value="forward">forward</option>
+@@ -137,11 +160,11 @@
          <option value="bidirectional">bidirectional</option>
        </select>
        {propagating ? (
@@ -608,7 +1031,7 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
        )}
 diff -ruN w1en_snapshot/src/components/Timeline.tsx w1patched/frontend/src/components/Timeline.tsx
 --- w1en_snapshot/src/components/Timeline.tsx	2026-12-20 11:10:04.028710574 +0200
-+++ w1patched/frontend/src/components/Timeline.tsx	2026-12-20 16:35:29.633768330 +0200
++++ w1patched/frontend/src/components/Timeline.tsx	2026-12-20 16:53:53.487633657 +0200
 @@ -79,11 +79,11 @@
  
    return (
@@ -626,10 +1049,45 @@ diff -ruN w1en_snapshot/src/components/Timeline.tsx w1patched/frontend/src/compo
        <div className="timeline-range">
          <input
            className="timeline-scrubber"
+@@ -121,7 +121,7 @@
+           ))}
+         </div>
+       </div>
+-      <input className="frame-input" type="number" min={0} max={project.frameCount - 1} value={frameIndex} onChange={(e) => setFrameIndex(Number(e.target.value))} />
++      <input className="frame-input" type="number" min={0} max={project.frameCount - 1} value={frameIndex} onChange={(e) => { const value = Math.round(Number(e.target.value)); if (Number.isFinite(value)) setFrameIndex(Math.min(project.frameCount - 1, Math.max(0, value))); }} />
+ 	      <span>{displayedFrame + 1} / {project.frameCount}</span>
+     </footer>
+   );
 diff -ruN w1en_snapshot/src/components/ToolPanel.tsx w1patched/frontend/src/components/ToolPanel.tsx
 --- w1en_snapshot/src/components/ToolPanel.tsx	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/components/ToolPanel.tsx	2026-12-20 16:35:29.633990275 +0200
-@@ -32,6 +32,14 @@
++++ w1patched/frontend/src/components/ToolPanel.tsx	2026-12-20 21:46:57.310853549 +0200
+@@ -1,10 +1,11 @@
+ import { isCurrentProject } from "../utils/project";
+-import { Sparkles, Trash2, X } from "lucide-react";
++import { ListPlus, Sparkles, Trash2, X } from "lucide-react";
+ import { useEffect, useRef, useState } from "react";
+ import axios from "axios";
+ import { getHealth } from "../api/health";
+ import { getProject } from "../api/project";
+-import { segmentFrame } from "../api/sam";
++import { segmentFrame, startSession } from "../api/sam";
++import type { BoxPrompt, PointPrompt } from "../types/annotation";
+ import { invalidateFrameAnnotations } from "../api/annotation";
+ import { useAnnotationStore } from "../store/annotationStore";
+ import { useProjectStore } from "../store/projectStore";
+@@ -18,6 +19,11 @@
+   const boxRowRef = useRef<HTMLDivElement>(null);
+   const pointRowRefs = useRef(new Map<number, HTMLDivElement>());
+   const statusMessage = message || state.manualMessage;
++  const [perPoint, setPerPoint] = useState(() => { try { return localStorage.getItem("perPointInstances") === "1"; } catch { return false; } });
++  const [newClass, setNewClass] = useState(() => { try { return localStorage.getItem("newObjectClass") ?? ""; } catch { return ""; } });
++  useEffect(() => { try { localStorage.setItem("perPointInstances", perPoint ? "1" : "0"); localStorage.setItem("newObjectClass", newClass); } catch { /* private mode */ } }, [perPoint, newClass]);
++  const queuedHere = state.promptQueue.filter((item) => item.frameIndex === state.frameIndex);
++  const pendingCount = queuedHere.length + (state.box || state.points.length > 0 || state.textPrompt ? 1 : 0);
+ 
+   useEffect(() => setMessage(""), [project?.projectId, project?.activeVideoId]);
+ 
+@@ -32,65 +38,124 @@
      return () => window.removeEventListener("focus-prompt-row", onFocusPromptRow);
    }, []);
  
@@ -637,33 +1095,170 @@ diff -ruN w1en_snapshot/src/components/ToolPanel.tsx w1patched/frontend/src/comp
 +  segmentRef.current = () => { if (busy === null) void onSegment(); };
 +  useEffect(() => {
 +    const run = () => segmentRef.current();
++    const queue = () => queueRef.current();
 +    window.addEventListener("hotkey:segment", run);
-+    return () => window.removeEventListener("hotkey:segment", run);
++    window.addEventListener("hotkey:queue", queue);
++    return () => { window.removeEventListener("hotkey:segment", run); window.removeEventListener("hotkey:queue", queue); };
 +  }, []);
++  const queueRef = useRef<() => void>(() => undefined);
++  queueRef.current = () => onQueue();
++
++  async function ensureSession(projectId: string, videoId?: string): Promise<string | undefined> {
++    const current = useAnnotationStore.getState();
++    if (current.sessionId) return current.sessionId;
++    setMessage("Starting SAM session…");
++    const session = await startSession(projectId, videoId);
++    if (!isCurrentProject(projectId, videoId)) throw new Error("The video changed while the session was starting.");
++    const store = useAnnotationStore.getState();
++    store.setSession(session.session_id, session.backend);
++    store.resetSessionObjects();
++    store.addSessionObjectIds(session.object_ids);
++    store.setSamDevice(session.device);
++    window.dispatchEvent(new CustomEvent("hotkey:message", { detail: session.fallback_error ?? `Session ready: ${session.backend} on ${session.device}` }));
++    return session.session_id;
++  }
++
++  function onQueue() {
++    const current = useAnnotationStore.getState();
++    if (!current.box && current.points.length === 0 && !current.textPrompt.trim()) {
++      setMessage("Mark a point or box first, then add it to the batch (B).");
++      return;
++    }
++    current.enqueueCurrentPrompt(undefined, newClass.trim() || undefined);
++    useProjectStore.getState().setSelectedObjectId(undefined);
++    setMessage("Added to the batch as a new object. Mark the next one, then Segment (Enter) does them all.");
++  }
 +
    async function onSegment() {
      if (!project) return;
-     if (!state.sessionId && state.backend !== "mock") {
-@@ -81,12 +89,16 @@
+-    if (!state.sessionId && state.backend !== "mock") {
+-      setMessage("Start Session first when using a real SAM backend.");
++    const projectId = project.projectId;
++    const videoId = project.activeVideoId;
++    const current = useAnnotationStore.getState();
++    const frameIndex = current.frameIndex;
++    const queued = current.promptQueue.filter((item) => item.frameIndex === frameIndex);
++    const hasCurrent = Boolean(current.box || current.points.length > 0 || current.textPrompt.trim());
++    if (!hasCurrent && queued.length === 0) {
++      setMessage("Add a box, point, or text prompt before segmenting.");
+       return;
+     }
+-    if (!state.box && state.points.length === 0 && !state.textPrompt.trim()) {
+-      setMessage("Add a box, point, or text prompt before segmenting.");
++    const className = newClass.trim() || undefined;
++    const items: SegmentItem[] = [];
++    for (const item of queued) {
++      items.push(...expand({ objectId: undefined, category: item.category ?? className, box: item.box, points: item.points,
++        text: item.points.length ? undefined : item.textPrompt.trim() || undefined }, perPoint));
++    }
++    if (hasCurrent) {
++      const objectId = items.length ? undefined : selectedObjectId;  // batches always make new objects
++      const prompt = activePromptPayload(current, objectId, objectId !== undefined ? selectedObject?.category : className);
++      items.push(...expand({ ...prompt, text: prompt.points.length ? undefined : prompt.text }, perPoint));
++    }
++    // text / box prompts restart SAM tracking (SAM 3.1), so they go first and only one per pass
++    const concept = items.filter((item) => item.points.length === 0);
++    if (concept.length > 1) {
++      setMessage("Only one text or box prompt per pass: SAM 3.1 restarts tracking for each. Use points for individual objects.");
+       return;
+     }
++    items.sort((left, right) => Number(right.points.length === 0) - Number(left.points.length === 0));
++
+     setBusy("segment");
+-    setMessage("Segmenting current frame...");
+     try {
+-      const prompt = activePromptPayload(state, selectedObjectId, selectedObject?.category);
+-      let resultObjectId: number | undefined;
+-      const sessionObjectIds: number[] = [];
+-      const response = await segmentFrame(project.projectId, {
+-        session_id: state.sessionId,
+-        frame_index: state.frameIndex,
+-        object_id: prompt.objectId,
+-        category: prompt.category,
+-        box: prompt.box,
+-        points: prompt.points,
+-        text: prompt.text
+-      }, project.activeVideoId);
+-      if (Object.keys(response.objects ?? {}).length === 0) {
+-        throw new Error("SAM returned no masks for the prompt.");
++      const sessionId = await ensureSession(projectId, videoId);
++      let sessionIds = new Set(useAnnotationStore.getState().sessionObjectIds);
++      let lastObjectId: number | undefined;
++      let created = 0;
++      let reset = false;
++      const failures: string[] = [];
++      for (const [index, item] of items.entries()) {
++        setMessage(items.length > 1 ? `Segmenting ${index + 1} / ${items.length}…` : "Segmenting current frame...");
++        try {
++          const response = await segmentFrame(projectId, {
++            session_id: sessionId, frame_index: frameIndex, object_id: item.objectId,
++            category: item.text ? undefined : item.category, box: item.box, points: item.points, text: item.text
++          }, videoId);
++          const ids = Object.keys(response.objects ?? {}).map(Number);
++          if (!ids.length) { failures.push(`#${index + 1}: no mask`); continue; }
++          if (response.session_reset) { sessionIds = new Set(ids); reset = true; } else ids.forEach((id) => sessionIds.add(id));
++          lastObjectId = ids[ids.length - 1];
++          created += ids.length;
++        } catch (error) {
++          failures.push(`#${index + 1}: ${errorMessage(error)}`);
++        }
++        if (!isCurrentProject(projectId, videoId)) return;
        }
-       invalidateFrameAnnotations(project.projectId, state.frameIndex, project.activeVideoId);
-       state.setAnnotatedFrames(fresh.annotations.annotated_frames ?? Object.keys(fresh.annotations.frames ?? {}).map(Number));
+-      const responseObjectIds = Object.keys(response.objects ?? {}).map(Number);
+-      sessionObjectIds.push(...responseObjectIds);
+-      resultObjectId = responseObjectIds[0];
+-      if (!isCurrentProject(project.projectId, project.activeVideoId)) return;
+-      const fresh = await getProject(project.projectId, project.activeVideoId);
+-      if (!isCurrentProject(project.projectId, project.activeVideoId)) return;
++      const fresh = await getProject(projectId, videoId);
++      if (!isCurrentProject(projectId, videoId)) return;
+       const projectStore = useProjectStore.getState();
+-      projectStore.setObjects(Object.values(fresh.annotations.objects).map((obj: any) => ({
+-        objectId: obj.object_id,
+-        trackId: obj.track_id,
+-        category: obj.category,
+-        color: obj.color,
+-        visible: obj.visible,
+-        locked: obj.locked,
+-        createdFrame: obj.created_frame
++      projectStore.setObjects(Object.values(fresh.annotations.objects).map((obj: any) => ({ // eslint-disable-line @typescript-eslint/no-explicit-any
++        objectId: obj.object_id, trackId: obj.track_id, category: obj.category, color: obj.color,
++        visible: obj.visible, locked: obj.locked, createdFrame: obj.created_frame
+       })));
+-      if (resultObjectId !== undefined) {
+-        projectStore.setSelectedObjectId(resultObjectId);
+-      }
+-      invalidateFrameAnnotations(project.projectId, state.frameIndex, project.activeVideoId);
+-      state.setAnnotatedFrames(fresh.annotations.annotated_frames ?? Object.keys(fresh.annotations.frames ?? {}).map(Number));
 -      state.addSessionObjectIds(sessionObjectIds);
-+      // SAM 3.1: a text/box prompt restarts tracking; only the objects it just found are in the session now
-+      if (response.session_reset) useAnnotationStore.setState({ sessionObjectIds: [...new Set(sessionObjectIds)] });
-+      else state.addSessionObjectIds(sessionObjectIds);
-       state.clearPrompts();
-       state.refreshOverlay();
-       const health = await getHealth();
-       state.setBackend(health.sam_backend);
+-      state.clearPrompts();
+-      state.refreshOverlay();
+-      const health = await getHealth();
+-      state.setBackend(health.sam_backend);
 -      if (isCurrentProject(project.projectId, project.activeVideoId)) setMessage("Segmentation saved.");
-+      if (isCurrentProject(project.projectId, project.activeVideoId)) setMessage(response.session_reset
-+        ? `Found ${responseObjectIds.length} object${responseObjectIds.length === 1 ? "" : "s"}. Text/box prompts restart SAM tracking: objects added earlier keep their labels but won't propagate again unless re-added with points.`
-+        : "Segmentation saved.");
++      if (lastObjectId !== undefined) projectStore.setSelectedObjectId(lastObjectId);
++      invalidateFrameAnnotations(projectId, frameIndex, videoId);
++      const store = useAnnotationStore.getState();
++      store.setAnnotatedFrames(fresh.annotations.annotated_frames ?? Object.keys(fresh.annotations.frames ?? {}).map(Number));
++      useAnnotationStore.setState({ sessionObjectIds: [...sessionIds] });
++      if (failures.length < items.length) { store.clearPrompts(); store.clearPromptQueueForFrame(frameIndex); }
++      store.refreshOverlay();
++      window.dispatchEvent(new Event("video-stats-changed"));
++      getHealth().then((health) => useAnnotationStore.getState().setBackend(health.sam_backend)).catch(() => undefined);
++      const parts = [created ? `Saved ${created} object${created === 1 ? "" : "s"}.` : "No masks saved."];
++      if (reset) parts.push("Text/box prompts restart SAM tracking: objects added before keep their labels but won't propagate again unless re-added with points.");
++      if (failures.length) parts.push(`Failed: ${failures.join("; ")}`);
++      setMessage(parts.join(" "));
      } catch (error) {
-       if (!isCurrentProject(project.projectId, project.activeVideoId)) return;
+-      if (!isCurrentProject(project.projectId, project.activeVideoId)) return;
++      if (!isCurrentProject(projectId, videoId)) return;
        const health = await getHealth().catch(() => null);
-@@ -104,7 +116,7 @@
+-      if (health) state.setBackend(health.sam_backend);
++      if (health) useAnnotationStore.getState().setBackend(health.sam_backend);
+       setMessage(errorMessage(error));
+     } finally {
+       setBusy(null);
+@@ -104,7 +169,7 @@
          <div className="prompt-list-title">
            <span>Current Frame Prompts</span>
            {(state.box || state.points.length > 0 || state.textPrompt) && (
@@ -672,22 +1267,67 @@ diff -ruN w1en_snapshot/src/components/ToolPanel.tsx w1patched/frontend/src/comp
            )}
          </div>
          <div className="prompt-scroll-list">
-@@ -147,7 +159,7 @@
-           {!state.box && state.points.length === 0 && !state.textPrompt && <span className="empty-prompts">No pending prompts</span>}
+@@ -144,10 +209,24 @@
+               <button title="Delete text prompt" onClick={(event) => { event.stopPropagation(); state.setTextPrompt(""); }}><X size={15} /></button>
+             </div>
+           )}
+-          {!state.box && state.points.length === 0 && !state.textPrompt && <span className="empty-prompts">No pending prompts</span>}
++          {queuedHere.map((item, index) => (
++            <div className="prompt-row" key={item.id} title="Queued: segmented together with the current prompt">
++              <span>Batch #{index + 1}: {item.box ? "box" : `${item.points.length} point${item.points.length === 1 ? "" : "s"}`}{item.category ? ` · ${item.category}` : ""}</span>
++              <button title="Remove from batch" onClick={(event) => { event.stopPropagation(); state.removeQueuedPrompt(item.id); }}><X size={15} /></button>
++            </div>
++          ))}
++          {!state.box && state.points.length === 0 && !state.textPrompt && queuedHere.length === 0 && <span className="empty-prompts">No pending prompts</span>}
          </div>
        </div>
 -      <button className="primary" disabled={!project || busy !== null} onClick={onSegment}><Sparkles size={18} /> {busy === "segment" ? "Segmenting..." : "Segment Frame"}</button>
-+      <button className="primary" title="Segment Frame (Enter)" disabled={!project || busy !== null} onClick={onSegment}><Sparkles size={18} /> {busy === "segment" ? "Segmenting..." : "Segment Frame"}</button>
++      <label style={{ display: "grid", gap: 3, fontSize: 12 }} title="Label given to objects created by points or boxes (SAM does not use it; it is the class name in exports)">
++        <span>Class for new objects</span>
++        <input className="text-input" value={newClass} placeholder="e.g. person (blank = object N)" onChange={(event) => setNewClass(event.target.value)} />
++      </label>
++      <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, fontWeight: 400 }} title="With several positive points, each one becomes its own object of this class (negative points apply to all)">
++        <input type="checkbox" checked={perPoint} onChange={(event) => setPerPoint(event.target.checked)} /> Each positive point = new object
++      </label>
++      <button className="command" title="Keep this prompt as a new object and mark the next one; Segment does them all in one go (B)" disabled={!project || busy !== null} onClick={onQueue}><ListPlus size={17} /> Add to batch (B)</button>
++      <button className="primary" title="Segment Frame (Enter)" disabled={!project || busy !== null} onClick={onSegment}><Sparkles size={18} /> {busy === "segment" ? "Segmenting..." : pendingCount > 1 ? `Segment ${pendingCount} prompts` : "Segment Frame"}</button>
        {statusMessage && <span className="status-line">{statusMessage}</span>}
      </section>
    );
+@@ -182,3 +261,14 @@
+   if (error instanceof Error) return error.message;
+   return "Request failed.";
+ }
++
++type SegmentItem = { objectId?: number; category?: string; box?: BoxPrompt; points: PointPrompt[]; text?: string };
++
++// "Each positive point = new object": split a multi-point prompt into one request per positive point
++function expand(item: SegmentItem, perPoint: boolean): SegmentItem[] {
++  if (!perPoint || item.objectId !== undefined || item.points.length < 2) return [item];
++  const positives = item.points.filter((point) => point.label === 1);
++  const negatives = item.points.filter((point) => point.label !== 1);
++  if (positives.length < 2) return [item];
++  return positives.map((point) => ({ ...item, points: [point, ...negatives] }));
++}
 diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/components/TopControls.tsx
 --- w1en_snapshot/src/components/TopControls.tsx	2026-12-20 13:42:29.932060388 +0200
-+++ w1patched/frontend/src/components/TopControls.tsx	2026-12-20 16:37:28.630002171 +0200
-@@ -12,6 +12,11 @@
++++ w1patched/frontend/src/components/TopControls.tsx	2026-12-20 21:47:33.142041861 +0200
+@@ -1,6 +1,6 @@
+ import { isCurrentProject } from "../utils/project";
+ import { BoxSelect, CircleMinus, CirclePlus, MousePointer2, PencilLine, Play, RectangleHorizontal, RotateCcw, Power } from "lucide-react";
+-import { useEffect, useState } from "react";
++import { useEffect, useRef, useState } from "react";
+ import axios from "axios";
+ import { getHealth } from "../api/health";
+ import { getVideoSession, resetSession, startSession, closeSession, getGPUResources } from "../api/sam";
+@@ -12,6 +12,15 @@
    const state = useAnnotationStore();
    const [busy, setBusy] = useState<"session" | "reset" | "release" | null>(null);
    const [message, setMessage] = useState("");
++  const [autoStart, setAutoStart] = useState(() => { try { return localStorage.getItem("autoStartSession") !== "0"; } catch { return true; } });
++  const autoStartRef = useRef(autoStart);
++  autoStartRef.current = autoStart;
++  useEffect(() => { try { localStorage.setItem("autoStartSession", autoStart ? "1" : "0"); } catch { /* private mode */ } }, [autoStart]);
 +  useEffect(() => {
 +    const show = (event: Event) => setMessage(String((event as CustomEvent).detail ?? ""));
 +    window.addEventListener("hotkey:message", show);
@@ -696,7 +1336,35 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
    const [resources, setResources] = useState<{ pool: boolean; free: number } | null>(null);
  
    useEffect(() => {
-@@ -136,14 +141,18 @@
+@@ -46,6 +55,7 @@
+     setMessage("");
+     if (!project) return;
+     const current = project;
++    let autoTimer: number | undefined;
+     getVideoSession(current.projectId, current.activeVideoId, controller.signal).then(result => {
+       if (controller.signal.aborted || !isCurrentProject(current.projectId, current.activeVideoId)) return;
+       if (result.session) {
+@@ -55,12 +65,17 @@
+         store.addSessionObjectIds(result.session.object_ids);
+         store.setSamDevice(result.device);
+         setMessage("Restored this video’s session");
++      } else if (autoStartRef.current && current.frameCount > 0) {
++        // auto-start (debounced so flipping through videos does not load SAM for each one)
++        autoTimer = window.setTimeout(() => {
++          if (!controller.signal.aborted && isCurrentProject(current.projectId, current.activeVideoId) && !useAnnotationStore.getState().sessionId) void onSession();
++        }, 1500);
+       }
+     }).catch(error => {
+       if (!controller.signal.aborted && isCurrentProject(current.projectId, current.activeVideoId)) setMessage(errorMessage(error));
+     });
+-    return () => controller.abort();
+-  }, [project?.projectId, project?.activeVideoId]);
++    return () => { controller.abort(); window.clearTimeout(autoTimer); };
++  }, [project?.projectId, project?.activeVideoId]); // eslint-disable-line react-hooks/exhaustive-deps
+ 
+   useEffect(() => {
+     if (!project) return;
+@@ -136,24 +151,32 @@
    return (
      <header className="top-controls">
        <div className="segmented top-prompt-tools">
@@ -722,7 +1390,13 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
        <div className="top-session-actions">
          <button className="command top-session" disabled={!project || busy !== null} onClick={onSession}>
            <Play size={18} /> {busy === "session" ? "Starting..." : "Start Session"}
-@@ -154,6 +163,7 @@
+         </button>
++        <label className="top-session" title="Start a SAM session automatically when a video opens (Segment also starts one when needed)" style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, whiteSpace: "nowrap" }}>
++          <input type="checkbox" checked={autoStart} onChange={(event) => setAutoStart(event.target.checked)} /> Auto
++        </label>
+         <button className="command top-session reset" disabled={!project || !state.sessionId || busy !== null} onClick={onResetSession} title="Reset current SAM session">
+           <RotateCcw size={18} /> {busy === "reset" ? "Resetting..." : "Reset"}
+         </button>
          <button className="command top-session" disabled={!project || !state.sessionId || busy !== null} onClick={onRelease} title="Close the session and release the GPU; saved annotations are kept">
            <Power size={18} /> {busy === "release" ? "Releasing..." : "Release GPU"}
          </button>
@@ -768,7 +1442,7 @@ diff -ruN w1en_snapshot/src/types/project.ts w1patched/frontend/src/types/projec
  export interface ProjectInfo {
 diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/project.ts
 --- w1en_snapshot/src/utils/project.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/utils/project.ts	2026-12-20 14:27:29.326018480 +0200
++++ w1patched/frontend/src/utils/project.ts	2026-12-20 21:46:03.807833383 +0200
 @@ -5,6 +5,7 @@
  interface RawVideo {
    video_id?: string; name?: string; relative_path?: string;
@@ -798,3 +1472,19 @@ diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/projec
      paths: data.paths ?? {},
      fps: data.fps ?? 0,
      width: data.width ?? 0,
+@@ -46,6 +52,7 @@
+ 
+ export function applyProjectPayload(data: ProjectPayload) {
+   const store = useProjectStore.getState();
++  try { if (data.project?.project_id) localStorage.setItem("lastProjectId", data.project.project_id); } catch { /* private mode */ }
+   store.setProject(normalizeProject(data.project));
+   store.setObjects(Object.values(data.annotations?.objects ?? {}).map(obj => ({
+     objectId: obj.object_id, trackId: obj.track_id, category: obj.category, color: obj.color,
+@@ -57,6 +64,7 @@
+ }
+ 
+ export function clearWorkspace() {
++  try { localStorage.removeItem("lastProjectId"); } catch { /* private mode */ }
+   useProjectStore.setState({ project: undefined, objects: [], selectedObjectId: undefined });
+   useAnnotationStore.setState({ frameIndex: 0, playing: false, annotatedFrames: [], box: undefined,
+     points: [], textPrompt: "", promptsByFrame: {}, promptQueue: [], selectedPrompt: null });

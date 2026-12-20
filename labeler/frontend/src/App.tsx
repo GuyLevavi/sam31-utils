@@ -27,6 +27,7 @@ export const HOTKEYS: Array<[string, string]> = [
   ["T", "type a text prompt (Enter segments, Esc leaves the box)"],
   ["Enter", "Segment Frame"],
   ["G", "Propagate (G again stops it)"],
+  ["B", "add the current prompt to the batch as a new object (Enter segments the whole batch)"],
   ["N", "next prompt makes a NEW object (deselect)"],
   ["Shift+N", "Add Object with a category"],
   ["1 … 9", "select object 1 … 9"],
@@ -68,6 +69,8 @@ function Workspace() {
       }
       if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
+      // a focused timeline slider moves itself with arrows/Home/End (and updates the frame)
+      if (event.target instanceof HTMLInputElement && event.target.type === "range" && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) return;
       const key = event.key.toLowerCase();
       const state = useAnnotationStore.getState();
       const last = Math.max(0, (project?.frameCount ?? 1) - 1);
@@ -95,6 +98,9 @@ function Workspace() {
         if (event.target instanceof HTMLButtonElement) return;
         event.preventDefault();
         fire("hotkey:segment");
+      } else if (key === "b") {
+        event.preventDefault();
+        fire("hotkey:queue");
       } else if (key === "g") {
         event.preventDefault();
         fire("hotkey:propagate");
@@ -170,5 +176,7 @@ function Workspace() {
 function isEditableTarget(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false;
   const tagName = target.tagName.toLowerCase();
+  // sliders, checkboxes and buttons keep focus after a click; they must not swallow the hotkeys
+  if (target instanceof HTMLInputElement && ["range", "checkbox", "radio", "button", "submit"].includes(target.type)) return false;
   return tagName === "input" || tagName === "textarea" || tagName === "select" || target.isContentEditable;
 }

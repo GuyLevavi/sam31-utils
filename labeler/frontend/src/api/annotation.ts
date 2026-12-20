@@ -4,10 +4,17 @@ import type { FrameAnnotation, MaskPolygon } from "../types/annotation";
 const MAX_CACHED_FRAME_ANNOTATIONS = 240;
 const frameAnnotationCache = new Map<string, { annotation: FrameAnnotation; lastUsed: number }>();
 const frameAnnotationRequests = new Map<string, Promise<FrameAnnotation>>();
+// Bumped on every invalidation/forced reload so a response that was already in flight
+// (read on the server before a propagated frame was saved) can never repopulate the cache.
+const frameAnnotationGenerations = new Map<string, number>();
 
 export async function getAnnotations(projectId: string, videoId?: string) {
   const { data } = await api.get(`/projects/${projectId}/annotations`, { params: videoId ? { video_id: videoId } : undefined });
   return data;
+}
+
+export function peekFrameAnnotations(projectId: string, frameIndex: number, videoId?: string) {
+  return frameAnnotationCache.get(frameAnnotationKey(projectId, frameIndex, videoId))?.annotation;
 }
 
 export async function getFrameAnnotations(projectId: string, frameIndex: number, videoId?: string, options?: { force?: boolean }) {
@@ -19,8 +26,11 @@ export async function getFrameAnnotations(projectId: string, frameIndex: number,
   }
   const existing = frameAnnotationRequests.get(key);
   if (existing && !options?.force) return existing;
+  if (options?.force) bumpGeneration(key);
 
-  const request = fetchFrameAnnotations(projectId, frameIndex, videoId, key);
+  const request: Promise<FrameAnnotation> = fetchFrameAnnotations(projectId, frameIndex, videoId, key).finally(() => {
+    if (frameAnnotationRequests.get(key) === request) frameAnnotationRequests.delete(key);
+  });
   frameAnnotationRequests.set(key, request);
   return request;
 }
@@ -31,17 +41,34 @@ export function preloadFrameAnnotations(projectId: string, frameIndex: number, v
 
 export function invalidateFrameAnnotations(projectId: string, frameIndex: number, videoId?: string) {
   const key = frameAnnotationKey(projectId, frameIndex, videoId);
+  bumpGeneration(key);
   frameAnnotationCache.delete(key);
   frameAnnotationRequests.delete(key);
 }
 
+export function invalidateVideoAnnotations(projectId: string, videoId?: string) {
+  const prefix = `${projectId}:${videoId ?? ""}:`;
+  for (const key of new Set([...frameAnnotationCache.keys(), ...frameAnnotationRequests.keys()])) {
+    if (!key.startsWith(prefix)) continue;
+    bumpGeneration(key);
+    frameAnnotationCache.delete(key);
+    frameAnnotationRequests.delete(key);
+  }
+}
+
 async function fetchFrameAnnotations(projectId: string, frameIndex: number, videoId: string | undefined, key: string) {
+  const generation = frameAnnotationGenerations.get(key) ?? 0;
   const { data } = await api.get(`/projects/${projectId}/annotations/${frameIndex}`, { params: videoId ? { video_id: videoId } : undefined });
   const annotation = normalizeFrameAnnotation(data);
-  frameAnnotationCache.set(key, { annotation, lastUsed: Date.now() });
-  frameAnnotationRequests.delete(key);
-  trimFrameAnnotationCache();
+  if ((frameAnnotationGenerations.get(key) ?? 0) === generation) {
+    frameAnnotationCache.set(key, { annotation, lastUsed: Date.now() });
+    trimFrameAnnotationCache();
+  }
   return annotation;
+}
+
+function bumpGeneration(key: string) {
+  frameAnnotationGenerations.set(key, (frameAnnotationGenerations.get(key) ?? 0) + 1);
 }
 
 interface SaveAnnotationOptions {

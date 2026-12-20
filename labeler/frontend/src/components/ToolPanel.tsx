@@ -1,10 +1,11 @@
 import { isCurrentProject } from "../utils/project";
-import { Sparkles, Trash2, X } from "lucide-react";
+import { ListPlus, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { getHealth } from "../api/health";
 import { getProject } from "../api/project";
-import { segmentFrame } from "../api/sam";
+import { segmentFrame, startSession } from "../api/sam";
+import type { BoxPrompt, PointPrompt } from "../types/annotation";
 import { invalidateFrameAnnotations } from "../api/annotation";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
@@ -18,6 +19,11 @@ export default function ToolPanel() {
   const boxRowRef = useRef<HTMLDivElement>(null);
   const pointRowRefs = useRef(new Map<number, HTMLDivElement>());
   const statusMessage = message || state.manualMessage;
+  const [perPoint, setPerPoint] = useState(() => { try { return localStorage.getItem("perPointInstances") === "1"; } catch { return false; } });
+  const [newClass, setNewClass] = useState(() => { try { return localStorage.getItem("newObjectClass") ?? ""; } catch { return ""; } });
+  useEffect(() => { try { localStorage.setItem("perPointInstances", perPoint ? "1" : "0"); localStorage.setItem("newObjectClass", newClass); } catch { /* private mode */ } }, [perPoint, newClass]);
+  const queuedHere = state.promptQueue.filter((item) => item.frameIndex === state.frameIndex);
+  const pendingCount = queuedHere.length + (state.box || state.points.length > 0 || state.textPrompt ? 1 : 0);
 
   useEffect(() => setMessage(""), [project?.projectId, project?.activeVideoId]);
 
@@ -36,73 +42,120 @@ export default function ToolPanel() {
   segmentRef.current = () => { if (busy === null) void onSegment(); };
   useEffect(() => {
     const run = () => segmentRef.current();
+    const queue = () => queueRef.current();
     window.addEventListener("hotkey:segment", run);
-    return () => window.removeEventListener("hotkey:segment", run);
+    window.addEventListener("hotkey:queue", queue);
+    return () => { window.removeEventListener("hotkey:segment", run); window.removeEventListener("hotkey:queue", queue); };
   }, []);
+  const queueRef = useRef<() => void>(() => undefined);
+  queueRef.current = () => onQueue();
+
+  async function ensureSession(projectId: string, videoId?: string): Promise<string | undefined> {
+    const current = useAnnotationStore.getState();
+    if (current.sessionId) return current.sessionId;
+    setMessage("Starting SAM session…");
+    const session = await startSession(projectId, videoId);
+    if (!isCurrentProject(projectId, videoId)) throw new Error("The video changed while the session was starting.");
+    const store = useAnnotationStore.getState();
+    store.setSession(session.session_id, session.backend);
+    store.resetSessionObjects();
+    store.addSessionObjectIds(session.object_ids);
+    store.setSamDevice(session.device);
+    window.dispatchEvent(new CustomEvent("hotkey:message", { detail: session.fallback_error ?? `Session ready: ${session.backend} on ${session.device}` }));
+    return session.session_id;
+  }
+
+  function onQueue() {
+    const current = useAnnotationStore.getState();
+    if (!current.box && current.points.length === 0 && !current.textPrompt.trim()) {
+      setMessage("Mark a point or box first, then add it to the batch (B).");
+      return;
+    }
+    current.enqueueCurrentPrompt(undefined, newClass.trim() || undefined);
+    useProjectStore.getState().setSelectedObjectId(undefined);
+    setMessage("Added to the batch as a new object. Mark the next one, then Segment (Enter) does them all.");
+  }
 
   async function onSegment() {
     if (!project) return;
-    if (!state.sessionId && state.backend !== "mock") {
-      setMessage("Start Session first when using a real SAM backend.");
-      return;
-    }
-    if (!state.box && state.points.length === 0 && !state.textPrompt.trim()) {
+    const projectId = project.projectId;
+    const videoId = project.activeVideoId;
+    const current = useAnnotationStore.getState();
+    const frameIndex = current.frameIndex;
+    const queued = current.promptQueue.filter((item) => item.frameIndex === frameIndex);
+    const hasCurrent = Boolean(current.box || current.points.length > 0 || current.textPrompt.trim());
+    if (!hasCurrent && queued.length === 0) {
       setMessage("Add a box, point, or text prompt before segmenting.");
       return;
     }
+    const className = newClass.trim() || undefined;
+    const items: SegmentItem[] = [];
+    for (const item of queued) {
+      items.push(...expand({ objectId: undefined, category: item.category ?? className, box: item.box, points: item.points,
+        text: item.points.length ? undefined : item.textPrompt.trim() || undefined }, perPoint));
+    }
+    if (hasCurrent) {
+      const objectId = items.length ? undefined : selectedObjectId;  // batches always make new objects
+      const prompt = activePromptPayload(current, objectId, objectId !== undefined ? selectedObject?.category : className);
+      items.push(...expand({ ...prompt, text: prompt.points.length ? undefined : prompt.text }, perPoint));
+    }
+    // text / box prompts restart SAM tracking (SAM 3.1), so they go first and only one per pass
+    const concept = items.filter((item) => item.points.length === 0);
+    if (concept.length > 1) {
+      setMessage("Only one text or box prompt per pass: SAM 3.1 restarts tracking for each. Use points for individual objects.");
+      return;
+    }
+    items.sort((left, right) => Number(right.points.length === 0) - Number(left.points.length === 0));
+
     setBusy("segment");
-    setMessage("Segmenting current frame...");
     try {
-      const prompt = activePromptPayload(state, selectedObjectId, selectedObject?.category);
-      let resultObjectId: number | undefined;
-      const sessionObjectIds: number[] = [];
-      const response = await segmentFrame(project.projectId, {
-        session_id: state.sessionId,
-        frame_index: state.frameIndex,
-        object_id: prompt.objectId,
-        category: prompt.category,
-        box: prompt.box,
-        points: prompt.points,
-        text: prompt.text
-      }, project.activeVideoId);
-      if (Object.keys(response.objects ?? {}).length === 0) {
-        throw new Error("SAM returned no masks for the prompt.");
+      const sessionId = await ensureSession(projectId, videoId);
+      let sessionIds = new Set(useAnnotationStore.getState().sessionObjectIds);
+      let lastObjectId: number | undefined;
+      let created = 0;
+      let reset = false;
+      const failures: string[] = [];
+      for (const [index, item] of items.entries()) {
+        setMessage(items.length > 1 ? `Segmenting ${index + 1} / ${items.length}…` : "Segmenting current frame...");
+        try {
+          const response = await segmentFrame(projectId, {
+            session_id: sessionId, frame_index: frameIndex, object_id: item.objectId,
+            category: item.text ? undefined : item.category, box: item.box, points: item.points, text: item.text
+          }, videoId);
+          const ids = Object.keys(response.objects ?? {}).map(Number);
+          if (!ids.length) { failures.push(`#${index + 1}: no mask`); continue; }
+          if (response.session_reset) { sessionIds = new Set(ids); reset = true; } else ids.forEach((id) => sessionIds.add(id));
+          lastObjectId = ids[ids.length - 1];
+          created += ids.length;
+        } catch (error) {
+          failures.push(`#${index + 1}: ${errorMessage(error)}`);
+        }
+        if (!isCurrentProject(projectId, videoId)) return;
       }
-      const responseObjectIds = Object.keys(response.objects ?? {}).map(Number);
-      sessionObjectIds.push(...responseObjectIds);
-      resultObjectId = responseObjectIds[0];
-      if (!isCurrentProject(project.projectId, project.activeVideoId)) return;
-      const fresh = await getProject(project.projectId, project.activeVideoId);
-      if (!isCurrentProject(project.projectId, project.activeVideoId)) return;
+      const fresh = await getProject(projectId, videoId);
+      if (!isCurrentProject(projectId, videoId)) return;
       const projectStore = useProjectStore.getState();
-      projectStore.setObjects(Object.values(fresh.annotations.objects).map((obj: any) => ({
-        objectId: obj.object_id,
-        trackId: obj.track_id,
-        category: obj.category,
-        color: obj.color,
-        visible: obj.visible,
-        locked: obj.locked,
-        createdFrame: obj.created_frame
+      projectStore.setObjects(Object.values(fresh.annotations.objects).map((obj: any) => ({ // eslint-disable-line @typescript-eslint/no-explicit-any
+        objectId: obj.object_id, trackId: obj.track_id, category: obj.category, color: obj.color,
+        visible: obj.visible, locked: obj.locked, createdFrame: obj.created_frame
       })));
-      if (resultObjectId !== undefined) {
-        projectStore.setSelectedObjectId(resultObjectId);
-      }
-      invalidateFrameAnnotations(project.projectId, state.frameIndex, project.activeVideoId);
-      state.setAnnotatedFrames(fresh.annotations.annotated_frames ?? Object.keys(fresh.annotations.frames ?? {}).map(Number));
-      // SAM 3.1: a text/box prompt restarts tracking; only the objects it just found are in the session now
-      if (response.session_reset) useAnnotationStore.setState({ sessionObjectIds: [...new Set(sessionObjectIds)] });
-      else state.addSessionObjectIds(sessionObjectIds);
-      state.clearPrompts();
-      state.refreshOverlay();
-      const health = await getHealth();
-      state.setBackend(health.sam_backend);
-      if (isCurrentProject(project.projectId, project.activeVideoId)) setMessage(response.session_reset
-        ? `Found ${responseObjectIds.length} object${responseObjectIds.length === 1 ? "" : "s"}. Text/box prompts restart SAM tracking: objects added earlier keep their labels but won't propagate again unless re-added with points.`
-        : "Segmentation saved.");
+      if (lastObjectId !== undefined) projectStore.setSelectedObjectId(lastObjectId);
+      invalidateFrameAnnotations(projectId, frameIndex, videoId);
+      const store = useAnnotationStore.getState();
+      store.setAnnotatedFrames(fresh.annotations.annotated_frames ?? Object.keys(fresh.annotations.frames ?? {}).map(Number));
+      useAnnotationStore.setState({ sessionObjectIds: [...sessionIds] });
+      if (failures.length < items.length) { store.clearPrompts(); store.clearPromptQueueForFrame(frameIndex); }
+      store.refreshOverlay();
+      window.dispatchEvent(new Event("video-stats-changed"));
+      getHealth().then((health) => useAnnotationStore.getState().setBackend(health.sam_backend)).catch(() => undefined);
+      const parts = [created ? `Saved ${created} object${created === 1 ? "" : "s"}.` : "No masks saved."];
+      if (reset) parts.push("Text/box prompts restart SAM tracking: objects added before keep their labels but won't propagate again unless re-added with points.");
+      if (failures.length) parts.push(`Failed: ${failures.join("; ")}`);
+      setMessage(parts.join(" "));
     } catch (error) {
-      if (!isCurrentProject(project.projectId, project.activeVideoId)) return;
+      if (!isCurrentProject(projectId, videoId)) return;
       const health = await getHealth().catch(() => null);
-      if (health) state.setBackend(health.sam_backend);
+      if (health) useAnnotationStore.getState().setBackend(health.sam_backend);
       setMessage(errorMessage(error));
     } finally {
       setBusy(null);
@@ -156,10 +209,24 @@ export default function ToolPanel() {
               <button title="Delete text prompt" onClick={(event) => { event.stopPropagation(); state.setTextPrompt(""); }}><X size={15} /></button>
             </div>
           )}
-          {!state.box && state.points.length === 0 && !state.textPrompt && <span className="empty-prompts">No pending prompts</span>}
+          {queuedHere.map((item, index) => (
+            <div className="prompt-row" key={item.id} title="Queued: segmented together with the current prompt">
+              <span>Batch #{index + 1}: {item.box ? "box" : `${item.points.length} point${item.points.length === 1 ? "" : "s"}`}{item.category ? ` · ${item.category}` : ""}</span>
+              <button title="Remove from batch" onClick={(event) => { event.stopPropagation(); state.removeQueuedPrompt(item.id); }}><X size={15} /></button>
+            </div>
+          ))}
+          {!state.box && state.points.length === 0 && !state.textPrompt && queuedHere.length === 0 && <span className="empty-prompts">No pending prompts</span>}
         </div>
       </div>
-      <button className="primary" title="Segment Frame (Enter)" disabled={!project || busy !== null} onClick={onSegment}><Sparkles size={18} /> {busy === "segment" ? "Segmenting..." : "Segment Frame"}</button>
+      <label style={{ display: "grid", gap: 3, fontSize: 12 }} title="Label given to objects created by points or boxes (SAM does not use it; it is the class name in exports)">
+        <span>Class for new objects</span>
+        <input className="text-input" value={newClass} placeholder="e.g. person (blank = object N)" onChange={(event) => setNewClass(event.target.value)} />
+      </label>
+      <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, fontWeight: 400 }} title="With several positive points, each one becomes its own object of this class (negative points apply to all)">
+        <input type="checkbox" checked={perPoint} onChange={(event) => setPerPoint(event.target.checked)} /> Each positive point = new object
+      </label>
+      <button className="command" title="Keep this prompt as a new object and mark the next one; Segment does them all in one go (B)" disabled={!project || busy !== null} onClick={onQueue}><ListPlus size={17} /> Add to batch (B)</button>
+      <button className="primary" title="Segment Frame (Enter)" disabled={!project || busy !== null} onClick={onSegment}><Sparkles size={18} /> {busy === "segment" ? "Segmenting..." : pendingCount > 1 ? `Segment ${pendingCount} prompts` : "Segment Frame"}</button>
       {statusMessage && <span className="status-line">{statusMessage}</span>}
     </section>
   );
@@ -193,4 +260,15 @@ function errorMessage(error: unknown): string {
   }
   if (error instanceof Error) return error.message;
   return "Request failed.";
+}
+
+type SegmentItem = { objectId?: number; category?: string; box?: BoxPrompt; points: PointPrompt[]; text?: string };
+
+// "Each positive point = new object": split a multi-point prompt into one request per positive point
+function expand(item: SegmentItem, perPoint: boolean): SegmentItem[] {
+  if (!perPoint || item.objectId !== undefined || item.points.length < 2) return [item];
+  const positives = item.points.filter((point) => point.label === 1);
+  const negatives = item.points.filter((point) => point.label !== 1);
+  if (positives.length < 2) return [item];
+  return positives.map((point) => ({ ...item, points: [point, ...negatives] }));
 }

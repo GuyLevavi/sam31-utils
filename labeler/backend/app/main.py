@@ -61,7 +61,9 @@ async def protect_data(request: Request, call_next):
         if request.method == "GET" and re.match(r"^/api/projects/[^/]+/frames/\d+$", path) and response.status_code == 200:
             response.headers["Cache-Control"] = "private, max-age=86400"   # frames never change
         else:
-            response.headers["Cache-Control"] = "no-store"
+            response.headers["Cache-Control"] = "no-store, no-transform"   # no-transform: proxies must not gzip-buffer the propagation stream
+    elif "/assets/" not in path:
+        response.headers["Cache-Control"] = "no-cache"   # index.html: always pick up a new build (assets are content-hashed)
     return response
 
 
@@ -118,3 +120,20 @@ async def app(scope, receive, send):  # noqa: F811  (ASGI wrapper; uvicorn impor
         elif path.startswith(_prefix + "/"):
             scope = dict(scope, path=path[len(_prefix):], root_path=scope.get("root_path", "") + _prefix)
     await _inner(scope, receive, send)
+
+
+# label_ui_kit: the browser fetches frames/annotations/masks per frame and polls status every few seconds;
+# keep those successful GETs out of the access log unless LABEL_UI_DEBUG=1.
+import logging as _logging
+import os as _os
+
+
+class _QuietPolls(_logging.Filter):
+    _noisy = re.compile(r'"GET /(?:[^ ]*/)?api/(?:projects/[^/ ]+/(?:frames|annotations|masks|videos/stats|sam/session)|sam/resources|health|projects(?:\?| |/[^/ ]+(?:\?| )))[^"]*" (?:200|304)')
+
+    def filter(self, record: _logging.LogRecord) -> bool:
+        return not self._noisy.search(record.getMessage())
+
+
+if _os.getenv("LABEL_UI_DEBUG", "") not in ("1", "true", "yes"):
+    _logging.getLogger("uvicorn.access").addFilter(_QuietPolls())

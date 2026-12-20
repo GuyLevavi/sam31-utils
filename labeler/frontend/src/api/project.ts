@@ -76,6 +76,8 @@ export async function deleteObject(projectId: string, objectId: number, videoId?
 
 
 export interface ProjectSummary {
+  video_count?: number | null;
+  videos_done?: number | null;
   project_id: string;
   name: string;
   owner_id: string;
@@ -134,4 +136,17 @@ export async function importPipelineRun(projectId: string, videoId: string | und
 export async function removeVideo(projectId: string, videoId: string) {
   const { data } = await api.delete(`/projects/${projectId}/videos/${videoId}`);
   return data as { project: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
+}
+
+export type LabelStatus = "todo" | "in_progress" | "done";
+export interface VideoStats { annotated_frames: number; objects: number; frame_count: number; label_status: LabelStatus; label_status_manual: boolean }
+
+export async function getVideoStats(projectId: string) {
+  const { data } = await api.get(`/projects/${projectId}/videos/stats`);
+  return (data as { videos: Record<string, VideoStats> }).videos;
+}
+
+export async function setVideoStatus(projectId: string, videoId: string, labelStatus: LabelStatus | null) {
+  const { data } = await api.patch(`/projects/${projectId}/videos/${videoId}`, { label_status: labelStatus });
+  return (data as { videos: Record<string, VideoStats> }).videos;
 }
