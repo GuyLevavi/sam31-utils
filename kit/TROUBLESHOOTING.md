@@ -32,6 +32,7 @@
 | `sam3` error on 3.1 checkpoint | sam3 too old: needs `build_sam3_predictor` (pod's 31cb7e6 has it) |
 | FA3 import error at load | `set -gx SAM_USE_FA3 false` |
 | GPU OOM with several users | one model is shared; sessions keep state per user. Fewer concurrent sessions, shorter clips, or a bigger GPU portion. Idle sessions close after `SAM_SESSION_IDLE_SECONDS` (600) |
+| GPU OOM partway through a long Propagate | SAM keeps every propagated frame's masks on the GPU (about width x height bytes per object per frame). Propagate shorter ranges or fewer objects; Reset/Release GPU frees it (then re-add objects with points). The Actions panel shows an estimate |
 | first open of a clip is slow | frames are fetched as JPEGs and prefetched 20 ahead; 1080p ≈ 285 KB/frame. Re-visited frames come from browser cache |
 | Add from pod: "Not under an allowed folder" / folder missing | `set -gx LABEL_UI_MEDIA_ROOTS /your/data:/other` and restart `start_primary.sh` |
 | video shows "Failed: OpenCV cannot open" | codec not in OpenCV's ffmpeg: convert on the pod (`ffmpeg -i in.mkv -c:v libx264 out.mp4`) or add a folder of JPEG frames instead |

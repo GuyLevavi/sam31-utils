@@ -45,6 +45,11 @@ How SAM 3.1 prompts work:
   (SAM ignores it; it is the class in exports). A session starts by itself when a video opens (**Auto**) or on Segment.
 - **Video status:** each clip shows To do / In progress / Done with labelled frames and objects; set Done in its
   dropdown. The Projects screen shows done/total per project. The last project reopens after a page reload.
+- **Help in the app:** the small `?` next to Tools, Actions, Objects, Project and Auto explains each part (prompt rules,
+  propagation, tracking, sessions). Objects tracked by the current session carry a **tracked** badge.
+- **Long propagations:** SAM keeps a full-size mask per tracked object per propagated frame in GPU memory until a
+  text/box prompt, Reset or Release GPU (about 2 MB each at 1080p: 2,700 frames x 5 objects is about 27 GB). The Actions
+  panel warns above about 4 GB; on a smaller GPU propagate a few hundred frames at a time.
 Keys (press `?` in the app for the full list; button tooltips show them too): `a`/`d` or arrows frame (Shift = 10),
 `[` `]` prev/next labelled frame, `Enter` segment, `G` propagate/stop, `N` new object, `1`-`9` select object, `T` text prompt,
 `Q W E` box / + point / - point, `B` add to batch, `Esc` clear prompts, `PageUp`/`PageDown` prev/next video, `Space` play. The UI is translated to English (`build/translate_w1.py`).

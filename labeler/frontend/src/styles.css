@@ -1615,3 +1615,23 @@ button:disabled,
 }
 
 .video-remove:hover { background: #fde8e8 !important; color: #b42318 !important; }
+
+/* label_ui_kit: help popovers */
+.help-tip { display: inline-flex; position: relative; vertical-align: middle; margin-left: 6px; }
+.help-tip .help-tip-button {
+  all: unset; box-sizing: border-box; cursor: help; width: 16px; height: 16px; border-radius: 50%;
+  border: 1px solid #8aa0ad; color: #49606f; background: #fff; font-size: 11px; font-weight: 800;
+  line-height: 14px; text-align: center; text-transform: none;
+}
+.help-tip .help-tip-button:hover, .help-tip .help-tip-button:focus-visible, .help-tip .help-tip-button[aria-expanded="true"] { background: #49606f; color: #fff; border-color: #49606f; }
+.help-tip-box {
+  position: fixed; z-index: 1000; width: min(340px, calc(100vw - 16px)); box-sizing: border-box; padding: 10px 12px;
+  background: #fff; color: #1f2d36; border: 1px solid #c9d4da; border-radius: 8px; box-shadow: 0 8px 24px rgba(15, 30, 40, .18);
+  font-size: 12px; font-weight: 400; line-height: 1.45; letter-spacing: 0; text-transform: none; display: grid; gap: 6px; text-align: left;
+}
+.help-tip-box strong { font-size: 12px; }
+.help-tip-box ul { margin: 0; padding-left: 16px; display: grid; gap: 4px; }
+.help-tip-box p { margin: 0; }
+.inline-note { font-size: 12px; line-height: 1.4; color: #7a4b00; background: #fff6e0; border: 1px solid #f1d9a3; border-radius: 6px; padding: 6px 8px; }
+.inline-note.info { color: #2c4a5a; background: #eef5f9; border-color: #cfe0ea; }
+.tracked-badge { font-size: 10px; font-weight: 700; color: #0f766e; background: #e6f6f3; border: 1px solid #b7e3da; border-radius: 4px; padding: 0 4px; white-space: nowrap; }

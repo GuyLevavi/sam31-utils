@@ -6,6 +6,7 @@ import { getHealth } from "../api/health";
 import { getVideoSession, resetSession, startSession, closeSession, getGPUResources } from "../api/sam";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
+import HelpTip from "./HelpTip";
 
 export default function TopControls() {
   const { project } = useProjectStore();
@@ -169,6 +170,16 @@ export default function TopControls() {
         </button>
         <label className="top-session" title="Start a SAM session automatically when a video opens (Segment also starts one when needed)" style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, whiteSpace: "nowrap" }}>
           <input type="checkbox" checked={autoStart} onChange={(event) => setAutoStart(event.target.checked)} /> Auto
+        <HelpTip title="SAM sessions">
+          <ul>
+            <li>A session is SAM's working memory for one video. It holds the GPU while open.</li>
+            <li><b>Auto</b> starts one about 1.5 s after a video opens; Segment also starts one if none is running.</li>
+            <li>A session left idle (10 min by default) is released automatically; you'll see a message, and the next Segment starts a fresh one.</li>
+            <li><b>Reset</b> forgets all tracking: masks stay saved, but objects must be re-added (points or text) before they propagate again.</li>
+            <li><b>Release GPU</b> closes the session; all annotations are kept.</li>
+            <li>A text or box prompt also restarts tracking inside the session (see the ? next to Tools).</li>
+          </ul>
+        </HelpTip>
         </label>
         <button className="command top-session reset" disabled={!project || !state.sessionId || busy !== null} onClick={onResetSession} title="Reset current SAM session">
           <RotateCcw size={18} /> {busy === "reset" ? "Resetting..." : "Reset"}

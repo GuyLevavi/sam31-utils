@@ -4,6 +4,7 @@ import { createObject, deleteObject, removeObjectFromSession, updateObject } fro
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
 import { rgb } from "../utils/color";
+import HelpTip from "./HelpTip";
 
 function normalizeObject(obj: any) {
   return {
@@ -85,7 +86,15 @@ export default function ObjectPanel() {
   return (
     <section className="panel object-panel">
       <div className="panel-title object-panel-title">
-        <span>Objects</span>
+        <span>Objects<HelpTip title="Objects and tracking">
+          <ul>
+            <li><b>tracked</b> = in the current SAM session, so Propagate carries it forward.</li>
+            <li>Without the badge an object keeps all its masks but won't propagate. To track it again, select it, click points on it and Segment.</li>
+            <li>The unlink button takes an object out of the session (stops propagating, keeps masks). The bin deletes it with all its masks.</li>
+            <li>The name field is the class name used in exports.</li>
+            <li>Keys: 1–9 select, N deselect (the next prompt makes a new object), Shift+N add an object, H show/hide.</li>
+          </ul>
+        </HelpTip></span>
         <button disabled={selectedObjectId === undefined} title="Deselect: the next prompt creates a new object (N)" onClick={() => setSelectedObjectId(undefined)}>Clear</button>
       </div>
       <button className="command" disabled={!project} title="Add Object with a category (Shift+N)" onClick={addObject}>Add Object</button>
@@ -97,7 +106,7 @@ export default function ObjectPanel() {
           <div className={`object-row ${selectedObjectId === obj.objectId ? "selected" : ""}`} key={obj.objectId} title={index < 9 ? `Select (${index + 1})` : undefined} onClick={() => setSelectedObjectId(obj.objectId)}>
             <span className="swatch" style={{ background: rgb(obj.color) }} />
             <label className="object-category">
-              <span>#{obj.objectId}</span>
+              <span>#{obj.objectId}{trackedInSession && sessionId && <> <span className="tracked-badge" title="Tracked in the current SAM session: Propagate carries it forward">tracked</span></>}</span>
               <input aria-label={`Object ${obj.objectId} category`} value={obj.category} onChange={(e) => patchObject(obj.objectId, { category: e.target.value })} />
             </label>
             <button title="Toggle visibility (H for the selected object)" onClick={(e) => { e.stopPropagation(); patchObject(obj.objectId, { visible: !obj.visible }); }}>
