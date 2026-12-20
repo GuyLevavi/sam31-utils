@@ -34,6 +34,8 @@ First visit: create the **admin** account. Accounts → add one account per anno
 Per clip: New project → **Add from pod** (browse the pod, tick video files or frame folders; nothing is uploaded,
 the pod decodes in the background with a progress bar) → Start Session → point/box/text prompt → Segment Frame →
 Propagate (forward/backward/bidirectional) → fix with more points on any frame → Export.
+Pseudo-labels from the batch pipeline (`pipeline/sam31_video.py` runs, see `docs/PIPELINE.md` in the repo):
+open the video, **Import pseudo-labels**, tick the run folder; tracks arrive as objects named by class to correct.
 How SAM 3.1 prompts work:
 - **Text** ("person") or **box** finds *every* matching instance in one go (several people = several objects,
   each its own colour and track). It also **restarts SAM tracking**: objects added before it keep their saved labels

@@ -1,0 +1,28 @@
+# Install from internal Artifactory (after the wheelhouse was published there).
+#   export UV_INDEX_ARTIFACTORY_USERNAME=<user> UV_INDEX_ARTIFACTORY_PASSWORD=<token>
+#   uv lock && uv venv --python 3.12 .venv && uv sync --frozen
+[project]
+name = "sam31-runtime"
+version = "0.2.0"
+requires-python = "==3.12.*"
+dependencies = [
+  "torch==2.11.0+cu128",
+  "torchvision==0.26.0+cu128",
+  "sam3==0.1.0",
+  "torchcodec==0.11.1",
+  "flash-attn-3==3.0.1",
+  "einops", "scipy", "psutil", "scikit-image", "matplotlib", "pandas",
+  "pycocotools", "opencv-python-headless<4.12",
+  "iopath==0.1.10", "ninja",
+]
+
+[tool.uv]
+package = false
+override-dependencies = ["ftfy>=6.1.1"]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+no-build = true
+
+[[tool.uv.index]]
+name = "artifactory"
+url = "https://ARTIFACTORY_HOST/artifactory/api/pypi/PYPI_REPO/simple"
+default = true               # the only index uv uses

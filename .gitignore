@@ -7,3 +7,6 @@ __pycache__/
 kit/wheelhouse/
 kit/fallback/kasm-prefix/
 *.delta_backup*/
+pipeline/weights/**/*.safetensors
+pipeline/wheels/
+pipeline/envkit/sam31_kit/

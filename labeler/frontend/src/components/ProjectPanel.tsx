@@ -1,7 +1,7 @@
 import axios from "axios";
 import { normalizeProject, applyProjectPayload, defaultProjectName, clearWorkspace } from "../utils/project";
-import { FolderPlus, HardDrive, Search, Trash2 } from "lucide-react";
-import { activateVideo, createProject, getProject, importFromPod, listProjects, removeVideo, type ProjectSummary } from "../api/project";
+import { FolderPlus, HardDrive, Search, Sparkles, Trash2 } from "lucide-react";
+import { activateVideo, createProject, getProject, importFromPod, importPipelineRun, listProjects, removeVideo, type ProjectSummary } from "../api/project";
 import PodBrowser from "./PodBrowser";
 import { useProjectStore } from "../store/projectStore";
 import { useAnnotationStore } from "../store/annotationStore";
@@ -25,6 +25,12 @@ export default function ProjectPanel() {
   const [createMessage, setCreateMessage] = useState("");
   const [videoFilter, setVideoFilter] = useState("");
   const [podOpen, setPodOpen] = useState(false);
+  const [runOpen, setRunOpen] = useState(false);
+  const [runMinScore, setRunMinScore] = useState("0.5");
+  const [runClasses, setRunClasses] = useState("");
+  const [runStride, setRunStride] = useState("1");
+  const [runOffset, setRunOffset] = useState("0");
+  const [runKeepSuspect, setRunKeepSuspect] = useState(false);
   const importing = (project?.videos ?? []).some(video => video.importState === "queued" || video.importState === "processing");
 
   // While videos are importing on the pod, refresh the project list of videos every 2 s.
@@ -53,6 +59,17 @@ export default function ProjectPanel() {
     const fresh = normalizeProject(data.project);
     if (current && current.projectId === fresh.projectId) setProject({ ...current, videos: fresh.videos });
     else setProject(fresh);
+  }
+
+  // Pseudo-labels from a pipeline run (pipeline/sam31_video.py) become ordinary objects to review and fix.
+  async function onImportRun(paths: string[]) {
+    if (!project || !paths.length) return;
+    const projectId = project.projectId, videoId = project.activeVideoId;
+    const result = await importPipelineRun(projectId, videoId, paths[0], {
+      min_score: Number(runMinScore) || 0, stride: Math.max(1, Number(runStride) || 1), frame_offset: Number(runOffset) || 0,
+      skip_suspect: !runKeepSuspect, classes: runClasses.trim() ? runClasses.split(",").map(c => c.trim()).filter(Boolean) : undefined });
+    if (useProjectStore.getState().project?.projectId === projectId) applyProjectPayload(await getProject(projectId, videoId));
+    setCreateMessage(`Imported ${result.annotations} pseudo-labels on ${result.frames} frames (${Object.keys(result.objects).length} objects)`);
   }
 
   const filteredVideos = useMemo(() => {
@@ -220,8 +237,22 @@ export default function ProjectPanel() {
         <button className="command" disabled={!project} title={project ? "Add videos or frame folders that are on the pod" : "Open or create a project first"} onClick={() => setPodOpen(true)} style={{ gridColumn: "1 / -1" }}>
           <HardDrive size={18} /> Add from pod
         </button>
+        <button className="command" disabled={!project?.activeVideoId} title={project?.activeVideoId ? "Load SAM 3.1 pseudo-labels from a pipeline run folder into this video" : "Open a video first"} onClick={() => setRunOpen(true)} style={{ gridColumn: "1 / -1" }}>
+          <Sparkles size={18} /> Import pseudo-labels
+        </button>
       </div>
       {podOpen && <PodBrowser onClose={() => setPodOpen(false)} onImport={onImportFromPod} />}
+      {runOpen && <PodBrowser single title="Import pseudo-labels" actionLabel="Import into this video"
+        hint="Tick a pipeline run folder (holds frames.jsonl from sam31_video.py). Its tracks become objects in the open video, named by class; review and fix them like propagated masks."
+        onClose={() => setRunOpen(false)} onImport={onImportRun}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+          <label>Min score<input className="text-input" value={runMinScore} onChange={e => setRunMinScore(e.target.value)} /></label>
+          <label>Classes<input className="text-input" placeholder="all" value={runClasses} onChange={e => setRunClasses(e.target.value)} /></label>
+          <label>Every n-th frame<input className="text-input" value={runStride} onChange={e => setRunStride(e.target.value)} /></label>
+          <label title="labeler frame = run frame - offset (when this video is a clip of the run's video)">Frame offset<input className="text-input" value={runOffset} onChange={e => setRunOffset(e.target.value)} /></label>
+        </div>
+        <label style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 400 }}><input type="checkbox" checked={runKeepSuspect} onChange={e => setRunKeepSuspect(e.target.checked)} /> Also import boxes flagged as suspect (jump guard)</label>
+      </PodBrowser>}
       {createMessage && !showCreate && <span className="status-line">{createMessage}</span>}
       {project && (
         <div className="meta project-meta">

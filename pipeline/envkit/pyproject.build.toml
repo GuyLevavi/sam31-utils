@@ -1,0 +1,30 @@
+# ONLINE lock used only to build the wheelhouse (internet machine).
+[project]
+name = "sam31-runtime"
+version = "0.2.0"
+requires-python = "==3.12.*"
+dependencies = [
+  "torch==2.11.0",                 # +cu128 build from the explicit index below
+  "torchvision==0.26.0",
+  "sam3==0.1.0",                   # from the previous kit's wheelhouse (not on PyPI)
+  "torchcodec==0.11.1",            # matches torch 2.11; PyPI CPU-decode build
+  "flash-attn-3==3.0.1",           # H100; needs torch>=2.9
+  "einops", "scipy", "psutil", "scikit-image", "matplotlib", "pandas",
+  "pycocotools", "opencv-python-headless<4.12",   # 4.12+ requires numpy 2
+  "iopath==0.1.10", "ninja",
+]
+
+[tool.uv]
+package = false
+find-links = ["wheelhouse", "wheelhouse/torchcodec", "wheelhouse/fa3"]
+override-dependencies = ["ftfy>=6.1.1"]     # sam3 pins ==6.1.1; keeps its numpy<2 pin (isolated venv, no mixing)
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }

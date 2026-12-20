@@ -1,7 +1,7 @@
 // label_ui_kit: pick videos / frame folders that already live on the pod. Nothing is uploaded.
 import axios from "axios";
 import { ArrowUp, Film, Folder, FolderOpen, Images, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { listPodDir, type PodListing } from "../api/project";
 
 function errorText(error: unknown) {
@@ -14,7 +14,19 @@ function size(bytes?: number) {
   return bytes > 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)} GB` : `${(bytes / (1 << 20)).toFixed(1)} MB`;
 }
 
-export default function PodBrowser({ onClose, onImport }: { onClose: () => void; onImport: (paths: string[]) => Promise<void> }) {
+interface PodBrowserProps {
+  onClose: () => void;
+  onImport: (paths: string[]) => Promise<void>;
+  title?: string;           // defaults: the "Add videos" dialog
+  hint?: string;
+  actionLabel?: string;     // button text; the count of ticked items is appended
+  single?: boolean;         // allow one ticked item only
+  children?: ReactNode;     // extra options shown above the buttons
+}
+
+export default function PodBrowser({ onClose, onImport, title = "Add videos from the pod",
+  hint = "Files stay on the pod; only the frames you look at are sent to your browser. Tick video files, or a folder of frames.",
+  actionLabel = "Add", single = false, children }: PodBrowserProps) {
   const [listing, setListing] = useState<PodListing | null>(null);
   const [path, setPath] = useState<string>(() => localStorage.getItem("podBrowserPath") ?? "");
   const [typed, setTyped] = useState(path);
@@ -38,7 +50,7 @@ export default function PodBrowser({ onClose, onImport }: { onClose: () => void;
 
   useEffect(() => { void load(path); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const toggle = (item: string) => setSelected(value => value.includes(item) ? value.filter(v => v !== item) : [...value, item]);
+  const toggle = (item: string) => setSelected(value => value.includes(item) ? value.filter(v => v !== item) : (single ? [item] : [...value, item]));
 
   async function submit() {
     if (!selected.length || busy) return;
@@ -57,8 +69,8 @@ export default function PodBrowser({ onClose, onImport }: { onClose: () => void;
   const videos = listing?.entries.filter(e => e.kind === "video") ?? [];
   return <div className="account-screen account-modal" role="dialog" aria-modal="true" aria-labelledby="pod-browser-title" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
     <div className="account-card" style={{ width: "min(760px, 94vw)", boxSizing: "border-box", padding: 20, display: "grid", gap: 12 }}>
-      <h2 id="pod-browser-title">Add videos from the pod</h2>
-      <p style={{ margin: 0 }}>Files stay on the pod; only the frames you look at are sent to your browser. Tick video files, or a folder of frames.</p>
+      <h2 id="pod-browser-title">{title}</h2>
+      <p style={{ margin: 0 }}>{hint}</p>
       <form style={{ display: "flex", gap: 8 }} onSubmit={e => { e.preventDefault(); void load(typed.trim()); }}>
         <button type="button" className="command" title="Up" disabled={!listing?.parent} onClick={() => listing?.parent && void load(listing.parent)}><ArrowUp size={16} /></button>
         <input className="text-input" style={{ flex: 1, fontFamily: "monospace" }} value={typed} placeholder="/path/on/pod" onChange={e => setTyped(e.target.value)} aria-label="Pod path" />
@@ -82,10 +94,11 @@ export default function PodBrowser({ onClose, onImport }: { onClose: () => void;
                 <Film size={16} /><span style={{ flex: 1 }}>{entry.name}</span><span style={{ color: "#64748b" }}>{size(entry.size)}</span></label>}
         </div>)}
       </div>
+      {children}
       {error && <span className="status-line" role="alert" style={{ color: "#b42318" }}>{error}</span>}
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-        <button className="primary" disabled={!selected.length || busy} onClick={() => void submit()}>{busy ? "Adding…" : `Add ${selected.length || ""} to project`}</button>
-        {videos.length > 1 && <button className="command" onClick={() => setSelected(value => Array.from(new Set([...value, ...videos.map(v => v.path)])))}>Select all videos here</button>}
+        <button className="primary" disabled={!selected.length || busy} onClick={() => void submit()}>{busy ? "Working…" : single ? actionLabel : `${actionLabel} ${selected.length || ""} to project`}</button>
+        {!single && videos.length > 1 && <button className="command" onClick={() => setSelected(value => Array.from(new Set([...value, ...videos.map(v => v.path)])))}>Select all videos here</button>}
         <button className="command" onClick={onClose}>Cancel</button>
         {selected.length > 0 && <span style={{ color: "#64748b", fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }} title={selected.join("\n")}>{selected.map(s => s.split("/").pop()).join(", ")}</span>}
       </div>
