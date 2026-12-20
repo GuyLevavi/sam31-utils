@@ -38,6 +38,7 @@
 | video shows "Failed: Server restarted during import" | remove it (trash icon) and add it again |
 | "Cannot remove the video now" | a propagation is running on that clip: Stop Propagation first |
 | Propagate saved only the first frame, worked on the 2nd try (old version) | fixed in v4: SAM 3.1 multiplex dropped new masks on frames it had not cached yet |
+| masks missing on frames you looked at during a run; progress bar stuck at 0 until the end | the gateway buffers the stream. v5 re-checks each frame when you open it and sends `X-Accel-Buffering: no`; if the bar still does not move, use port-forward instead of the Run:ai URL |
 | "None of these objects are tracked in the current SAM session" | a text/box prompt restarted SAM after you added them. Their labels are kept; re-add with points to track them further |
 | second text prompt overwrote the first class (old version) | fixed in v4: each text/box prompt gets new object ids |
 | slow frame stepping | frames are JPEG q85 (~250–430 kB at 720p–1080p); `set -gx LABEL_UI_JPEG_QUALITY 75` before adding videos makes them smaller |

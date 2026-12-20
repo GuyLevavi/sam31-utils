@@ -61,7 +61,9 @@ async def protect_data(request: Request, call_next):
         if request.method == "GET" and re.match(r"^/api/projects/[^/]+/frames/\d+$", path) and response.status_code == 200:
             response.headers["Cache-Control"] = "private, max-age=86400"   # frames never change
         else:
-            response.headers["Cache-Control"] = "no-store"
+            response.headers["Cache-Control"] = "no-store, no-transform"   # no-transform: proxies must not gzip-buffer the propagation stream
+    elif "/assets/" not in path:
+        response.headers["Cache-Control"] = "no-cache"   # index.html: always pick up a new build (assets are content-hashed)
     return response
 
 

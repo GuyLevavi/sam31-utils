@@ -80,8 +80,16 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/ba
  
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend/app/api/sam.py
 --- w1en_snapshot/app/api/sam.py	2026-12-20 13:42:29.939422788 +0200
-+++ w1patched/backend/app/api/sam.py	2026-12-20 16:26:19.504001148 +0200
-@@ -209,7 +209,12 @@
++++ w1patched/backend/app/api/sam.py	2026-12-20 16:53:19.448453368 +0200
+@@ -3,6 +3,7 @@
+ import queue
+ import asyncio
+ import threading
++import time
+ import traceback
+ import logging
+ import uuid
+@@ -209,7 +210,12 @@
          raise HTTPException(status_code=404, detail="Frame not found")
      object_id = payload.object_id
      created_object_id = None
@@ -95,7 +103,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
          created = annotation_store.ensure_object(project_id, None, payload.category or payload.text, payload.frame_index, resolved_video_id)
          object_id = int(created["object_id"])
          created_object_id = object_id
-@@ -224,6 +229,7 @@
+@@ -224,6 +230,7 @@
              box=payload.box,
              points=[p.model_dump() for p in payload.points],
              category=payload.category,
@@ -103,7 +111,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
          )
      except Exception as exc:
          logger.exception('SAM segmentation failed: project=%s video=%s session=%s frame=%s object=%s',
-@@ -235,6 +241,7 @@
+@@ -235,6 +242,7 @@
          if created_object_id is not None:
              annotation_store.delete_object(project_id, created_object_id, resolved_video_id)
          raise HTTPException(status_code=400, detail="SAM returned no masks for this prompt. Select only one prompt type, then try a larger box or a positive point near the object center.")
@@ -111,7 +119,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
      if object_id is not None:
          results = [_merge_results_for_object(results, object_id)]
      objects = {}
-@@ -263,7 +270,7 @@
+@@ -263,7 +271,7 @@
          "points": [p.model_dump() for p in payload.points],
          "text": payload.text,
      }, resolved_video_id)
@@ -120,7 +128,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  
  
  @router.post("/propagate")
-@@ -287,11 +294,12 @@
+@@ -287,11 +295,12 @@
  
      def worker() -> None:
          output_frames: set[int] = set()
@@ -134,7 +142,34 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
              output_frames.add(int(saved["frame_index"]))
              publish({"type": "frame", "frame": saved})
  
-@@ -352,9 +360,14 @@
+@@ -325,20 +334,25 @@
+ 
+     async def stream():
+         threading.Thread(target=worker, daemon=True).start()
++        last_sent = time.monotonic()
+         try:
+             while not await request.is_disconnected():
+                 try:
+                     event = await asyncio.to_thread(events.get, True, 0.25)
+                 except queue.Empty:
++                    if time.monotonic() - last_sent > 10:  # keep idle-timeout proxies from cutting a slow start
++                        last_sent = time.monotonic()
++                        yield "{\"type\":\"heartbeat\"}\n"
+                     continue
+                 yield json.dumps(event, ensure_ascii=False) + "\n"
++                last_sent = time.monotonic()
+                 if event['type'] in {'done', 'cancelled', 'error'}:
+                     break
+         finally:
+             disconnected.set()
+             cancel_event.set()
+ 
+-    return StreamingResponse(stream(), media_type="application/x-ndjson")
++    return StreamingResponse(stream(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
+ 
+ 
+ @router.post("/propagate/cancel")
+@@ -352,9 +366,14 @@
      return {"cancelled": True}
  
  
@@ -152,7 +187,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
          save_mask_png(result["mask"], path)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/app/main.py
 --- w1en_snapshot/app/main.py	2026-12-20 13:42:29.933381886 +0200
-+++ w1patched/backend/app/main.py	2026-12-20 14:23:04.054462475 +0200
++++ w1patched/backend/app/main.py	2026-12-20 16:53:53.488293484 +0200
 @@ -8,7 +8,7 @@
  from fastapi.middleware.cors import CORSMiddleware
  from fastapi.staticfiles import StaticFiles
@@ -162,7 +197,18 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/ap
  from app.api.deps import sam_service, account_store, video_service, export_jobs
  from app.config import get_settings
  
-@@ -72,6 +72,7 @@
+@@ -61,7 +61,9 @@
+         if request.method == "GET" and re.match(r"^/api/projects/[^/]+/frames/\d+$", path) and response.status_code == 200:
+             response.headers["Cache-Control"] = "private, max-age=86400"   # frames never change
+         else:
+-            response.headers["Cache-Control"] = "no-store"
++            response.headers["Cache-Control"] = "no-store, no-transform"   # no-transform: proxies must not gzip-buffer the propagation stream
++    elif "/assets/" not in path:
++        response.headers["Cache-Control"] = "no-cache"   # index.html: always pick up a new build (assets are content-hashed)
+     return response
+ 
+ 
+@@ -72,6 +74,7 @@
  app.include_router(sam.router)
  app.include_router(annotations.router)
  app.include_router(exports.router)

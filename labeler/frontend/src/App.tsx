@@ -68,6 +68,8 @@ function Workspace() {
       }
       if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
+      // a focused timeline slider moves itself with arrows/Home/End (and updates the frame)
+      if (event.target instanceof HTMLInputElement && event.target.type === "range" && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) return;
       const key = event.key.toLowerCase();
       const state = useAnnotationStore.getState();
       const last = Math.max(0, (project?.frameCount ?? 1) - 1);
@@ -170,5 +172,7 @@ function Workspace() {
 function isEditableTarget(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false;
   const tagName = target.tagName.toLowerCase();
+  // sliders, checkboxes and buttons keep focus after a click; they must not swallow the hotkeys
+  if (target instanceof HTMLInputElement && ["range", "checkbox", "radio", "button", "submit"].includes(target.type)) return false;
   return tagName === "input" || tagName === "textarea" || tagName === "select" || target.isContentEditable;
 }

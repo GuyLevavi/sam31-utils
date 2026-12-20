@@ -94,9 +94,13 @@ export async function propagate(
       } else if (event.type === "done") {
         backend = event.backend;
         if (event.frames.length) frames.splice(0, frames.length, ...event.frames);
+        // Do not wait for EOF: a proxy may keep the connection open after the last event.
+        void reader.cancel().catch(() => undefined);
+        return { backend, frames, cancelled: false };
       } else if (event.type === "cancelled") {
         backend = event.backend;
         if (event.frames.length) frames.splice(0, frames.length, ...event.frames);
+        void reader.cancel().catch(() => undefined);
         return { backend, frames, cancelled: true };
       } else if (event.type === "error") {
         throw new Error(event.detail);

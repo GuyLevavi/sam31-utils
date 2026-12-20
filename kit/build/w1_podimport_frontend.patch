@@ -1,3 +1,79 @@
+diff -ruN w1en_snapshot/src/api/annotation.ts w1patched/frontend/src/api/annotation.ts
+--- w1en_snapshot/src/api/annotation.ts	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/api/annotation.ts	2026-12-20 16:53:19.447891474 +0200
+@@ -4,12 +4,19 @@
+ const MAX_CACHED_FRAME_ANNOTATIONS = 240;
+ const frameAnnotationCache = new Map<string, { annotation: FrameAnnotation; lastUsed: number }>();
+ const frameAnnotationRequests = new Map<string, Promise<FrameAnnotation>>();
++// Bumped on every invalidation/forced reload so a response that was already in flight
++// (read on the server before a propagated frame was saved) can never repopulate the cache.
++const frameAnnotationGenerations = new Map<string, number>();
+ 
+ export async function getAnnotations(projectId: string, videoId?: string) {
+   const { data } = await api.get(`/projects/${projectId}/annotations`, { params: videoId ? { video_id: videoId } : undefined });
+   return data;
+ }
+ 
++export function peekFrameAnnotations(projectId: string, frameIndex: number, videoId?: string) {
++  return frameAnnotationCache.get(frameAnnotationKey(projectId, frameIndex, videoId))?.annotation;
++}
++
+ export async function getFrameAnnotations(projectId: string, frameIndex: number, videoId?: string, options?: { force?: boolean }) {
+   const key = frameAnnotationKey(projectId, frameIndex, videoId);
+   const cached = frameAnnotationCache.get(key);
+@@ -19,8 +26,11 @@
+   }
+   const existing = frameAnnotationRequests.get(key);
+   if (existing && !options?.force) return existing;
++  if (options?.force) bumpGeneration(key);
+ 
+-  const request = fetchFrameAnnotations(projectId, frameIndex, videoId, key);
++  const request: Promise<FrameAnnotation> = fetchFrameAnnotations(projectId, frameIndex, videoId, key).finally(() => {
++    if (frameAnnotationRequests.get(key) === request) frameAnnotationRequests.delete(key);
++  });
+   frameAnnotationRequests.set(key, request);
+   return request;
+ }
+@@ -31,19 +41,36 @@
+ 
+ export function invalidateFrameAnnotations(projectId: string, frameIndex: number, videoId?: string) {
+   const key = frameAnnotationKey(projectId, frameIndex, videoId);
++  bumpGeneration(key);
+   frameAnnotationCache.delete(key);
+   frameAnnotationRequests.delete(key);
+ }
+ 
++export function invalidateVideoAnnotations(projectId: string, videoId?: string) {
++  const prefix = `${projectId}:${videoId ?? ""}:`;
++  for (const key of new Set([...frameAnnotationCache.keys(), ...frameAnnotationRequests.keys()])) {
++    if (!key.startsWith(prefix)) continue;
++    bumpGeneration(key);
++    frameAnnotationCache.delete(key);
++    frameAnnotationRequests.delete(key);
++  }
++}
++
+ async function fetchFrameAnnotations(projectId: string, frameIndex: number, videoId: string | undefined, key: string) {
++  const generation = frameAnnotationGenerations.get(key) ?? 0;
+   const { data } = await api.get(`/projects/${projectId}/annotations/${frameIndex}`, { params: videoId ? { video_id: videoId } : undefined });
+   const annotation = normalizeFrameAnnotation(data);
+-  frameAnnotationCache.set(key, { annotation, lastUsed: Date.now() });
+-  frameAnnotationRequests.delete(key);
+-  trimFrameAnnotationCache();
++  if ((frameAnnotationGenerations.get(key) ?? 0) === generation) {
++    frameAnnotationCache.set(key, { annotation, lastUsed: Date.now() });
++    trimFrameAnnotationCache();
++  }
+   return annotation;
+ }
+ 
++function bumpGeneration(key: string) {
++  frameAnnotationGenerations.set(key, (frameAnnotationGenerations.get(key) ?? 0) + 1);
++}
++
+ interface SaveAnnotationOptions {
+   allowOverwrite?: boolean;
+ }
 diff -ruN w1en_snapshot/src/api/export.ts w1patched/frontend/src/api/export.ts
 --- w1en_snapshot/src/api/export.ts	2026-11-17 11:20:32.000000000 +0200
 +++ w1patched/frontend/src/api/export.ts	2026-12-20 14:23:13.789378453 +0200
@@ -36,9 +112,26 @@ diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
 +  const { data } = await api.delete(`/projects/${projectId}/videos/${videoId}`);
 +  return data as { project: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
 +}
+diff -ruN w1en_snapshot/src/api/sam.ts w1patched/frontend/src/api/sam.ts
+--- w1en_snapshot/src/api/sam.ts	2026-12-20 11:10:04.028093942 +0200
++++ w1patched/frontend/src/api/sam.ts	2026-12-20 16:53:19.448028229 +0200
+@@ -94,9 +94,13 @@
+       } else if (event.type === "done") {
+         backend = event.backend;
+         if (event.frames.length) frames.splice(0, frames.length, ...event.frames);
++        // Do not wait for EOF: a proxy may keep the connection open after the last event.
++        void reader.cancel().catch(() => undefined);
++        return { backend, frames, cancelled: false };
+       } else if (event.type === "cancelled") {
+         backend = event.backend;
+         if (event.frames.length) frames.splice(0, frames.length, ...event.frames);
++        void reader.cancel().catch(() => undefined);
+         return { backend, frames, cancelled: true };
+       } else if (event.type === "error") {
+         throw new Error(event.detail);
 diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
 --- w1en_snapshot/src/App.tsx	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/App.tsx	2026-12-20 16:35:07.885392954 +0200
++++ w1patched/frontend/src/App.tsx	2026-12-20 16:57:13.252550277 +0200
 @@ -1,6 +1,6 @@
  import AccountGate from "./components/AccountGate";
  import AnnotationPanel from "./components/AnnotationPanel";
@@ -47,7 +140,7 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
  import ObjectPanel from "./components/ObjectPanel";
  import ProjectPanel from "./components/ProjectPanel";
  import PromptPanel from "./components/PromptPanel";
-@@ -15,20 +15,112 @@
+@@ -15,20 +15,114 @@
    return <AccountGate><Workspace /></AccountGate>;
  }
  
@@ -104,6 +197,8 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
 +      }
        if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
 +      if (event.ctrlKey || event.metaKey || event.altKey) return;
++      // a focused timeline slider moves itself with arrows/Home/End (and updates the frame)
++      if (event.target instanceof HTMLInputElement && event.target.type === "range" && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) return;
        const key = event.key.toLowerCase();
        const state = useAnnotationStore.getState();
 -      if (key === "a") {
@@ -164,13 +259,21 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
        } else if (event.code === "Space") {
          event.preventDefault();
          state.togglePlaying();
-@@ -70,6 +162,7 @@
+@@ -70,6 +164,7 @@
          <PromptPanel />
        </aside>
        <Timeline />
 +      {help && <HotkeyHelp onClose={() => setHelp(false)} />}
      </div>
    );
+ }
+@@ -77,5 +172,7 @@
+ function isEditableTarget(target: EventTarget | null) {
+   if (!(target instanceof HTMLElement)) return false;
+   const tagName = target.tagName.toLowerCase();
++  // sliders, checkboxes and buttons keep focus after a click; they must not swallow the hotkeys
++  if (target instanceof HTMLInputElement && ["range", "checkbox", "radio", "button", "submit"].includes(target.type)) return false;
+   return tagName === "input" || tagName === "textarea" || tagName === "select" || target.isContentEditable;
  }
 diff -ruN w1en_snapshot/src/components/ExportPanel.tsx w1patched/frontend/src/components/ExportPanel.tsx
 --- w1en_snapshot/src/components/ExportPanel.tsx	2026-12-20 13:42:29.932362973 +0200
@@ -185,6 +288,52 @@ diff -ruN w1en_snapshot/src/components/ExportPanel.tsx w1patched/frontend/src/co
        {job.error && <span className="status-line" role="alert">{job.error}</span>}
      </div>}
      {error && <span className="status-line" role="alert">{error}</span>}
+diff -ruN w1en_snapshot/src/components/MaskLayer.tsx w1patched/frontend/src/components/MaskLayer.tsx
+--- w1en_snapshot/src/components/MaskLayer.tsx	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/frontend/src/components/MaskLayer.tsx	2026-12-20 16:53:19.448188290 +0200
+@@ -1,6 +1,6 @@
+ import { useEffect, useMemo, useRef, useState } from "react";
+ import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
+-import { getFrameAnnotations, savePolygonAnnotation } from "../api/annotation";
++import { getFrameAnnotations, peekFrameAnnotations, savePolygonAnnotation } from "../api/annotation";
+ import { useAnnotationStore } from "../store/annotationStore";
+ import { useProjectStore } from "../store/projectStore";
+ import type { FrameAnnotation, MaskPolygon } from "../types/annotation";
+@@ -68,17 +68,26 @@
+       return;
+     }
+     const forceRefresh = overlayVersion !== overlayVersionRef.current;
+-    getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId, { force: forceRefresh })
++    const showAnnotation = (annotation: FrameAnnotation) => {
++      setFrameAnnotation(annotation);
++      const next: Record<number, MaskPolygon[]> = {};
++      for (const annotationObject of Object.values(annotation.objects)) {
++        next[annotationObject.objectId] = annotationObject.polygons ?? [];
++      }
++      polygonsRef.current = next;
++      setPolygonsByObject(next);
++    };
++    // Show a cached frame immediately, but outside playback always revalidate it: the cache
++    // may predate a propagation whose per-frame events arrived late, out of order or not at all.
++    const cached = forceRefresh ? undefined : peekFrameAnnotations(project.projectId, frameIndex, project.activeVideoId);
++    if (cached) showAnnotation(cached);
++    const playing = useAnnotationStore.getState().playing;
++    if (cached && playing) return;
++    getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId, { force: forceRefresh || Boolean(cached) })
+       .then((annotation) => {
+         if (cancelled) return;
+         overlayVersionRef.current = overlayVersion;
+-        setFrameAnnotation(annotation);
+-        const next: Record<number, MaskPolygon[]> = {};
+-        for (const annotationObject of Object.values(annotation.objects)) {
+-          next[annotationObject.objectId] = annotationObject.polygons ?? [];
+-        }
+-        polygonsRef.current = next;
+-        setPolygonsByObject(next);
++        showAnnotation(annotation);
+       })
+       .catch((error) => {
+         if (!cancelled) setMessage(error instanceof Error ? error.message : "Failed to load frame masks.");
 diff -ruN w1en_snapshot/src/components/ObjectPanel.tsx w1patched/frontend/src/components/ObjectPanel.tsx
 --- w1en_snapshot/src/components/ObjectPanel.tsx	2026-11-17 11:20:32.000000000 +0200
 +++ w1patched/frontend/src/components/ObjectPanel.tsx	2026-12-20 16:35:42.754691205 +0200
@@ -566,8 +715,43 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
              {filteredVideos.length === 0 && <span className="empty-prompts">No matching videos</span>}
 diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/components/PromptPanel.tsx
 --- w1en_snapshot/src/components/PromptPanel.tsx	2026-12-20 13:42:29.931073648 +0200
-+++ w1patched/frontend/src/components/PromptPanel.tsx	2026-12-20 16:35:29.634233790 +0200
-@@ -81,6 +81,9 @@
++++ w1patched/frontend/src/components/PromptPanel.tsx	2026-12-20 16:53:53.488008813 +0200
+@@ -4,7 +4,7 @@
+ import { getProject } from "../api/project";
+ import ExportPanel from "./ExportPanel";
+ import { cancelPropagation, propagate } from "../api/sam";
+-import { invalidateFrameAnnotations } from "../api/annotation";
++import { invalidateFrameAnnotations, invalidateVideoAnnotations } from "../api/annotation";
+ import { useAnnotationStore } from "../store/annotationStore";
+ import { useProjectStore } from "../store/projectStore";
+ 
+@@ -29,11 +29,17 @@
+   const [activeRun, setActiveRun] = useState<PropagationRun | null>(null);
+   const [stopping, setStopping] = useState(false);
+ 
++  // The end frame is reset only when the video changes; the start follows the current frame until the user edits it.
++  const [startTouched, setStartTouched] = useState(false);
+   useEffect(() => {
+     if (!project) return;
+-    setStartFrame(state.frameIndex);
++    setStartTouched(false);
++    setStartFrame(useAnnotationStore.getState().frameIndex);
+     setEndFrame(project.frameCount > 0 ? project.frameCount - 1 : 0);
+-  }, [project?.projectId, project?.activeVideoId, project?.frameCount, state.frameIndex]);
++  }, [project?.projectId, project?.activeVideoId, project?.frameCount]);
++  useEffect(() => {
++    if (!startTouched) setStartFrame(state.frameIndex);
++  }, [state.frameIndex, startTouched]);
+ 
+   useEffect(() => () => {
+     const run = activeRunRef.current;
+@@ -76,11 +82,14 @@
+             if (annotationState.frameIndex === frameIndex) annotationState.refreshOverlay();
+           }
+         }
+-      });
++      }).finally(() => invalidateVideoAnnotations(run.projectId, run.videoId));
+       if (isCurrentProject(run.projectId, run.videoId)) {
          const fresh = await getProject(run.projectId, run.videoId);
          if (isCurrentProject(run.projectId, run.videoId)) {
            state.setAnnotatedFrames(fresh.annotations.annotated_frames ?? Object.keys(fresh.annotations.frames ?? {}).map(Number));
@@ -577,7 +761,7 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
            state.refreshOverlay();
          }
        }
-@@ -109,6 +112,14 @@
+@@ -109,6 +118,14 @@
      }
    }
  
@@ -592,7 +776,18 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
    async function onCancelPropagation() {
      const run = activeRunRef.current;
      if (!run || stopping) return;
-@@ -137,11 +148,11 @@
+@@ -128,8 +145,8 @@
+     <section className="panel">
+       <div className="panel-title">Actions</div>
+       <div className="field-row">
+-        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={startFrame} onChange={(e) => setStartFrame(Number(e.target.value))} />
+-        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={endFrame} onChange={(e) => setEndFrame(Number(e.target.value))} />
++        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={startFrame} title="Start frame (follows the current frame until you edit it)" onChange={(e) => { setStartTouched(true); setStartFrame(Number(e.target.value)); }} />
++        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={endFrame} title="End frame" onChange={(e) => setEndFrame(Number(e.target.value))} />
+       </div>
+       <select className="text-input" value={direction} onChange={(e) => setDirection(e.target.value as "forward" | "backward" | "bidirectional")}>
+         <option value="forward">forward</option>
+@@ -137,11 +154,11 @@
          <option value="bidirectional">bidirectional</option>
        </select>
        {propagating ? (
@@ -608,7 +803,7 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
        )}
 diff -ruN w1en_snapshot/src/components/Timeline.tsx w1patched/frontend/src/components/Timeline.tsx
 --- w1en_snapshot/src/components/Timeline.tsx	2026-12-20 11:10:04.028710574 +0200
-+++ w1patched/frontend/src/components/Timeline.tsx	2026-12-20 16:35:29.633768330 +0200
++++ w1patched/frontend/src/components/Timeline.tsx	2026-12-20 16:53:53.487633657 +0200
 @@ -79,11 +79,11 @@
  
    return (
@@ -626,6 +821,15 @@ diff -ruN w1en_snapshot/src/components/Timeline.tsx w1patched/frontend/src/compo
        <div className="timeline-range">
          <input
            className="timeline-scrubber"
+@@ -121,7 +121,7 @@
+           ))}
+         </div>
+       </div>
+-      <input className="frame-input" type="number" min={0} max={project.frameCount - 1} value={frameIndex} onChange={(e) => setFrameIndex(Number(e.target.value))} />
++      <input className="frame-input" type="number" min={0} max={project.frameCount - 1} value={frameIndex} onChange={(e) => { const value = Math.round(Number(e.target.value)); if (Number.isFinite(value)) setFrameIndex(Math.min(project.frameCount - 1, Math.max(0, value))); }} />
+ 	      <span>{displayedFrame + 1} / {project.frameCount}</span>
+     </footer>
+   );
 diff -ruN w1en_snapshot/src/components/ToolPanel.tsx w1patched/frontend/src/components/ToolPanel.tsx
 --- w1en_snapshot/src/components/ToolPanel.tsx	2026-11-17 11:20:32.000000000 +0200
 +++ w1patched/frontend/src/components/ToolPanel.tsx	2026-12-20 16:35:29.633990275 +0200

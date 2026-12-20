@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { getProject } from "../api/project";
 import ExportPanel from "./ExportPanel";
 import { cancelPropagation, propagate } from "../api/sam";
-import { invalidateFrameAnnotations } from "../api/annotation";
+import { invalidateFrameAnnotations, invalidateVideoAnnotations } from "../api/annotation";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
 
@@ -29,11 +29,17 @@ export default function PromptPanel() {
   const [activeRun, setActiveRun] = useState<PropagationRun | null>(null);
   const [stopping, setStopping] = useState(false);
 
+  // The end frame is reset only when the video changes; the start follows the current frame until the user edits it.
+  const [startTouched, setStartTouched] = useState(false);
   useEffect(() => {
     if (!project) return;
-    setStartFrame(state.frameIndex);
+    setStartTouched(false);
+    setStartFrame(useAnnotationStore.getState().frameIndex);
     setEndFrame(project.frameCount > 0 ? project.frameCount - 1 : 0);
-  }, [project?.projectId, project?.activeVideoId, project?.frameCount, state.frameIndex]);
+  }, [project?.projectId, project?.activeVideoId, project?.frameCount]);
+  useEffect(() => {
+    if (!startTouched) setStartFrame(state.frameIndex);
+  }, [state.frameIndex, startTouched]);
 
   useEffect(() => () => {
     const run = activeRunRef.current;
@@ -76,7 +82,7 @@ export default function PromptPanel() {
             if (annotationState.frameIndex === frameIndex) annotationState.refreshOverlay();
           }
         }
-      });
+      }).finally(() => invalidateVideoAnnotations(run.projectId, run.videoId));
       if (isCurrentProject(run.projectId, run.videoId)) {
         const fresh = await getProject(run.projectId, run.videoId);
         if (isCurrentProject(run.projectId, run.videoId)) {
@@ -139,8 +145,8 @@ export default function PromptPanel() {
     <section className="panel">
       <div className="panel-title">Actions</div>
       <div className="field-row">
-        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={startFrame} onChange={(e) => setStartFrame(Number(e.target.value))} />
-        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={endFrame} onChange={(e) => setEndFrame(Number(e.target.value))} />
+        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={startFrame} title="Start frame (follows the current frame until you edit it)" onChange={(e) => { setStartTouched(true); setStartFrame(Number(e.target.value)); }} />
+        <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={endFrame} title="End frame" onChange={(e) => setEndFrame(Number(e.target.value))} />
       </div>
       <select className="text-input" value={direction} onChange={(e) => setDirection(e.target.value as "forward" | "backward" | "bidirectional")}>
         <option value="forward">forward</option>

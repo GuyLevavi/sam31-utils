@@ -121,7 +121,7 @@ export default function Timeline() {
           ))}
         </div>
       </div>
-      <input className="frame-input" type="number" min={0} max={project.frameCount - 1} value={frameIndex} onChange={(e) => setFrameIndex(Number(e.target.value))} />
+      <input className="frame-input" type="number" min={0} max={project.frameCount - 1} value={frameIndex} onChange={(e) => { const value = Math.round(Number(e.target.value)); if (Number.isFinite(value)) setFrameIndex(Math.min(project.frameCount - 1, Math.max(0, value))); }} />
 	      <span>{displayedFrame + 1} / {project.frameCount}</span>
     </footer>
   );
