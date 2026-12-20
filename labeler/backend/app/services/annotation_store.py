@@ -74,6 +74,14 @@ class AnnotationStore:
                     'annotated_frames': [f for (f,) in db.execute('SELECT DISTINCT frame FROM frames ORDER BY frame')]}
 
     @serialized
+    def counts(self, project_id: str, video_id: str | None = None) -> dict[str, int]:
+        """label_ui_kit: cheap per-video progress numbers for the sidebar / project list."""
+        with self._database(project_id, video_id) as db:
+            frames = db.execute('SELECT COUNT(DISTINCT frame) FROM frames').fetchone()[0]
+            objects = db.execute('SELECT COUNT(*) FROM objects').fetchone()[0]
+        return {'annotated_frames': int(frames), 'objects': int(objects)}
+
+    @serialized
     def revision(self, project_id: str, video_id: str | None = None) -> tuple[int, int]:
         with self._database(project_id, video_id):
             pass

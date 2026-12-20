@@ -52,6 +52,7 @@ export function normalizeProject(data: RawProject) {
 
 export function applyProjectPayload(data: ProjectPayload) {
   const store = useProjectStore.getState();
+  try { if (data.project?.project_id) localStorage.setItem("lastProjectId", data.project.project_id); } catch { /* private mode */ }
   store.setProject(normalizeProject(data.project));
   store.setObjects(Object.values(data.annotations?.objects ?? {}).map(obj => ({
     objectId: obj.object_id, trackId: obj.track_id, category: obj.category, color: obj.color,
@@ -63,6 +64,7 @@ export function applyProjectPayload(data: ProjectPayload) {
 }
 
 export function clearWorkspace() {
+  try { localStorage.removeItem("lastProjectId"); } catch { /* private mode */ }
   useProjectStore.setState({ project: undefined, objects: [], selectedObjectId: undefined });
   useAnnotationStore.setState({ frameIndex: 0, playing: false, annotatedFrames: [], box: undefined,
     points: [], textPrompt: "", promptsByFrame: {}, promptQueue: [], selectedPrompt: null });

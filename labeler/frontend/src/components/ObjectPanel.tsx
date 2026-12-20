@@ -73,6 +73,7 @@ export default function ObjectPanel() {
     setSelectedObjectId(next[0]?.objectId);
     removeSessionObjectId(objectId);
     refreshOverlay();
+    window.dispatchEvent(new Event("video-stats-changed"));
   }
 
   async function removeTrackedObject(objectId: number) {

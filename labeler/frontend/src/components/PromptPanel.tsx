@@ -70,6 +70,11 @@ export default function PromptPanel() {
         start_frame: start, end_frame: end, direction, mode: "auto"
       }, run.videoId, {
         signal: run.controller.signal,
+        onProgress: (frameIndex) => {
+          if (activeRunRef.current !== run) return;
+          completedFrames.add(frameIndex);
+          setPropagationProgress({ frameIndex, completed: Math.min(completedFrames.size, totalFrames), total: totalFrames });
+        },
         onFrame: (frame) => {
           if (activeRunRef.current !== run) return;
           const frameIndex = Number(frame.frame_index);
@@ -93,6 +98,7 @@ export default function PromptPanel() {
           state.refreshOverlay();
         }
       }
+      window.dispatchEvent(new Event("video-stats-changed"));
       setMessage(result.cancelled ? "Propagation stopped." : "Propagation finished.");
     } catch (error) {
       if (isAbortError(error)) {

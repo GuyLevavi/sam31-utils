@@ -322,3 +322,42 @@ def remove_video(service, sam_service, project_id: str, video_id: str) -> dict:
     if video_id not in _active:
         _cancel.discard(video_id)
     return service.load_project(project_id)
+
+
+LABEL_STATUSES = ("todo", "in_progress", "done")
+
+
+def video_stats(service, annotation_store, project_id: str) -> dict:
+    """Per-video progress: labelled frames, objects, and the label status (manual 'done', else derived)."""
+    project = service.load_project(project_id)
+    stats = {}
+    for video in project.get("videos", []):
+        video_id = video.get("video_id")
+        counts = {"annotated_frames": 0, "objects": 0}
+        if video.get("import_state") in (None, "ready"):
+            try:
+                counts = annotation_store.counts(project_id, video_id)
+            except Exception:  # noqa: BLE001 - a broken clip must not break the list
+                pass
+        status = video.get("label_status")
+        if status not in LABEL_STATUSES:
+            status = "in_progress" if counts["annotated_frames"] else "todo"
+        stats[video_id] = {**counts, "frame_count": video.get("frame_count") or 0, "label_status": status,
+                           "label_status_manual": video.get("label_status") in LABEL_STATUSES}
+    return stats
+
+
+def set_label_status(service, project_id: str, video_id: str, status: str | None) -> dict:
+    if status is not None and status not in LABEL_STATUSES:
+        raise ValueError(f"status must be one of {LABEL_STATUSES} or null")
+    with _lock:
+        project = service.load_project(project_id)
+        video = next((v for v in project.get("videos", []) if v.get("video_id") == video_id), None)
+        if video is None:
+            raise KeyError(video_id)
+        if status is None:
+            video.pop("label_status", None)
+        else:
+            video["label_status"] = status
+        service.save_project(project_id, project)
+    return video

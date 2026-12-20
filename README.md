@@ -29,6 +29,8 @@ Labeler highlights:
 - **SAM 3.1 prompts.** A text or box prompt finds every instance. Points add an object or refine one.
 - **Propagation.** Forward, backward or both, from any frame.
 - **Export.** COCO-video, mask PNGs or project JSON, saved on the pod and downloadable.
+- **Batch and per-point prompts.** Several objects in one Segment, or one object per click, with a class name.
+- **Video status.** To do / In progress / Done per clip, labelled-frame counts, progress per project.
 - **Keyboard shortcuts.** Press `?` in the app.
 - **SAM 3.1 multiplex fix.** Without it, masks on frames the tracker had not cached yet were dropped (`labeler/backend/app/services/sam_state.py`).
 

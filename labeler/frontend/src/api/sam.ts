@@ -58,7 +58,7 @@ export async function propagate(
   projectId: string,
   payload: Record<string, unknown>,
   videoId?: string,
-  options?: { onFrame?: (frame: PropagatedFrame) => void; signal?: AbortSignal }
+  options?: { onFrame?: (frame: PropagatedFrame) => void; onProgress?: (frameIndex: number) => void; signal?: AbortSignal }
 ) {
   const params = videoId ? `?video_id=${encodeURIComponent(videoId)}` : "";
   const response = await fetch(`api/projects/${projectId}/sam/propagate${params}`, {
@@ -91,6 +91,8 @@ export async function propagate(
       if (event.type === "frame") {
         frames.push(event.frame);
         options?.onFrame?.(event.frame);
+      } else if (event.type === "progress") {
+        options?.onProgress?.(Number(event.frame_index));
       } else if (event.type === "done") {
         backend = event.backend;
         if (event.frames.length) frames.splice(0, frames.length, ...event.frames);
@@ -142,6 +144,8 @@ export interface PropagatedFrame {
 
 type PropagateEvent =
   | { type: "frame"; frame: PropagatedFrame }
+  | { type: "progress"; frame_index: number }
+  | { type: "heartbeat" }
   | { type: "done"; backend: string; frames: PropagatedFrame[] }
   | { type: "cancelled"; backend: string; frames: PropagatedFrame[] }
   | { type: "error"; detail: string };

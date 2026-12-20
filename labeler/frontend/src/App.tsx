@@ -27,6 +27,7 @@ export const HOTKEYS: Array<[string, string]> = [
   ["T", "type a text prompt (Enter segments, Esc leaves the box)"],
   ["Enter", "Segment Frame"],
   ["G", "Propagate (G again stops it)"],
+  ["B", "add the current prompt to the batch as a new object (Enter segments the whole batch)"],
   ["N", "next prompt makes a NEW object (deselect)"],
   ["Shift+N", "Add Object with a category"],
   ["1 … 9", "select object 1 … 9"],
@@ -97,6 +98,9 @@ function Workspace() {
         if (event.target instanceof HTMLButtonElement) return;
         event.preventDefault();
         fire("hotkey:segment");
+      } else if (key === "b") {
+        event.preventDefault();
+        fire("hotkey:queue");
       } else if (key === "g") {
         event.preventDefault();
         fire("hotkey:propagate");

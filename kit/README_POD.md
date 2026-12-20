@@ -40,9 +40,14 @@ How SAM 3.1 prompts work:
   but won't propagate again. So for several classes: text "person" → Propagate → text "car" → Propagate.
 - **Points** add one object (click "Add Object" first) or refine the selected one.
   Points added after a text prompt are tracked together with its objects.
+- **Several objects in one go:** mark one, press `B` (Add to batch), mark the next, … then `Enter` segments them all.
+  Or tick **Each positive point = new object** and click once per instance. **Class for new objects** names them
+  (SAM ignores it; it is the class in exports). A session starts by itself when a video opens (**Auto**) or on Segment.
+- **Video status:** each clip shows To do / In progress / Done with labelled frames and objects; set Done in its
+  dropdown. The Projects screen shows done/total per project. The last project reopens after a page reload.
 Keys (press `?` in the app for the full list; button tooltips show them too): `a`/`d` or arrows frame (Shift = 10),
 `[` `]` prev/next labelled frame, `Enter` segment, `G` propagate/stop, `N` new object, `1`-`9` select object, `T` text prompt,
-`Q W E` box / + point / - point, `Esc` clear prompts, `PageUp`/`PageDown` prev/next video, `Space` play. The UI is translated to English (`build/translate_w1.py`).
+`Q W E` box / + point / - point, `B` add to batch, `Esc` clear prompts, `PageUp`/`PageDown` prev/next video, `Space` play. The UI is translated to English (`build/translate_w1.py`).
 
 Pod folders shown in "Add from pod": `$HOME`, `/data`, `/datasets`, `/mnt`, `/workspace`, `/scratch` (those that exist).
 Other places: `set -gx LABEL_UI_MEDIA_ROOTS /path/a:/path/b` before `start_primary.sh`. Exports are written on the pod

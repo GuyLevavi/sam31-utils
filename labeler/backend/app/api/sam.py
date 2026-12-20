@@ -300,6 +300,9 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
         def save_propagated_frame(frame: dict) -> None:
             if cancel_event.is_set():
                 return
+            if not frame.get("objects"):  # nothing found on this frame: move the progress bar, save nothing
+                publish({"type": "progress", "frame_index": int(frame["frame_index"])})
+                return
             saved = _save_propagated_frame(project_id, frame, resolved_video_id, known)
             output_frames.add(int(saved["frame_index"]))
             publish({"type": "frame", "frame": saved})

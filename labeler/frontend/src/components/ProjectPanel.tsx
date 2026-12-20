@@ -1,7 +1,7 @@
 import axios from "axios";
 import { normalizeProject, applyProjectPayload, defaultProjectName, clearWorkspace } from "../utils/project";
-import { FolderPlus, HardDrive, Search, Trash2 } from "lucide-react";
-import { activateVideo, createProject, getProject, importFromPod, listProjects, removeVideo, type ProjectSummary } from "../api/project";
+import { CheckCircle2, Circle, CircleDot, FolderOpen, FolderPlus, HardDrive, Search, Trash2 } from "lucide-react";
+import { activateVideo, createProject, getProject, getVideoStats, importFromPod, listProjects, removeVideo, setVideoStatus, type LabelStatus, type ProjectSummary, type VideoStats } from "../api/project";
 import PodBrowser from "./PodBrowser";
 import { useProjectStore } from "../store/projectStore";
 import { useAnnotationStore } from "../store/annotationStore";
@@ -25,6 +25,31 @@ export default function ProjectPanel() {
   const [createMessage, setCreateMessage] = useState("");
   const [videoFilter, setVideoFilter] = useState("");
   const [podOpen, setPodOpen] = useState(false);
+  const [stats, setStats] = useState<Record<string, VideoStats>>({});
+
+  // per-video progress (labelled frames, objects, status); refreshed after segment / propagate / delete
+  useEffect(() => {
+    if (!project) { setStats({}); return; }
+    const projectId = project.projectId;
+    let active = true;
+    const load = () => { getVideoStats(projectId).then(value => { if (active) setStats(value); }).catch(() => undefined); };
+    load();
+    window.addEventListener("video-stats-changed", load);
+    return () => { active = false; window.removeEventListener("video-stats-changed", load); };
+  }, [project?.projectId, project?.videos.length, project?.videos.filter(video => video.importState === "ready" || !video.importState).length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // reopen the last project after a page reload
+  useEffect(() => {
+    let last: string | null = null;
+    try { last = localStorage.getItem("lastProjectId"); } catch { /* private mode */ }
+    if (last && !useProjectStore.getState().project) getProject(last).then(data => { if (!useProjectStore.getState().project) applyProjectPayload(data); }).catch(() => { try { localStorage.removeItem("lastProjectId"); } catch { /* ignore */ } });
+  }, []);
+
+  async function onStatus(videoId: string, status: LabelStatus | null) {
+    if (!project) return;
+    try { setStats(await setVideoStatus(project.projectId, videoId, status)); window.dispatchEvent(new Event("projects-changed")); }
+    catch (error) { window.alert(axios.isAxiosError(error) && typeof error.response?.data?.detail === "string" ? error.response.data.detail : "Could not change the status."); }
+  }
   const importing = (project?.videos ?? []).some(video => video.importState === "queued" || video.importState === "processing");
 
   // While videos are importing on the pod, refresh the project list of videos every 2 s.
@@ -66,7 +91,7 @@ export default function ProjectPanel() {
   useEffect(() => {
     let active = true;
     const timer = window.setTimeout(() => {
-      listProjects(projectFilter, projectOffset).then(data => {
+      listProjects("", 0, 6).then(data => {
         if (active) { setProjects(data.projects); setProjectTotal(data.total); }
       }).catch(() => { if (active) setCreateMessage("Failed to load project list"); });
     }, 200);
@@ -157,6 +182,14 @@ export default function ProjectPanel() {
   return (
     <section className="panel">
       <div className="panel-title">Project</div>
+      <div className="current-project" style={{ display: "grid", gap: 2 }}>
+        <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={project?.name}>{project ? project.name : "No project open"}</strong>
+        {project && <span style={{ color: "#64748b", fontSize: 12 }}>{project.videos.length} video{project.videos.length === 1 ? "" : "s"}{Object.keys(stats).length ? ` · ${Object.values(stats).filter(item => item.label_status === "done").length} done` : ""}</span>}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+      <button className="command" title="All projects: open, rename, trash, restore" onClick={() => window.dispatchEvent(new Event("open-projects"))}>
+        <FolderOpen size={18} /> Projects
+      </button>
       <button className="command" disabled={creating} onClick={() => {
         if (!showCreate) {
           const name = defaultProjectName();
@@ -168,6 +201,7 @@ export default function ProjectPanel() {
       }} title="Create project">
         <FolderPlus size={18} /> New
       </button>
+      </div>
       {showCreate && (
         <div className="create-project-panel">
           <label>
@@ -205,17 +239,15 @@ export default function ProjectPanel() {
           {createMessage && <span className="status-line">{createMessage}</span>}
         </div>
       )}
-      <input className="text-input" placeholder="Search my projects" value={projectFilter} onChange={e => { setProjectFilter(e.target.value); setProjectOffset(0); }} />
-      <select className="text-input" value={project?.projectId ?? ""} onChange={(e) => openProject(e.target.value)}>
-        <option value="">Open project</option>
-        {project && !projects.some(item => item.project_id === project.projectId) && <option value={project.projectId}>{project.name}</option>}
-        {projects.map((item) => <option value={item.project_id} key={item.project_id} disabled={item.data_status === "missing"}>{item.name}{item.data_status === "missing" ? " (files missing)" : ""}</option>)}
-      </select>
-      <div className="project-pagination">
-        <button className="command" disabled={projectOffset === 0} onClick={() => setProjectOffset(value => Math.max(0, value - 50))}>Previous</button>
-        <span>{projectTotal} projects</span>
-        <button className="command" disabled={projectOffset + 50 >= projectTotal} onClick={() => setProjectOffset(value => value + 50)}>Next</button>
-      </div>
+      {projects.filter(item => item.project_id !== project?.projectId).length > 0 && <div className="recent-projects" style={{ display: "grid", gap: 3 }}>
+        <span style={{ color: "#64748b", fontSize: 12 }}>Recent</span>
+        {projects.filter(item => item.project_id !== project?.projectId).slice(0, 5).map(item => (
+          <button key={item.project_id} className="command" disabled={item.data_status === "missing"} title={item.data_status === "missing" ? "Project files missing" : `Open ${item.name}`}
+            style={{ justifyContent: "space-between", fontWeight: 400, minHeight: 30 }} onClick={() => void openProject(item.project_id)}>
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.name}</span>
+            {typeof item.video_count === "number" && <span style={{ color: "#64748b", fontSize: 11, whiteSpace: "nowrap" }}>{item.videos_done ?? 0}/{item.video_count}</span>}
+          </button>))}
+      </div>}
       <div className="upload-actions">
         <button className="command" disabled={!project} title={project ? "Add videos or frame folders that are on the pod" : "Open or create a project first"} onClick={() => setPodOpen(true)} style={{ gridColumn: "1 / -1" }}>
           <HardDrive size={18} /> Add from pod
@@ -223,12 +255,7 @@ export default function ProjectPanel() {
       </div>
       {podOpen && <PodBrowser onClose={() => setPodOpen(false)} onImport={onImportFromPod} />}
       {createMessage && !showCreate && <span className="status-line">{createMessage}</span>}
-      {project && (
-        <div className="meta project-meta">
-          <strong>{project.name}</strong>
-          {project.videos.length === 0 && <span>No videos yet: click Add from pod</span>}
-        </div>
-      )}
+      {project && project.videos.length === 0 && <span className="empty-prompts">No videos yet: click Add from pod</span>}
       {project && project.videos.length > 0 && (
         <div className="video-picker">
           <div className="video-picker-title">
@@ -260,12 +287,22 @@ export default function ProjectPanel() {
                   </span>
                   <span className="video-path">{video.relativePath ?? video.videoId}</span>
                   {(!video.importState || video.importState === "ready") && <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps · {video.width}×{video.height}</span>}
+                  {(!video.importState || video.importState === "ready") && video.videoId && stats[video.videoId] && <span className="video-meta" style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <StatusChip status={stats[video.videoId].label_status} />
+                    <span>{stats[video.videoId].annotated_frames}/{stats[video.videoId].frame_count || video.frameCount} labelled · {stats[video.videoId].objects} obj</span>
+                  </span>}
                   {(video.importState === "queued" || video.importState === "processing") && <span className="video-meta">
                     Preparing on pod… {video.importDone ?? 0}{video.importTotal ? ` / ${video.importTotal}` : ""} frames
                     <progress style={{ width: "100%" }} value={video.importDone ?? 0} max={video.importTotal || undefined} />
                   </span>}
                   {video.importState === "failed" && <span className="video-meta" style={{ color: "#b42318" }}>Failed: {video.importError}</span>}
                 </button>
+                {video.videoId && stats[video.videoId] && <select aria-label={`Status of ${video.name}`} title="Label status (Done is set by you; the others follow the labels)"
+                  value={stats[video.videoId].label_status_manual ? stats[video.videoId].label_status : ""}
+                  onChange={(event) => video.videoId && void onStatus(video.videoId, (event.target.value || null) as LabelStatus | null)}
+                  style={{ position: "absolute", top: 6, right: 30, fontSize: 11, border: "1px solid #d6dde0", borderRadius: 5, background: "#fff", padding: "1px 2px", maxWidth: 92 }}>
+                  <option value="">Auto</option><option value="todo">To do</option><option value="in_progress">In progress</option><option value="done">Done</option>
+                </select>}
                 <button type="button" className="video-remove" title="Remove from project (the pod file is not touched)" aria-label={`Remove ${video.name}`}
                   onClick={() => video.videoId && void onRemoveVideo(video.videoId, video.name)}
                   style={{ position: "absolute", top: 4, right: 4, border: "none", background: "transparent", color: "#64748b", cursor: "pointer", padding: 4, borderRadius: 5, lineHeight: 0 }}>
@@ -308,6 +345,14 @@ function isVideoFile(file: File) {
 
 function videoDisplayLabel(video: ProjectInfo["videos"][number]) {
   return [video.name, video.relativePath, video.videoId].filter(Boolean).join(" ");
+}
+
+function StatusChip({ status }: { status: LabelStatus }) {
+  const look = { todo: { label: "To do", color: "#64748b", bg: "#f1f5f9", Icon: Circle },
+    in_progress: { label: "In progress", color: "#b45309", bg: "#fef3c7", Icon: CircleDot },
+    done: { label: "Done", color: "#047857", bg: "#d1fae5", Icon: CheckCircle2 } }[status];
+  return <span style={{ display: "inline-flex", alignItems: "center", gap: 3, color: look.color, background: look.bg, borderRadius: 999, padding: "1px 7px", fontWeight: 700, fontSize: 11 }}>
+    <look.Icon size={11} />{look.label}</span>;
 }
 
 function PathRow({ label, value }: { label: string; value?: string }) {
