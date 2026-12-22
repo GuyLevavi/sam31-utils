@@ -1,6 +1,7 @@
 """label_ui_kit: add videos that already live on the pod filesystem (no browser upload).
 
-- Video files are symlinked into the project and decoded to JPEG frames in a background thread.
+- Video files are symlinked into the project. With torchcodec they are only scanned (frames are decoded on
+  demand, see video_source.py); without it they are decoded to JPEG frames in a background thread.
 - Folders of JPEG frames are linked as-is (no re-encoding); PNG/other images are converted in the background.
 - Progress lives in <video_root>/import_status.json, so it survives concurrent project.json writes and
   is merged into every project payload until the video is ready.
@@ -114,7 +115,7 @@ def merge_status(root: Path, project: dict) -> dict:
         if status and status.get("import_state") in ("queued", "processing") and video.get("video_id") not in _active:
             status.update(import_state="failed", import_error="Server restarted during import; remove this video and add it again")
         if status:
-            for key in ("import_state", "import_done", "import_total", "import_error", "fps", "width", "height", "frame_count", "duration"):
+            for key in ("import_state", "import_done", "import_total", "import_error", "fps", "width", "height", "frame_count", "duration", "frame_source", "import_note"):
                 if key in status:
                     video[key] = status[key]
     active = next((v for v in project.get("videos", []) if v.get("video_id") == project.get("active_video_id")), None)
@@ -209,7 +210,7 @@ def _run_inner(service, project_id, video_id, source: Path, kind: str, video_roo
                 return  # removed while importing
             for video in project.get("videos", []):
                 if video.get("video_id") == video_id:
-                    video.update({k: status[k] for k in ("fps", "width", "height", "frame_count", "duration")})
+                    video.update({k: status[k] for k in ("fps", "width", "height", "frame_count", "duration", "frame_source", "import_note") if k in status})
                     video["import_state"] = "ready"
             if not project.get("active_video_id"):
                 project["active_video_id"] = video_id
@@ -219,6 +220,17 @@ def _run_inner(service, project_id, video_id, source: Path, kind: str, video_roo
 
 
 def _decode_video(source: Path, video_root: Path, status: dict, video_id: str = "") -> dict:
+    from app.services import video_source
+    decoder = video_source.decoder_status()
+    if decoder["mode"] == "video":
+        try:
+            return video_source.probe(source)  # frames are decoded on demand; nothing is written
+        except Exception as exc:  # noqa: BLE001 - fall back to OpenCV + JPEG frames, and say so
+            if video_source.MODE == "video":
+                raise
+            status["import_note"] = f"torchcodec could not read this file ({str(exc).splitlines()[0][:160]}); converted to JPEG frames instead"
+    else:
+        status["import_note"] = f"Converted to JPEG frames: {decoder['reason']}"
     cap = cv2.VideoCapture(str(source))
     if not cap.isOpened():
         raise ValueError(f"OpenCV cannot open {source.name} (codec not supported?)")

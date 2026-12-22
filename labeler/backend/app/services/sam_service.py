@@ -15,7 +15,8 @@ import numpy as np
 
 from app.config import Settings
 from app.services.annotation_store import AnnotationStore
-from app.services.frame_loader import LazyFrameLoader, lazy_frame_source
+from app.services.frame_loader import LazyFrameLoader, VideoFrameLoader, lazy_frame_source
+from app.services.video_source import has_frame_images
 from app.services.sam_state import preserve_prompt_cache, align_multiplex_devices, tolerate_uncached_frames
 from app.utils.mask import area_from_mask, bbox_from_mask, read_mask_png
 
@@ -176,7 +177,7 @@ class SAMService:
         self._sessions.clear()
         if self._active_backend != 'mock':
             self.load_model()
-        session_id = uuid.uuid4().hex if self._active_backend == 'mock' else self._start_real_session(frames_dir)
+        session_id = uuid.uuid4().hex if self._active_backend == 'mock' else self._start_real_session(frames_dir, video_path)
         self._sessions[session_id] = {'project_id': project_id, 'frames_dir': frames_dir, 'object_ids': []}
         return session_id
 
@@ -194,8 +195,10 @@ class SAMService:
         mask: np.ndarray | None = None,
         category: str | None = None,
         id_base: int | None = None,
+        image_size: list[int] | None = None,
     ) -> list[dict]:
         self._check_project_session(project_id, session_id)
+        self._frame_size = tuple(image_size) if image_size else None  # (height, width) when no JPEG on disk
         if self._active_backend != 'mock':
             if not session_id:
                 raise RuntimeError('Start a video session before segmenting')
@@ -341,10 +344,19 @@ class SAMService:
                 self._model.handle_request({'type': 'close_session', 'session_id': session_id})
         self._sessions.pop(session_id, None)
 
-    def _start_real_session(self, frames_dir: str) -> str:
+    def _start_real_session(self, frames_dir: str, video_path: str | None = None) -> str:
         model = self._model.model
-        loader = LazyFrameLoader(frames_dir, model.image_size, model.image_mean,
-                                 model.image_std, self.config.sam_frame_cache_size)
+        # label_ui_kit: clips with JPEG frames (older imports, frame folders) read those; others read the video
+        if not has_frame_images(frames_dir) and video_path and Path(video_path).is_file():
+            from app.services.video_source import decoder_status
+            decoder = decoder_status()
+            if decoder['mode'] != 'video':
+                raise RuntimeError(f"This clip is read from the video with torchcodec, which is not available now: {decoder['reason']}")
+            loader = VideoFrameLoader(video_path, model.image_size, model.image_mean,
+                                      model.image_std, self.config.sam_frame_cache_size)
+        else:
+            loader = LazyFrameLoader(frames_dir, model.image_size, model.image_mean,
+                                     model.image_std, self.config.sam_frame_cache_size)
         kwargs: dict[str, Any] = {'resource_path': frames_dir, 'offload_video_to_cpu': True,
                                   'async_loading_frames': False}
         parameters = inspect.signature(model.init_state).parameters
@@ -634,41 +646,66 @@ class SAMService:
                     if should_cancel and should_cancel():
                         return False
                     frame_index = int(item["frame_index"])
-                    if frame_index < min(start_frame, end_frame) or frame_index > max(start_frame, end_frame):
-                        continue
-                    outputs = item.get("outputs", item)
-                    if abort_on_empty_start and not frames and self._is_empty_propagation_outputs(outputs):
-                        print(f"SAM propagate cold-start empty item at frame {frame_index}; restarting propagation.", flush=True)
-                        return True
-                    self._log_propagate_item(frame_index, outputs)
-                    if self._is_empty_propagation_outputs(outputs):
-                        self._log_multiplex_propagation_state(
-                            str(request.get("session_id", "")),
-                            frame_index,
-                            propagation_object_ids,
-                            "empty-propagation-output",
-                        )
-                    masks = outputs.get("out_binary_masks")
-                    if masks is None:
-                        if on_frame:
-                            on_frame({"frame_index": frame_index, "objects": []})
-                        continue
-                    if len(masks.shape) >= 3:
-                        height, width = masks.shape[-2], masks.shape[-1]
-                    else:
-                        height, width = 0, 0
-                    results = self._results_from_outputs(frame_index, outputs, width, height, self._source_name(), result_filter, session_id=str(request['session_id']))
-                    if results:
-                        frame = {"frame_index": frame_index, "objects": results}
+                    try:
+                        if self._handle_propagation_item(item, frame_index, request, start_frame, end_frame, propagation_object_ids, on_frame, frames, abort_on_empty_start, should_cancel, result_filter):
+                            return True
                         if should_cancel and should_cancel():
                             return False
-                        if on_frame:
-                            on_frame(frame)
-                        frames.append({'frame_index': frame_index} if on_frame else frame)
-                        self._trim_feature_cache(str(request['session_id']))
-                    elif on_frame:
-                        on_frame({"frame_index": frame_index, "objects": []})  # progress only
-                        self._trim_feature_cache(str(request['session_id']))
+                    finally:
+                        self._evict_cached_output(str(request['session_id']), frame_index)
+        return False
+
+    def _evict_cached_output(self, session_id: str, frame_index: int) -> None:
+        # label_ui_kit: SAM keeps a full-resolution mask per object for every propagated frame on the GPU
+        # (cached_frame_outputs, ~W*H bytes per object per frame) until the session is reset. The app has
+        # saved the frame by now, so drop SAM's copy; newer SAM 3.1 does the same with
+        # evict_cached_frame_outputs=True. tolerate_uncached_frames covers later prompts on this frame.
+        if not self.config.sam_evict_frame_outputs:
+            return
+        session = getattr(self._model, '_all_inference_states', {}).get(session_id)
+        state = session.get('state') if isinstance(session, dict) else None
+        cache = state.get('cached_frame_outputs') if isinstance(state, dict) else None
+        if isinstance(cache, dict):
+            cache.pop(frame_index, None)
+
+    def _handle_propagation_item(self, item, frame_index, request, start_frame, end_frame, propagation_object_ids,
+                                 on_frame, frames, abort_on_empty_start, should_cancel, result_filter) -> bool:
+        """Save one propagated frame. Returns True to restart the propagation (cold-start empty item)."""
+        if frame_index < min(start_frame, end_frame) or frame_index > max(start_frame, end_frame):
+            return False
+        outputs = item.get("outputs", item)
+        if abort_on_empty_start and not frames and self._is_empty_propagation_outputs(outputs):
+            print(f"SAM propagate cold-start empty item at frame {frame_index}; restarting propagation.", flush=True)
+            return True
+        self._log_propagate_item(frame_index, outputs)
+        if self._is_empty_propagation_outputs(outputs):
+            self._log_multiplex_propagation_state(
+                str(request.get("session_id", "")),
+                frame_index,
+                propagation_object_ids,
+                "empty-propagation-output",
+            )
+        masks = outputs.get("out_binary_masks")
+        if masks is None:
+            if on_frame:
+                on_frame({"frame_index": frame_index, "objects": []})
+            return False
+        if len(masks.shape) >= 3:
+            height, width = masks.shape[-2], masks.shape[-1]
+        else:
+            height, width = 0, 0
+        results = self._results_from_outputs(frame_index, outputs, width, height, self._source_name(), result_filter, session_id=str(request['session_id']))
+        if results:
+            frame = {"frame_index": frame_index, "objects": results}
+            if should_cancel and should_cancel():
+                return False
+            if on_frame:
+                on_frame(frame)
+            frames.append({'frame_index': frame_index} if on_frame else frame)
+            self._trim_feature_cache(str(request['session_id']))
+        elif on_frame:
+            on_frame({"frame_index": frame_index, "objects": []})  # progress only
+            self._trim_feature_cache(str(request['session_id']))
         return False
 
     def _is_empty_propagation_outputs(self, outputs: dict[str, Any]) -> bool:
@@ -715,10 +752,7 @@ class SAMService:
         )
 
     def _mock_segment(self, project_id: str, frame_index: int, image_path: str, object_id: int | None, text: str | None, box: list[float] | None, points: list[dict], mask: np.ndarray | None, category: str | None) -> list[dict]:
-        image = cv2.imread(image_path)
-        if image is None:
-            raise FileNotFoundError(image_path)
-        height, width = image.shape[:2]
+        height, width = self._image_shape(image_path)
         tracked = self.store.ensure_object(project_id, object_id, category, frame_index)
         object_id = int(tracked["object_id"])
         if mask is None:
@@ -1015,6 +1049,9 @@ class SAMService:
         return np.asarray(value)
 
     def _image_shape(self, image_path: str) -> tuple[int, int]:
+        size = getattr(self, '_frame_size', None)
+        if size:  # label_ui_kit: frame read from the video on demand; size comes from the video metadata
+            return int(size[0]), int(size[1])
         image = cv2.imread(image_path)
         if image is None:
             raise FileNotFoundError(image_path)

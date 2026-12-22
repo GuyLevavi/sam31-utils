@@ -16,6 +16,7 @@ class Settings:
     sam_device: str
     sam_frame_cache_size: int = 8
     sam_feature_cache_size: int = 4
+    sam_evict_frame_outputs: bool = True
     sam_offload_state_to_cpu: bool = True
     sam_debug_logging: bool = False
     sam_gpu_pool: bool = True
@@ -50,6 +51,7 @@ def get_settings() -> Settings:
         sam_debug_logging=os.getenv("SAM_DEBUG_LOGGING", "false").lower() == "true",
         sam_frame_cache_size=max(1, int(os.getenv("SAM_FRAME_CACHE_SIZE", "8"))),
         sam_feature_cache_size=max(1, int(os.getenv("SAM_FEATURE_CACHE_SIZE", "4"))),
+        sam_evict_frame_outputs=os.getenv("SAM_EVICT_FRAME_OUTPUTS", "true").lower() == "true",
         sam_offload_state_to_cpu=os.getenv("SAM_OFFLOAD_STATE_TO_CPU", "true").lower() == "true",
         sam_backend=os.getenv("SAM_BACKEND", "mock"),
         sam_precision=os.getenv("SAM_PRECISION", "bfloat16"),

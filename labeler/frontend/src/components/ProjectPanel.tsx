@@ -185,8 +185,9 @@ export default function ProjectPanel() {
       <div className="panel-title">Project<HelpTip title="Projects and videos">
         <ul>
           <li><b>Status</b>: <i>To do</i> (no labels) and <i>In progress</i> (some frames labelled) are set automatically. <i>Done</i> is yours to set from the dropdown; <i>Auto</i> goes back to automatic.</li>
-          <li><b>Add from pod</b> uses files already on the pod; nothing is uploaded. The clip is converted to frames in the background, and you can label as soon as it shows Ready.</li>
-          <li><b>Removing a clip</b> moves its masks, labels and exports into the project's <code>removed_videos</code> folder (recoverable by hand) and deletes its decoded frames. The original video file is never touched.</li>
+          <li><b>Add from pod</b> uses files already on the pod; nothing is uploaded. With torchcodec a video is only scanned (a second or two) and its frames are decoded when you look at them, so <b>keep the source file where it is</b> while labelling. Without torchcodec the clip is converted to JPEG frames in the background (the Add dialog says which).</li>
+          <li>The first view of a far-away frame can take up to a second or two (the decoder starts from the previous keyframe); stepping and playback are read ahead.</li>
+          <li><b>Removing a clip</b> moves its masks, labels and exports into the project's <code>removed_videos</code> folder (recoverable by hand) and deletes any JPEG frames made for it. The original video file is never touched.</li>
           <li>The last project you opened reopens after a page reload. <b>Projects</b> lists all of them with how many videos are done.</li>
         </ul>
       </HelpTip></div>
@@ -304,6 +305,7 @@ export default function ProjectPanel() {
                     <progress style={{ width: "100%" }} value={video.importDone ?? 0} max={video.importTotal || undefined} />
                   </span>}
                   {video.importState === "failed" && <span className="video-meta" style={{ color: "#b42318" }}>Failed: {video.importError}</span>}
+                  {video.importNote && video.importState !== "failed" && <span className="video-meta" title={video.importNote}>JPEG frames (no torchcodec)</span>}
                 </button>
                 {video.videoId && stats[video.videoId] && <select aria-label={`Status of ${video.name}`} title="Label status (Done is set by you; the others follow the labels)"
                   value={stats[video.videoId].label_status_manual ? stats[video.videoId].label_status : ""}

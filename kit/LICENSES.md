@@ -10,6 +10,7 @@
 | X-AnyLabeling v4.3.4 (not in this kit; used from xal_bundle) | — | GPL-3.0-only |
 | X-AnyLabeling-Server v0.0.15 (not in this kit; used from xal_bundle) | — | AGPL-3.0 |
 | SAM 3.1 code + checkpoint (not in this kit; pod's own) | — | SAM License |
+| torchcodec + FFmpeg (not in this kit; used from the SAM venv / pod if present, for on-demand frame decoding) | — | BSD-3-Clause (torchcodec); FFmpeg LGPL-2.1+ or GPL depending on the pod's build |
 
 Excluded: anything non-commercial-only (e.g. Lableit); Welding_sam3 (no license).
 GPL sources: KasmVNC https://github.com/kasmtech/KasmVNC/tree/v1.5.2 ; Ubuntu packages listed in `fallback/PACKAGES.txt` (apt-get source).

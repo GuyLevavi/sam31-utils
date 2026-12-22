@@ -32,7 +32,10 @@
 | `sam3` error on 3.1 checkpoint | sam3 too old: needs `build_sam3_predictor` (pod's 31cb7e6 has it) |
 | FA3 import error at load | `set -gx SAM_USE_FA3 false` |
 | GPU OOM with several users | one model is shared; sessions keep state per user. Fewer concurrent sessions, shorter clips, or a bigger GPU portion. Idle sessions close after `SAM_SESSION_IDLE_SECONDS` (600) |
-| GPU OOM partway through a long Propagate | SAM keeps every propagated frame's masks on the GPU (about width x height bytes per object per frame). Propagate shorter ranges or fewer objects; Reset/Release GPU frees it (then re-add objects with points). The Actions panel shows an estimate |
+| GPU OOM partway through a long Propagate | Since v7 the app drops SAM's per-frame mask copy after saving each frame (`SAM_EVICT_FRAME_OUTPUTS`, default on). If it still runs out: fewer objects or shorter ranges; Reset/Release GPU frees everything (then re-add objects with points) |
+| Add dialog says "converted to JPEG frames" | torchcodec is missing from the SAM venv or cannot load FFmpeg 4-8 (`libavcodec.so.58-62`, and `libpython3.12.so`). Check: `.venv/bin/python -c "from torchcodec.decoders import VideoDecoder"`. JPEG frames still work; they just use disk |
+| Frame shows "Source video not found" | A torchcodec clip reads its source file on every view. Put the file back at the path shown under the clip name |
+| First view of a far frame is slow (0.5-2 s) | The decoder starts from the previous keyframe; long keyframe spacing makes far jumps slow. Stepping and playback are read ahead (`LABEL_UI_FRAME_READAHEAD`, default 12; `LABEL_UI_DECODE_THREADS`, default 2) |
 | first open of a clip is slow | frames are fetched as JPEGs and prefetched 20 ahead; 1080p ≈ 285 KB/frame. Re-visited frames come from browser cache |
 | Add from pod: "Not under an allowed folder" / folder missing | `set -gx LABEL_UI_MEDIA_ROOTS /your/data:/other` and restart `start_primary.sh` |
 | video shows "Failed: OpenCV cannot open" | codec not in OpenCV's ffmpeg: convert on the pod (`ffmpeg -i in.mkv -c:v libx264 out.mp4`) or add a folder of JPEG frames instead |

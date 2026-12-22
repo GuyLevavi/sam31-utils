@@ -59,6 +59,8 @@ export default function PodBrowser({ onClose, onImport }: { onClose: () => void;
     <div className="account-card" style={{ width: "min(760px, 94vw)", boxSizing: "border-box", padding: 20, display: "grid", gap: 12 }}>
       <h2 id="pod-browser-title">Add videos from the pod</h2>
       <p style={{ margin: 0 }}>Files stay on the pod; only the frames you look at are sent to your browser. Tick video files, or a folder of frames.</p>
+      {listing?.decoder?.mode === "video" && <div className="inline-note info">Videos are read directly from the file (torchcodec {listing.decoder.version}); no frames are copied. Keep the source file in place while you label it.</div>}
+      {listing?.decoder?.mode === "jpeg" && <div className="inline-note">Videos will be converted to JPEG frames on the pod's disk (about 0.2–0.4 MB per 1080p frame): {listing.decoder.reason}.</div>}
       <form style={{ display: "flex", gap: 8 }} onSubmit={e => { e.preventDefault(); void load(typed.trim()); }}>
         <button type="button" className="command" title="Up" disabled={!listing?.parent} onClick={() => listing?.parent && void load(listing.parent)}><ArrowUp size={16} /></button>
         <input className="text-input" style={{ flex: 1, fontFamily: "monospace" }} value={typed} placeholder="/path/on/pod" onChange={e => setTyped(e.target.value)} aria-label="Pod path" />

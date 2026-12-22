@@ -206,8 +206,13 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
     resolved_video_id = video_service.active_video_id(project_id, video_id)
     base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
     image_path = base / "frames" / f"{payload.frame_index:06d}.jpg"
+    image_size = None
     if not image_path.exists():
-        raise HTTPException(status_code=404, detail="Frame not found")
+        # label_ui_kit: clips read from the video have no JPEG files; SAM reads the frame itself
+        video = video_service.video_info(project_id, resolved_video_id) if resolved_video_id else None
+        if not (video and video.get("frame_source") == "video" and 0 <= payload.frame_index < int(video.get("frame_count") or 0)):
+            raise HTTPException(status_code=404, detail="Frame not found")
+        image_size = [int(video["height"]), int(video["width"])]
     object_id = payload.object_id
     created_object_id = None
     # SAM 3.1: text/box = concept prompt (new objects, session restarts); points = add/refine one object
@@ -231,6 +236,7 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
             points=[p.model_dump() for p in payload.points],
             category=payload.category,
             id_base=id_base,
+            image_size=image_size,
         )
     except Exception as exc:
         logger.exception('SAM segmentation failed: project=%s video=%s session=%s frame=%s object=%s',

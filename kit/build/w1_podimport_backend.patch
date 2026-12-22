@@ -9,8 +9,8 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/exports.py w1patched/bac
 +    return FileResponse(file_path, filename=file_path.name, media_type="application/zip" if file_path.suffix == ".zip" else None)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/podfs.py w1patched/backend/app/api/podfs.py
 --- w1en_snapshot/app/api/podfs.py	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/backend/app/api/podfs.py	2026-12-20 21:45:09.027667650 +0200
-@@ -0,0 +1,69 @@
++++ w1patched/backend/app/api/podfs.py	2026-12-22 16:43:13.352163796 +0200
+@@ -0,0 +1,70 @@
 +"""label_ui_kit: browse the pod filesystem and add videos/frame folders from it (nothing is uploaded)."""
 +from fastapi import APIRouter, HTTPException, Query
 +from pydantic import BaseModel
@@ -32,7 +32,8 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/podfs.py w1patched/backe
 +@router.get("/api/podfs/list")
 +def list_pod_dir(path: str | None = Query(default=None)) -> dict:
 +    try:
-+        return pod_import.list_dir(path)
++        from app.services.video_source import decoder_status
++        return {**pod_import.list_dir(path), "decoder": decoder_status()}
 +    except PermissionError as exc:
 +        raise HTTPException(403, str(exc)) from exc
 +    except (FileNotFoundError, NotADirectoryError) as exc:
@@ -116,7 +117,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/ba
  
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend/app/api/sam.py
 --- w1en_snapshot/app/api/sam.py	2026-12-20 13:42:29.939422788 +0200
-+++ w1patched/backend/app/api/sam.py	2026-12-20 21:47:57.363332306 +0200
++++ w1patched/backend/app/api/sam.py	2026-12-22 16:42:55.728324332 +0200
 @@ -3,6 +3,7 @@
  import queue
  import asyncio
@@ -125,8 +126,18 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  import traceback
  import logging
  import uuid
-@@ -209,7 +210,12 @@
-         raise HTTPException(status_code=404, detail="Frame not found")
+@@ -205,11 +206,21 @@
+     resolved_video_id = video_service.active_video_id(project_id, video_id)
+     base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
+     image_path = base / "frames" / f"{payload.frame_index:06d}.jpg"
++    image_size = None
+     if not image_path.exists():
+-        raise HTTPException(status_code=404, detail="Frame not found")
++        # label_ui_kit: clips read from the video have no JPEG files; SAM reads the frame itself
++        video = video_service.video_info(project_id, resolved_video_id) if resolved_video_id else None
++        if not (video and video.get("frame_source") == "video" and 0 <= payload.frame_index < int(video.get("frame_count") or 0)):
++            raise HTTPException(status_code=404, detail="Frame not found")
++        image_size = [int(video["height"]), int(video["width"])]
      object_id = payload.object_id
      created_object_id = None
 -    if object_id is None and (payload.points or payload.box):
@@ -139,15 +150,16 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
          created = annotation_store.ensure_object(project_id, None, payload.category or payload.text, payload.frame_index, resolved_video_id)
          object_id = int(created["object_id"])
          created_object_id = object_id
-@@ -224,6 +230,7 @@
+@@ -224,6 +235,8 @@
              box=payload.box,
              points=[p.model_dump() for p in payload.points],
              category=payload.category,
 +            id_base=id_base,
++            image_size=image_size,
          )
      except Exception as exc:
          logger.exception('SAM segmentation failed: project=%s video=%s session=%s frame=%s object=%s',
-@@ -235,6 +242,7 @@
+@@ -235,6 +248,7 @@
          if created_object_id is not None:
              annotation_store.delete_object(project_id, created_object_id, resolved_video_id)
          raise HTTPException(status_code=400, detail="SAM returned no masks for this prompt. Select only one prompt type, then try a larger box or a positive point near the object center.")
@@ -155,7 +167,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
      if object_id is not None:
          results = [_merge_results_for_object(results, object_id)]
      objects = {}
-@@ -263,7 +271,7 @@
+@@ -263,7 +277,7 @@
          "points": [p.model_dump() for p in payload.points],
          "text": payload.text,
      }, resolved_video_id)
@@ -164,7 +176,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  
  
  @router.post("/propagate")
-@@ -287,11 +295,15 @@
+@@ -287,11 +301,15 @@
  
      def worker() -> None:
          output_frames: set[int] = set()
@@ -181,7 +193,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
              output_frames.add(int(saved["frame_index"]))
              publish({"type": "frame", "frame": saved})
  
-@@ -325,20 +337,25 @@
+@@ -325,20 +343,25 @@
  
      async def stream():
          threading.Thread(target=worker, daemon=True).start()
@@ -208,7 +220,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  
  
  @router.post("/propagate/cancel")
-@@ -352,9 +369,14 @@
+@@ -352,9 +375,14 @@
      return {"cancelled": True}
  
  
@@ -224,6 +236,87 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
      for result in frame["objects"]:
          path = mask_path(settings.projects_dir, project_id, result["object_id"], frame["frame_index"], video_id)
          save_mask_png(result["mask"], path)
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/videos.py w1patched/backend/app/api/videos.py
+--- w1en_snapshot/app/api/videos.py	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/backend/app/api/videos.py	2026-12-22 16:46:29.271283985 +0200
+@@ -1,5 +1,5 @@
+ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+-from fastapi.responses import FileResponse
++from fastapi.responses import FileResponse, Response
+ 
+ from app.api.deps import annotation_store, settings, video_service
+ from app.utils.mask import overlay_masks, read_mask_png
+@@ -41,25 +41,42 @@
+         raise HTTPException(status_code=400, detail=str(exc)) from exc
+ 
+ 
+-@router.get("/frames/{frame_index}")
+-def get_frame(project_id: str, frame_index: int, video_id: str | None = Query(default=None)) -> FileResponse:
++def frame_image(project_id: str, frame_index: int, video_id: str | None):
++    """label_ui_kit: the frame's JPEG file if the clip has one, else JPEG bytes decoded from the video."""
+     resolved_video_id = video_service.active_video_id(project_id, video_id)
+     root = project_dir(settings.projects_dir, project_id)
+     base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
+     path = base / "frames" / f"{frame_index:06d}.jpg"
+-    if not path.exists():
+-        raise HTTPException(status_code=404, detail="Frame not found")
+-    return FileResponse(path, media_type="image/jpeg")
++    if path.exists():
++        return resolved_video_id, path
++    video = video_service.video_info(project_id, resolved_video_id) if resolved_video_id else None
++    if video and video.get("frame_source") == "video":
++        from app.services import video_source
++        decoder = video_source.decoder_status()
++        if decoder["mode"] != "video":
++            raise HTTPException(status_code=503, detail=f"This clip is read from the video with torchcodec, which is not available now: {decoder['reason']}")
++        try:
++            return resolved_video_id, video_source.clip(root / video["video_path"]).jpeg(frame_index)
++        except IndexError:
++            pass
++        except FileNotFoundError as exc:
++            raise HTTPException(status_code=404, detail=f"{exc}. Put the file back to keep labelling this clip.") from exc
++    raise HTTPException(status_code=404, detail="Frame not found")
++
++
++@router.get("/frames/{frame_index}")
++def get_frame(project_id: str, frame_index: int, video_id: str | None = Query(default=None)):
++    _, image = frame_image(project_id, frame_index, video_id)
++    if isinstance(image, bytes):
++        return Response(content=image, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
++    return FileResponse(image, media_type="image/jpeg")
+ 
+ 
+ @router.get("/frames/{frame_index}/overlay")
+ def get_overlay(project_id: str, frame_index: int, video_id: str | None = Query(default=None)) -> FileResponse:
+     root = project_dir(settings.projects_dir, project_id)
+-    resolved_video_id = video_service.active_video_id(project_id, video_id)
++    resolved_video_id, frame_path = frame_image(project_id, frame_index, video_id)
+     base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
+-    frame_path = base / "frames" / f"{frame_index:06d}.jpg"
+-    if not frame_path.exists():
+-        raise HTTPException(status_code=404, detail="Frame not found")
+     objects = annotation_store.object_records(project_id, resolved_video_id)
+     masks = []
+     frame = annotation_store.frame_annotations(project_id, frame_index, resolved_video_id)
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/config.py w1patched/backend/app/config.py
+--- w1en_snapshot/app/config.py	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/backend/app/config.py	2026-12-22 16:42:38.016140995 +0200
+@@ -16,6 +16,7 @@
+     sam_device: str
+     sam_frame_cache_size: int = 8
+     sam_feature_cache_size: int = 4
++    sam_evict_frame_outputs: bool = True
+     sam_offload_state_to_cpu: bool = True
+     sam_debug_logging: bool = False
+     sam_gpu_pool: bool = True
+@@ -50,6 +51,7 @@
+         sam_debug_logging=os.getenv("SAM_DEBUG_LOGGING", "false").lower() == "true",
+         sam_frame_cache_size=max(1, int(os.getenv("SAM_FRAME_CACHE_SIZE", "8"))),
+         sam_feature_cache_size=max(1, int(os.getenv("SAM_FEATURE_CACHE_SIZE", "4"))),
++        sam_evict_frame_outputs=os.getenv("SAM_EVICT_FRAME_OUTPUTS", "true").lower() == "true",
+         sam_offload_state_to_cpu=os.getenv("SAM_OFFLOAD_STATE_TO_CPU", "true").lower() == "true",
+         sam_backend=os.getenv("SAM_BACKEND", "mock"),
+         sam_precision=os.getenv("SAM_PRECISION", "bfloat16"),
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/app/main.py
 --- w1en_snapshot/app/main.py	2026-12-20 13:42:29.933381886 +0200
 +++ w1patched/backend/app/main.py	2026-12-20 21:47:57.364116050 +0200
@@ -306,13 +399,86 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_worker.py w1
      except Exception as exc:
          status.update(status='failed', stage='Export failed', error=str(exc), finished_at=time.time())
      write_status(path, status)
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/frame_loader.py w1patched/backend/app/services/frame_loader.py
+--- w1en_snapshot/app/services/frame_loader.py	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/backend/app/services/frame_loader.py	2026-12-22 16:42:10.793364202 +0200
+@@ -15,17 +15,25 @@
+                             key=lambda p: int(p.stem))
+         if not self.paths:
+             raise ValueError('Video has no decoded frames')
++        self._setup(len(self.paths), image_size, mean, std, capacity)
++        with Image.open(self.paths[0]) as image:
++            self.video_width, self.video_height = image.size
++
++    def _setup(self, count: int, image_size: int, mean: tuple, std: tuple, capacity: int) -> None:
++        self.count = count
+         self.image_size = image_size
+         self.mean = mean
+         self.std = std
+         self.capacity = max(1, capacity)
+         self.cache: OrderedDict[int, object] = OrderedDict()
+         self._lock = RLock()
+-        with Image.open(self.paths[0]) as image:
+-            self.video_width, self.video_height = image.size
++
++    def _rgb(self, index: int) -> Image.Image:
++        with Image.open(self.paths[index]) as source:
++            return source.convert('RGB')
+ 
+     def __len__(self) -> int:
+-        return len(self.paths)
++        return self.count
+ 
+     def __getitem__(self, index):
+         import torch
+@@ -43,9 +51,8 @@
+                 self.cache.move_to_end(index)
+                 return self.cache[index]
+             # Match the official PIL bilinear resize / fp16 normalization path.
+-            with Image.open(self.paths[index]) as source:
+-                image = source.convert('RGB').resize((self.image_size, self.image_size), Image.Resampling.BILINEAR)
+-                pixels = np.array(image, dtype=np.float32) / 255.0
++            image = self._rgb(index).resize((self.image_size, self.image_size), Image.Resampling.BILINEAR)
++            pixels = np.array(image, dtype=np.float32) / 255.0
+             tensor = torch.from_numpy(pixels).permute(2, 0, 1).to(dtype=torch.float16)
+             tensor.sub_(torch.tensor(self.mean, dtype=torch.float16)[:, None, None])
+             tensor.div_(torch.tensor(self.std, dtype=torch.float16)[:, None, None])
+@@ -72,8 +79,26 @@
+             self.cache.clear()
+ 
+ 
++class VideoFrameLoader(LazyFrameLoader):
++    """label_ui_kit: the same frames read straight from the video file with torchcodec (no JPEG files)."""
++
++    def __init__(self, video_path: str, image_size: int, mean: tuple, std: tuple, capacity: int = 8):
++        from app.services.video_source import open_decoder
++        self.decoder = open_decoder(video_path)
++        meta = self.decoder.metadata
++        count = int(meta.num_frames or 0)
++        if count <= 0:
++            raise ValueError(f'No frames in {video_path}')
++        self._setup(count, image_size, mean, std, capacity)
++        self.video_width, self.video_height = int(meta.width), int(meta.height)
++
++    def _rgb(self, index: int) -> Image.Image:
++        from app.services.video_source import rgb_frame
++        return Image.fromarray(rgb_frame(self.decoder, index))
++
++
+ @contextmanager
+-def lazy_frame_source(model, loader: LazyFrameLoader):
++def lazy_frame_source(model, loader: LazyFrameLoader):  # also VideoFrameLoader
+     """Adapt the checked-in SAM loaders without replacing official init_state.
+ 
+     The caller must serialize model operations while module loader references
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1patched/backend/app/services/pod_import.py
 --- w1en_snapshot/app/services/pod_import.py	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/backend/app/services/pod_import.py	2026-12-20 21:45:09.027314144 +0200
-@@ -0,0 +1,363 @@
++++ w1patched/backend/app/services/pod_import.py	2026-12-22 16:43:13.351807255 +0200
+@@ -0,0 +1,375 @@
 +"""label_ui_kit: add videos that already live on the pod filesystem (no browser upload).
 +
-+- Video files are symlinked into the project and decoded to JPEG frames in a background thread.
++- Video files are symlinked into the project. With torchcodec they are only scanned (frames are decoded on
++  demand, see video_source.py); without it they are decoded to JPEG frames in a background thread.
 +- Folders of JPEG frames are linked as-is (no re-encoding); PNG/other images are converted in the background.
 +- Progress lives in <video_root>/import_status.json, so it survives concurrent project.json writes and
 +  is merged into every project payload until the video is ready.
@@ -426,7 +592,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1pat
 +        if status and status.get("import_state") in ("queued", "processing") and video.get("video_id") not in _active:
 +            status.update(import_state="failed", import_error="Server restarted during import; remove this video and add it again")
 +        if status:
-+            for key in ("import_state", "import_done", "import_total", "import_error", "fps", "width", "height", "frame_count", "duration"):
++            for key in ("import_state", "import_done", "import_total", "import_error", "fps", "width", "height", "frame_count", "duration", "frame_source", "import_note"):
 +                if key in status:
 +                    video[key] = status[key]
 +    active = next((v for v in project.get("videos", []) if v.get("video_id") == project.get("active_video_id")), None)
@@ -521,7 +687,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1pat
 +                return  # removed while importing
 +            for video in project.get("videos", []):
 +                if video.get("video_id") == video_id:
-+                    video.update({k: status[k] for k in ("fps", "width", "height", "frame_count", "duration")})
++                    video.update({k: status[k] for k in ("fps", "width", "height", "frame_count", "duration", "frame_source", "import_note") if k in status})
 +                    video["import_state"] = "ready"
 +            if not project.get("active_video_id"):
 +                project["active_video_id"] = video_id
@@ -531,6 +697,17 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1pat
 +
 +
 +def _decode_video(source: Path, video_root: Path, status: dict, video_id: str = "") -> dict:
++    from app.services import video_source
++    decoder = video_source.decoder_status()
++    if decoder["mode"] == "video":
++        try:
++            return video_source.probe(source)  # frames are decoded on demand; nothing is written
++        except Exception as exc:  # noqa: BLE001 - fall back to OpenCV + JPEG frames, and say so
++            if video_source.MODE == "video":
++                raise
++            status["import_note"] = f"torchcodec could not read this file ({str(exc).splitlines()[0][:160]}); converted to JPEG frames instead"
++    else:
++        status["import_note"] = f"Converted to JPEG frames: {decoder['reason']}"
 +    cap = cv2.VideoCapture(str(source))
 +    if not cap.isOpened():
 +        raise ValueError(f"OpenCV cannot open {source.name} (codec not supported?)")
@@ -675,23 +852,37 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1pat
 +    return video
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1patched/backend/app/services/sam_service.py
 --- w1en_snapshot/app/services/sam_service.py	2026-12-20 11:10:04.034978822 +0200
-+++ w1patched/backend/app/services/sam_service.py	2026-12-20 21:47:57.363855052 +0200
-@@ -16,7 +16,7 @@
++++ w1patched/backend/app/services/sam_service.py	2026-12-22 16:46:29.271555184 +0200
+@@ -15,8 +15,9 @@
+ 
  from app.config import Settings
  from app.services.annotation_store import AnnotationStore
- from app.services.frame_loader import LazyFrameLoader, lazy_frame_source
+-from app.services.frame_loader import LazyFrameLoader, lazy_frame_source
 -from app.services.sam_state import preserve_prompt_cache, align_multiplex_devices
++from app.services.frame_loader import LazyFrameLoader, VideoFrameLoader, lazy_frame_source
++from app.services.video_source import has_frame_images
 +from app.services.sam_state import preserve_prompt_cache, align_multiplex_devices, tolerate_uncached_frames
  from app.utils.mask import area_from_mask, bbox_from_mask, read_mask_png
  
  
-@@ -193,19 +193,46 @@
+@@ -176,7 +177,7 @@
+         self._sessions.clear()
+         if self._active_backend != 'mock':
+             self.load_model()
+-        session_id = uuid.uuid4().hex if self._active_backend == 'mock' else self._start_real_session(frames_dir)
++        session_id = uuid.uuid4().hex if self._active_backend == 'mock' else self._start_real_session(frames_dir, video_path)
+         self._sessions[session_id] = {'project_id': project_id, 'frames_dir': frames_dir, 'object_ids': []}
+         return session_id
+ 
+@@ -193,19 +194,48 @@
          points: list[dict] | None = None,
          mask: np.ndarray | None = None,
          category: str | None = None,
 +        id_base: int | None = None,
++        image_size: list[int] | None = None,
      ) -> list[dict]:
          self._check_project_session(project_id, session_id)
++        self._frame_size = tuple(image_size) if image_size else None  # (height, width) when no JPEG on disk
          if self._active_backend != 'mock':
              if not session_id:
                  raise RuntimeError('Start a video session before segmenting')
@@ -734,7 +925,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
      def _check_project_session(self, project_id: str, session_id: str | None) -> None:
          if session_id and self._sessions.get(session_id, {}).get("project_id") != project_id:
              raise ValueError("Session does not belong to this project")
-@@ -255,6 +282,8 @@
+@@ -255,6 +285,8 @@
                  if on_frame:
                      on_frame(frame)
                  frames.append({'frame_index': frame_index} if on_frame else frame)
@@ -743,7 +934,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          return frames
  
      @exclusive_inference
-@@ -268,13 +297,17 @@
+@@ -268,13 +300,17 @@
              return
          if self._model is None:
              raise RuntimeError("SAM model is not loaded.")
@@ -768,7 +959,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          record = self._sessions[session_id]
          record['object_ids'] = [value for value in record.get('object_ids', []) if value != object_id]
  
-@@ -285,6 +318,8 @@
+@@ -285,6 +321,8 @@
              with self._inference_context():
                  self._model.handle_request({'type': 'reset_session', 'session_id': session_id})
          self._sessions[session_id]['object_ids'] = []
@@ -777,7 +968,30 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
  
      def close_project_sessions(self, project_id: str) -> None:
          if not any(session['project_id'] == project_id for session in self._sessions.values()):
-@@ -409,13 +444,18 @@
+@@ -306,10 +344,19 @@
+                 self._model.handle_request({'type': 'close_session', 'session_id': session_id})
+         self._sessions.pop(session_id, None)
+ 
+-    def _start_real_session(self, frames_dir: str) -> str:
++    def _start_real_session(self, frames_dir: str, video_path: str | None = None) -> str:
+         model = self._model.model
+-        loader = LazyFrameLoader(frames_dir, model.image_size, model.image_mean,
+-                                 model.image_std, self.config.sam_frame_cache_size)
++        # label_ui_kit: clips with JPEG frames (older imports, frame folders) read those; others read the video
++        if not has_frame_images(frames_dir) and video_path and Path(video_path).is_file():
++            from app.services.video_source import decoder_status
++            decoder = decoder_status()
++            if decoder['mode'] != 'video':
++                raise RuntimeError(f"This clip is read from the video with torchcodec, which is not available now: {decoder['reason']}")
++            loader = VideoFrameLoader(video_path, model.image_size, model.image_mean,
++                                      model.image_std, self.config.sam_frame_cache_size)
++        else:
++            loader = LazyFrameLoader(frames_dir, model.image_size, model.image_mean,
++                                     model.image_std, self.config.sam_frame_cache_size)
+         kwargs: dict[str, Any] = {'resource_path': frames_dir, 'offload_video_to_cpu': True,
+                                   'async_loading_frames': False}
+         parameters = inspect.signature(model.init_state).parameters
+@@ -409,13 +456,18 @@
          torch.cuda.set_device(index)
          return torch.cuda.device(index)
  
@@ -797,7 +1011,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          request: dict[str, Any] = {
              "type": "add_prompt",
              "session_id": session_id,
-@@ -423,7 +463,7 @@
+@@ -423,7 +475,7 @@
              "text": text,
          }
          if object_id is not None:
@@ -806,7 +1020,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          if box:
              x1, y1, x2, y2 = box
              x1 = max(0.0, min(float(width), float(x1)))
-@@ -451,30 +491,42 @@
+@@ -451,30 +503,42 @@
                  for p in points
              ]
              request["point_labels"] = [int(p.get("label", 1)) for p in points]
@@ -857,7 +1071,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          finally:
              self._trim_feature_cache(request['session_id'])
  
-@@ -514,13 +566,23 @@
+@@ -514,13 +578,23 @@
          on_frame: Callable[[dict], None] | None = None,
          should_cancel: Callable[[], bool] | None = None,
      ) -> list[dict]:
@@ -882,7 +1096,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          if should_cancel and should_cancel():
              print(f"SAM propagate cancelled after {len(frames)} frame(s).", flush=True)
              return frames
-@@ -531,7 +593,7 @@
+@@ -531,7 +605,7 @@
              else:
                  reason = "no frames"
              print(f"SAM propagate returned {reason} on first attempt; retrying once.", flush=True)
@@ -891,7 +1105,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          print(f"SAM propagate frames saved candidates: {len(frames)}", flush=True)
          return frames
  
-@@ -563,6 +625,7 @@
+@@ -563,6 +637,7 @@
          frames: list[dict],
          abort_on_empty_start: bool,
          should_cancel: Callable[[], bool] | None = None,
@@ -899,33 +1113,114 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
      ) -> bool:
          with self._inference_context():
              from contextlib import closing
-@@ -587,12 +650,14 @@
-                         )
-                     masks = outputs.get("out_binary_masks")
-                     if masks is None:
-+                        if on_frame:
-+                            on_frame({"frame_index": frame_index, "objects": []})
-                         continue
-                     if len(masks.shape) >= 3:
-                         height, width = masks.shape[-2], masks.shape[-1]
-                     else:
-                         height, width = 0, 0
+@@ -571,36 +646,66 @@
+                     if should_cancel and should_cancel():
+                         return False
+                     frame_index = int(item["frame_index"])
+-                    if frame_index < min(start_frame, end_frame) or frame_index > max(start_frame, end_frame):
+-                        continue
+-                    outputs = item.get("outputs", item)
+-                    if abort_on_empty_start and not frames and self._is_empty_propagation_outputs(outputs):
+-                        print(f"SAM propagate cold-start empty item at frame {frame_index}; restarting propagation.", flush=True)
+-                        return True
+-                    self._log_propagate_item(frame_index, outputs)
+-                    if self._is_empty_propagation_outputs(outputs):
+-                        self._log_multiplex_propagation_state(
+-                            str(request.get("session_id", "")),
+-                            frame_index,
+-                            propagation_object_ids,
+-                            "empty-propagation-output",
+-                        )
+-                    masks = outputs.get("out_binary_masks")
+-                    if masks is None:
+-                        continue
+-                    if len(masks.shape) >= 3:
+-                        height, width = masks.shape[-2], masks.shape[-1]
+-                    else:
+-                        height, width = 0, 0
 -                    results = self._results_from_outputs(frame_index, outputs, width, height, self._source_name(), propagation_object_ids)
-+                    results = self._results_from_outputs(frame_index, outputs, width, height, self._source_name(), result_filter, session_id=str(request['session_id']))
-                     if results:
-                         frame = {"frame_index": frame_index, "objects": results}
+-                    if results:
+-                        frame = {"frame_index": frame_index, "objects": results}
++                    try:
++                        if self._handle_propagation_item(item, frame_index, request, start_frame, end_frame, propagation_object_ids, on_frame, frames, abort_on_empty_start, should_cancel, result_filter):
++                            return True
                          if should_cancel and should_cancel():
-@@ -601,6 +666,9 @@
-                             on_frame(frame)
-                         frames.append({'frame_index': frame_index} if on_frame else frame)
-                         self._trim_feature_cache(str(request['session_id']))
-+                    elif on_frame:
-+                        on_frame({"frame_index": frame_index, "objects": []})  # progress only
-+                        self._trim_feature_cache(str(request['session_id']))
+                             return False
+-                        if on_frame:
+-                            on_frame(frame)
+-                        frames.append({'frame_index': frame_index} if on_frame else frame)
+-                        self._trim_feature_cache(str(request['session_id']))
++                    finally:
++                        self._evict_cached_output(str(request['session_id']), frame_index)
++        return False
++
++    def _evict_cached_output(self, session_id: str, frame_index: int) -> None:
++        # label_ui_kit: SAM keeps a full-resolution mask per object for every propagated frame on the GPU
++        # (cached_frame_outputs, ~W*H bytes per object per frame) until the session is reset. The app has
++        # saved the frame by now, so drop SAM's copy; newer SAM 3.1 does the same with
++        # evict_cached_frame_outputs=True. tolerate_uncached_frames covers later prompts on this frame.
++        if not self.config.sam_evict_frame_outputs:
++            return
++        session = getattr(self._model, '_all_inference_states', {}).get(session_id)
++        state = session.get('state') if isinstance(session, dict) else None
++        cache = state.get('cached_frame_outputs') if isinstance(state, dict) else None
++        if isinstance(cache, dict):
++            cache.pop(frame_index, None)
++
++    def _handle_propagation_item(self, item, frame_index, request, start_frame, end_frame, propagation_object_ids,
++                                 on_frame, frames, abort_on_empty_start, should_cancel, result_filter) -> bool:
++        """Save one propagated frame. Returns True to restart the propagation (cold-start empty item)."""
++        if frame_index < min(start_frame, end_frame) or frame_index > max(start_frame, end_frame):
++            return False
++        outputs = item.get("outputs", item)
++        if abort_on_empty_start and not frames and self._is_empty_propagation_outputs(outputs):
++            print(f"SAM propagate cold-start empty item at frame {frame_index}; restarting propagation.", flush=True)
++            return True
++        self._log_propagate_item(frame_index, outputs)
++        if self._is_empty_propagation_outputs(outputs):
++            self._log_multiplex_propagation_state(
++                str(request.get("session_id", "")),
++                frame_index,
++                propagation_object_ids,
++                "empty-propagation-output",
++            )
++        masks = outputs.get("out_binary_masks")
++        if masks is None:
++            if on_frame:
++                on_frame({"frame_index": frame_index, "objects": []})
++            return False
++        if len(masks.shape) >= 3:
++            height, width = masks.shape[-2], masks.shape[-1]
++        else:
++            height, width = 0, 0
++        results = self._results_from_outputs(frame_index, outputs, width, height, self._source_name(), result_filter, session_id=str(request['session_id']))
++        if results:
++            frame = {"frame_index": frame_index, "objects": results}
++            if should_cancel and should_cancel():
++                return False
++            if on_frame:
++                on_frame(frame)
++            frames.append({'frame_index': frame_index} if on_frame else frame)
++            self._trim_feature_cache(str(request['session_id']))
++        elif on_frame:
++            on_frame({"frame_index": frame_index, "objects": []})  # progress only
++            self._trim_feature_cache(str(request['session_id']))
          return False
  
      def _is_empty_propagation_outputs(self, outputs: dict[str, Any]) -> bool:
-@@ -687,14 +755,19 @@
+@@ -647,10 +752,7 @@
+         )
+ 
+     def _mock_segment(self, project_id: str, frame_index: int, image_path: str, object_id: int | None, text: str | None, box: list[float] | None, points: list[dict], mask: np.ndarray | None, category: str | None) -> list[dict]:
+-        image = cv2.imread(image_path)
+-        if image is None:
+-            raise FileNotFoundError(image_path)
+-        height, width = image.shape[:2]
++        height, width = self._image_shape(image_path)
+         tracked = self.store.ensure_object(project_id, object_id, category, frame_index)
+         object_id = int(tracked["object_id"])
+         if mask is None:
+@@ -687,14 +789,19 @@
              "source": source,
          }
  
@@ -946,7 +1241,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
              if filter_object_ids and object_id not in filter_object_ids:
                  continue
              binary = mask.astype(bool)
-@@ -909,6 +982,7 @@
+@@ -909,6 +1016,7 @@
          if tracker is not None:
              preserve_prompt_cache(tracker)
              align_multiplex_devices(tracker)
@@ -954,7 +1249,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          for name, value in {
              "hotstart_delay": 0,
              "masklet_confirmation_enable": False,
-@@ -918,6 +992,7 @@
+@@ -918,6 +1026,7 @@
                  setattr(model, name, value)
          print(
              "SAM3.1 multiplex interactive tracking config: "
@@ -962,6 +1257,16 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
              f"hotstart_delay={getattr(model, 'hotstart_delay', None)}, "
              f"masklet_confirmation_enable={getattr(model, 'masklet_confirmation_enable', None)}, "
              f"postprocess_batch_size={getattr(model, 'postprocess_batch_size', None)}",
+@@ -940,6 +1049,9 @@
+         return np.asarray(value)
+ 
+     def _image_shape(self, image_path: str) -> tuple[int, int]:
++        size = getattr(self, '_frame_size', None)
++        if size:  # label_ui_kit: frame read from the video on demand; size comes from the video metadata
++            return int(size[0]), int(size[1])
+         image = cv2.imread(image_path)
+         if image is None:
+             raise FileNotFoundError(image_path)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_state.py w1patched/backend/app/services/sam_state.py
 --- w1en_snapshot/app/services/sam_state.py	2026-11-17 11:20:32.000000000 +0200
 +++ w1patched/backend/app/services/sam_state.py	2026-12-20 16:23:12.446567212 +0200
@@ -1004,7 +1309,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_state.py w1patc
 +    return done
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_service.py w1patched/backend/app/services/video_service.py
 --- w1en_snapshot/app/services/video_service.py	2026-12-20 13:42:29.935955671 +0200
-+++ w1patched/backend/app/services/video_service.py	2026-12-20 14:22:54.943990596 +0200
++++ w1patched/backend/app/services/video_service.py	2026-12-22 16:43:13.352020429 +0200
 @@ -90,7 +90,8 @@
          path = self.project_json_path(project_id)
          if not path.exists():
@@ -1031,7 +1336,21 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_service.py w1
          now = datetime.now(timezone.utc).isoformat()
          video = {
              "video_id": video_id,
-@@ -196,7 +200,7 @@
+@@ -185,6 +189,13 @@
+         base = video_root or self.video_path(project_id, video_id)
+         frames_dir = base / "frames"
+         frames_dir.mkdir(parents=True, exist_ok=True)
++        from app.services import video_source  # label_ui_kit: read frames on demand when torchcodec works
++        if video_source.decoder_status()["mode"] == "video":
++            try:
++                return video_source.probe(video_path)
++            except Exception:  # noqa: BLE001 - fall back to JPEG frames
++                if video_source.MODE == "video":
++                    raise
+         cap = cv2.VideoCapture(str(video_path))
+         if not cap.isOpened():
+             raise ValueError("Could not open uploaded video")
+@@ -196,7 +207,7 @@
              ok, frame = cap.read()
              if not ok:
                  break
@@ -1040,7 +1359,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_service.py w1
              frame_index += 1
          cap.release()
          duration = frame_index / fps if fps > 0 else 0
-@@ -240,6 +244,8 @@
+@@ -240,6 +251,8 @@
          video = next((item for item in project.get("videos", []) if item.get("video_id") == video_id), None)
          if video is None:
              raise KeyError(video_id)
@@ -1049,3 +1368,200 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_service.py w1
          if project.get("active_video_id") != video_id:
              project["active_video_id"] = video_id
              self._apply_active_video(project, video)
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_source.py w1patched/backend/app/services/video_source.py
+--- w1en_snapshot/app/services/video_source.py	1970-01-01 02:00:00.000000000 +0200
++++ w1patched/backend/app/services/video_source.py	2026-12-22 16:41:53.963551783 +0200
+@@ -0,0 +1,173 @@
++"""label_ui_kit: read video frames on demand with torchcodec instead of storing every frame as a JPEG.
++
++- Adding a video only scans the file (frame count, fps, size); nothing is written to frames/.
++- A browser frame request decodes that frame, encodes a JPEG and keeps recent ones in memory. A background
++  thread reads a few frames ahead, so playback and next-frame steps are served from memory.
++- SAM's frame loader opens its own decoder (a torchcodec decoder is not thread-safe).
++- Without torchcodec/FFmpeg (or with LABEL_UI_FRAME_SOURCE=jpeg) videos are converted to JPEG frames as before.
++- Clips imported before this change keep their JPEG frames and are served from them.
++"""
++import os
++import threading
++from collections import OrderedDict
++from pathlib import Path
++
++MODE = os.getenv("LABEL_UI_FRAME_SOURCE", "auto").strip().lower()  # auto | video | jpeg
++JPEG_QUALITY = int(os.getenv("LABEL_UI_FRAME_JPEG_QUALITY", "90"))
++CACHE_FRAMES = max(8, int(os.getenv("LABEL_UI_FRAME_CACHE", "96")))
++READAHEAD = max(0, int(os.getenv("LABEL_UI_FRAME_READAHEAD", "12")))
++THREADS = max(0, int(os.getenv("LABEL_UI_DECODE_THREADS", "2")))
++MAX_OPEN = max(1, int(os.getenv("LABEL_UI_OPEN_VIDEOS", "4")))
++
++_status: dict | None = None
++_status_lock = threading.Lock()
++
++
++def _short_reason(exc: BaseException) -> str:
++    text = str(exc)
++    if isinstance(exc, ModuleNotFoundError):
++        return "torchcodec is not installed in the SAM venv"
++    if "libtorchcodec" in text or "FFmpeg" in text or ".so" in text:
++        return "torchcodec cannot load FFmpeg 4-8 shared libraries (libavcodec etc.)"
++    return f"torchcodec failed to load: {text.splitlines()[0][:200] if text else type(exc).__name__}"
++
++
++def decoder_status() -> dict:
++    """{'mode': 'video'|'jpeg', 'reason': str|None, 'version': str|None}, computed once per process."""
++    global _status
++    with _status_lock:
++        if _status is None:
++            if MODE == "jpeg":
++                _status = {"mode": "jpeg", "reason": "LABEL_UI_FRAME_SOURCE=jpeg", "version": None}
++            else:
++                try:
++                    import torchcodec
++                    from torchcodec.decoders import VideoDecoder  # noqa: F401 - loads the FFmpeg libraries
++                    _status = {"mode": "video", "reason": None, "version": getattr(torchcodec, "__version__", None)}
++                except Exception as exc:  # noqa: BLE001 - any load failure means "use JPEG frames"
++                    _status = {"mode": "jpeg", "reason": _short_reason(exc), "version": None}
++        return dict(_status)
++
++
++def open_decoder(path: str | Path):
++    from torchcodec.decoders import VideoDecoder
++    # exact mode scans the file once, so frame indices match what SAM and the browser see
++    return VideoDecoder(str(path), seek_mode="exact", num_ffmpeg_threads=THREADS)
++
++
++def probe(path: str | Path) -> dict:
++    """Frame count, fps and size of a video, after checking its first frame decodes."""
++    decoder = open_decoder(path)
++    meta = decoder.metadata
++    count = int(meta.num_frames or 0)
++    if count <= 0:
++        raise ValueError(f"No frames in {Path(path).name}")
++    decoder.get_frame_at(0)
++    fps = float(meta.average_fps or 0)
++    return {"fps": fps, "width": int(meta.width or 0), "height": int(meta.height or 0),
++            "frame_count": count, "duration": count / fps if fps > 0 else 0, "frame_source": "video"}
++
++
++def rgb_frame(decoder, index: int):
++    """HxWx3 uint8 RGB numpy array."""
++    return decoder.get_frame_at(index).data.permute(1, 2, 0).contiguous().numpy()
++
++
++class _Clip:
++    """One open video for the browser: decoder + JPEG cache + read-ahead thread."""
++
++    def __init__(self, path: str):
++        self.path = path
++        self.decoder = open_decoder(path)
++        self.count = int(self.decoder.metadata.num_frames or 0)
++        self.cond = threading.Condition()
++        self.cache: OrderedDict[int, bytes] = OrderedDict()
++        self.ahead = [0, -1]  # next frame to read ahead, last one
++        self.worker: threading.Thread | None = None
++
++    def _encode(self, index: int) -> bytes:  # caller holds self.cond
++        import cv2
++        rgb = rgb_frame(self.decoder, index)
++        ok, buffer = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
++        if not ok:
++            raise ValueError(f"Cannot encode frame {index}")
++        data = buffer.tobytes()
++        self.cache[index] = data
++        while len(self.cache) > CACHE_FRAMES:
++            self.cache.popitem(last=False)
++        return data
++
++    def jpeg(self, index: int) -> bytes:
++        if not 0 <= index < self.count:
++            raise IndexError(index)
++        with self.cond:
++            waited = 0
++            # the read-ahead thread is about to decode this frame: wait for it instead of seeking
++            while index not in self.cache and self.worker is not None and self.ahead[0] <= index <= self.ahead[1] and waited < 40:
++                self.cond.wait(0.25)
++                waited += 1
++            data = self.cache.get(index)
++            if data is None:
++                data = self._encode(index)
++            else:
++                self.cache.move_to_end(index)
++            if READAHEAD:
++                self._read_ahead(index + 1, min(self.count - 1, index + READAHEAD))
++            return data
++
++    def _read_ahead(self, first: int, last: int) -> None:  # caller holds self.cond
++        if first > last:
++            return
++        if self.worker is not None and self.ahead[0] <= first <= self.ahead[1] + 1:
++            self.ahead[1] = max(self.ahead[1], last)
++            return
++        self.ahead = [first, last]
++        if self.worker is None:
++            self.worker = threading.Thread(target=self._run, name="frame-readahead", daemon=True)
++            self.worker.start()
++
++    def _run(self) -> None:
++        with self.cond:
++            try:
++                while self.ahead[0] <= self.ahead[1]:
++                    index = self.ahead[0]
++                    if index not in self.cache:
++                        try:
++                            self._encode(index)
++                        except Exception:  # noqa: BLE001 - a foreground request will report it
++                            break
++                    self.ahead[0] = index + 1
++                    self.cond.notify_all()
++                    self.cond.wait(0.001)  # let waiting requests in between frames
++            finally:
++                self.worker = None
++                self.ahead = [0, -1]
++                self.cond.notify_all()
++
++
++_clips: OrderedDict[str, _Clip] = OrderedDict()
++_clips_lock = threading.Lock()
++
++
++def clip(path: str | Path) -> _Clip:
++    source = Path(path)
++    if not source.exists():
++        raise FileNotFoundError(f"Source video not found: {source.resolve() if source.is_symlink() else source}")
++    key = str(source.resolve())
++    with _clips_lock:
++        item = _clips.get(key)
++        if item is None:
++            item = _clips[key] = _Clip(key)
++            while len(_clips) > MAX_OPEN:
++                _clips.popitem(last=False)
++        else:
++            _clips.move_to_end(key)
++        return item
++
++
++def has_frame_images(frames_dir: str | Path) -> bool:
++    try:
++        with os.scandir(frames_dir) as entries:
++            return any(Path(entry.name).suffix.lower() in {".jpg", ".jpeg", ".png"} for entry in entries)
++    except OSError:
++        return False
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/utils/mask.py w1patched/backend/app/utils/mask.py
+--- w1en_snapshot/app/utils/mask.py	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/backend/app/utils/mask.py	2026-12-22 16:42:55.728155779 +0200
+@@ -69,10 +69,13 @@
+     return mask > 0
+ 
+ 
+-def overlay_masks(image_path: Path, masks: list[tuple[np.ndarray, tuple[int, int, int], list[float] | None]], out_path: Path) -> None:
+-    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
++def overlay_masks(image_path: Path | bytes, masks: list[tuple[np.ndarray, tuple[int, int, int], list[float] | None]], out_path: Path) -> None:
++    if isinstance(image_path, bytes):  # label_ui_kit: frame decoded from the video (JPEG bytes)
++        image = cv2.imdecode(np.frombuffer(image_path, np.uint8), cv2.IMREAD_COLOR)
++    else:
++        image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+     if image is None:
+-        raise FileNotFoundError(str(image_path))
++        raise FileNotFoundError("frame image")
+     overlay = image.copy()
+     alpha = 0.45
+     for mask, color_rgb, bbox in masks:

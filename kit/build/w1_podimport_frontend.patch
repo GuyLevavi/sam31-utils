@@ -88,7 +88,7 @@ diff -ruN w1en_snapshot/src/api/export.ts w1patched/frontend/src/api/export.ts
  
 diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
 --- w1en_snapshot/src/api/project.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/api/project.ts	2026-12-20 21:46:03.807601603 +0200
++++ w1patched/frontend/src/api/project.ts	2026-12-22 16:43:39.395190957 +0200
 @@ -76,6 +76,8 @@
  
  
@@ -105,7 +105,7 @@ diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
 +
 +// label_ui_kit: pod filesystem import (no upload)
 +export interface PodEntry { name: string; path: string; kind: "dir" | "video"; size?: number }
-+export interface PodListing { path: string | null; parent: string | null; roots: string[]; entries: PodEntry[]; image_count: number }
++export interface PodListing { path: string | null; parent: string | null; roots: string[]; entries: PodEntry[]; image_count: number; decoder?: { mode: "video" | "jpeg"; reason: string | null; version: string | null } }
 +
 +export async function listPodDir(path?: string) {
 +  const { data } = await api.get("/podfs/list", { params: path ? { path } : undefined });
@@ -533,8 +533,8 @@ diff -ruN w1en_snapshot/src/components/ObjectPanel.tsx w1patched/frontend/src/co
              <button disabled={!trackedInSession || !sessionId} title="Remove from current SAM session" onClick={(e) => { e.stopPropagation(); removeTrackedObject(obj.objectId); }}>
 diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/components/PodBrowser.tsx
 --- w1en_snapshot/src/components/PodBrowser.tsx	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/components/PodBrowser.tsx	2026-12-20 14:27:16.402293377 +0200
-@@ -0,0 +1,94 @@
++++ w1patched/frontend/src/components/PodBrowser.tsx	2026-12-22 16:43:39.395319638 +0200
+@@ -0,0 +1,96 @@
 +// label_ui_kit: pick videos / frame folders that already live on the pod. Nothing is uploaded.
 +import axios from "axios";
 +import { ArrowUp, Film, Folder, FolderOpen, Images, RefreshCw } from "lucide-react";
@@ -596,6 +596,8 @@ diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/com
 +    <div className="account-card" style={{ width: "min(760px, 94vw)", boxSizing: "border-box", padding: 20, display: "grid", gap: 12 }}>
 +      <h2 id="pod-browser-title">Add videos from the pod</h2>
 +      <p style={{ margin: 0 }}>Files stay on the pod; only the frames you look at are sent to your browser. Tick video files, or a folder of frames.</p>
++      {listing?.decoder?.mode === "video" && <div className="inline-note info">Videos are read directly from the file (torchcodec {listing.decoder.version}); no frames are copied. Keep the source file in place while you label it.</div>}
++      {listing?.decoder?.mode === "jpeg" && <div className="inline-note">Videos will be converted to JPEG frames on the pod's disk (about 0.2–0.4 MB per 1080p frame): {listing.decoder.reason}.</div>}
 +      <form style={{ display: "flex", gap: 8 }} onSubmit={e => { e.preventDefault(); void load(typed.trim()); }}>
 +        <button type="button" className="command" title="Up" disabled={!listing?.parent} onClick={() => listing?.parent && void load(listing.parent)}><ArrowUp size={16} /></button>
 +        <input className="text-input" style={{ flex: 1, fontFamily: "monospace" }} value={typed} placeholder="/path/on/pod" onChange={e => setTyped(e.target.value)} aria-label="Pod path" />
@@ -669,7 +671,7 @@ diff -ruN w1en_snapshot/src/components/ProjectManager.tsx w1patched/frontend/src
  }
 diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/components/ProjectPanel.tsx
 --- w1en_snapshot/src/components/ProjectPanel.tsx	2026-12-20 13:42:29.928431699 +0200
-+++ w1patched/frontend/src/components/ProjectPanel.tsx	2026-12-20 23:35:29.569718289 +0200
++++ w1patched/frontend/src/components/ProjectPanel.tsx	2026-12-22 16:43:39.395543119 +0200
 @@ -1,11 +1,13 @@
  import axios from "axios";
 -import { normalizeProject, applyProjectPayload, defaultProjectName } from "../utils/project";
@@ -801,7 +803,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
    async function openVideo(videoId: string) {
      if (!project || !videoId) return;
      const data = await activateVideo(project.projectId, videoId);
-@@ -90,46 +180,24 @@
+@@ -90,46 +180,25 @@
      }
    }
  
@@ -848,8 +850,9 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
 +      <div className="panel-title">Project<HelpTip title="Projects and videos">
 +        <ul>
 +          <li><b>Status</b>: <i>To do</i> (no labels) and <i>In progress</i> (some frames labelled) are set automatically. <i>Done</i> is yours to set from the dropdown; <i>Auto</i> goes back to automatic.</li>
-+          <li><b>Add from pod</b> uses files already on the pod; nothing is uploaded. The clip is converted to frames in the background, and you can label as soon as it shows Ready.</li>
-+          <li><b>Removing a clip</b> moves its masks, labels and exports into the project's <code>removed_videos</code> folder (recoverable by hand) and deletes its decoded frames. The original video file is never touched.</li>
++          <li><b>Add from pod</b> uses files already on the pod; nothing is uploaded. With torchcodec a video is only scanned (a second or two) and its frames are decoded when you look at them, so <b>keep the source file where it is</b> while labelling. Without torchcodec the clip is converted to JPEG frames in the background (the Add dialog says which).</li>
++          <li>The first view of a far-away frame can take up to a second or two (the decoder starts from the previous keyframe); stepping and playback are read ahead.</li>
++          <li><b>Removing a clip</b> moves its masks, labels and exports into the project's <code>removed_videos</code> folder (recoverable by hand) and deletes any JPEG frames made for it. The original video file is never touched.</li>
 +          <li>The last project you opened reopens after a page reload. <b>Projects</b> lists all of them with how many videos are done.</li>
 +        </ul>
 +      </HelpTip></div>
@@ -864,7 +867,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
        <button className="command" disabled={creating} onClick={() => {
          if (!showCreate) {
            const name = defaultProjectName();
-@@ -141,6 +209,7 @@
+@@ -141,6 +210,7 @@
        }} title="Create project">
          <FolderPlus size={18} /> New
        </button>
@@ -872,7 +875,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
        {showCreate && (
          <div className="create-project-panel">
            <label>
-@@ -178,51 +247,23 @@
+@@ -178,51 +248,23 @@
            {createMessage && <span className="status-line">{createMessage}</span>}
          </div>
        )}
@@ -938,7 +941,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
        {project && project.videos.length > 0 && (
          <div className="video-picker">
            <div className="video-picker-title">
-@@ -240,19 +281,42 @@
+@@ -240,19 +282,43 @@
                const active = video.videoId === project.activeVideoId;
                const label = videoDisplayLabel(video);
                return (
@@ -968,6 +971,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
 +                    <progress style={{ width: "100%" }} value={video.importDone ?? 0} max={video.importTotal || undefined} />
 +                  </span>}
 +                  {video.importState === "failed" && <span className="video-meta" style={{ color: "#b42318" }}>Failed: {video.importError}</span>}
++                  {video.importNote && video.importState !== "failed" && <span className="video-meta" title={video.importNote}>JPEG frames (no torchcodec)</span>}
 +                </button>
 +                {video.videoId && stats[video.videoId] && <select aria-label={`Status of ${video.name}`} title="Label status (Done is set by you; the others follow the labels)"
 +                  value={stats[video.videoId].label_status_manual ? stats[video.videoId].label_status : ""}
@@ -984,7 +988,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
                );
              })}
              {filteredVideos.length === 0 && <span className="empty-prompts">No matching videos</span>}
-@@ -291,6 +355,14 @@
+@@ -291,6 +357,14 @@
    return [video.name, video.relativePath, video.videoId].filter(Boolean).join(" ");
  }
  
@@ -1001,7 +1005,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
    return (
 diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/components/PromptPanel.tsx
 --- w1en_snapshot/src/components/PromptPanel.tsx	2026-12-20 13:42:29.931073648 +0200
-+++ w1patched/frontend/src/components/PromptPanel.tsx	2026-12-20 23:35:00.309698128 +0200
++++ w1patched/frontend/src/components/PromptPanel.tsx	2026-12-22 16:43:46.311644601 +0200
 @@ -3,8 +3,9 @@
  import { useEffect, useRef, useState } from "react";
  import { getProject } from "../api/project";
@@ -1080,13 +1084,11 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
    async function onCancelPropagation() {
      const run = activeRunRef.current;
      if (!run || stopping) return;
-@@ -124,12 +148,25 @@
+@@ -124,12 +148,23 @@
    }
  
  
 +  // SAM 3.1 caches one bool mask (video width x height) per tracked object per propagated frame on the GPU
-+  const passFrames = Math.abs(endFrame - startFrame) + 1;
-+  const passGb = project ? passFrames * state.sessionObjectIds.length * project.width * project.height / 1e9 : 0;
 +
    return (
      <section className="panel">
@@ -1097,8 +1099,8 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
 +          <li>After a text prompt SAM keeps looking on every frame, so new matches can appear partway through as new objects.</li>
 +          <li>Each frame is saved as soon as it arrives; <b>Stop (G)</b> keeps everything done so far. Frames where nothing is found still move the bar.</li>
 +          <li><b>Fixing drift:</b> go to the bad frame, select the object, add points, Segment, then Propagate again from there.</li>
-+          <li><b>Long passes cost memory:</b> SAM keeps a full-size mask for every tracked object on every propagated frame in GPU memory (width × height bytes each, about 2 MB at 1080p). It is freed only by a text or box prompt, Reset or Release GPU. 2,700 frames × 5 objects at 1080p is about 27 GB.</li>
-+          <li>On a smaller GPU, propagate a few hundred frames at a time and check the result before going on.</li>
++          <li><b>Long passes:</b> SAM keeps a full-size mask per tracked object for every frame it propagates (about 2 MB per object per frame at 1080p). The app drops SAM's copy as soon as the frame is saved, so GPU memory no longer piles up over a long range. SAM's own tracking memory still grows a little per frame (in RAM, not GPU) until Reset or Release GPU.</li>
++          <li>Even so, propagate a few hundred frames at a time and check for drift before going on: fixing early is cheaper than re-running a whole clip.</li>
 +        </ul>
 +      </HelpTip></div>
        <div className="field-row">
@@ -1109,7 +1111,7 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
        </div>
        <select className="text-input" value={direction} onChange={(e) => setDirection(e.target.value as "forward" | "backward" | "bidirectional")}>
          <option value="forward">forward</option>
-@@ -137,14 +174,17 @@
+@@ -137,11 +172,11 @@
          <option value="bidirectional">bidirectional</option>
        </select>
        {propagating ? (
@@ -1123,12 +1125,6 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
            <Repeat size={18} /> Propagate {state.sessionObjectIds.length > 0 ? `(${state.sessionObjectIds.length})` : ""}
          </button>
        )}
-+      {!propagating && passGb >= 4 && <div className="inline-note" title="SAM keeps a full-size mask per tracked object per propagated frame on the GPU until a text/box prompt, Reset or Release GPU">
-+        This pass may hold about {passGb.toFixed(0)} GB of GPU memory for SAM's masks ({passFrames} frames × {state.sessionObjectIds.length} object{state.sessionObjectIds.length === 1 ? "" : "s"}). Consider a shorter range.
-+      </div>}
-       {activeRun && <span className="status-line" title={activeRun.label}>Propagating: {activeRun.label}</span>}
-       {propagating && propagationProgress && (
-         <div className="propagation-progress">
 diff -ruN w1en_snapshot/src/components/Timeline.tsx w1patched/frontend/src/components/Timeline.tsx
 --- w1en_snapshot/src/components/Timeline.tsx	2026-12-20 11:10:04.028710574 +0200
 +++ w1patched/frontend/src/components/Timeline.tsx	2026-12-20 16:53:53.487633657 +0200
@@ -1587,8 +1583,8 @@ diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
 +.tracked-badge { font-size: 10px; font-weight: 700; color: #0f766e; background: #e6f6f3; border: 1px solid #b7e3da; border-radius: 4px; padding: 0 4px; white-space: nowrap; }
 diff -ruN w1en_snapshot/src/types/project.ts w1patched/frontend/src/types/project.ts
 --- w1en_snapshot/src/types/project.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/types/project.ts	2026-12-20 14:24:21.262423836 +0200
-@@ -7,6 +7,11 @@
++++ w1patched/frontend/src/types/project.ts	2026-12-22 16:43:39.395075275 +0200
+@@ -7,6 +7,13 @@
    height: number;
    frameCount: number;
    duration: number;
@@ -1596,22 +1592,24 @@ diff -ruN w1en_snapshot/src/types/project.ts w1patched/frontend/src/types/projec
 +  importDone?: number;
 +  importTotal?: number;
 +  importError?: string;
++  importNote?: string;
++  frameSource?: string;
 +  sourcePath?: string;
  }
  
  export interface ProjectInfo {
 diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/project.ts
 --- w1en_snapshot/src/utils/project.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/utils/project.ts	2026-12-20 21:46:03.807833383 +0200
++++ w1patched/frontend/src/utils/project.ts	2026-12-22 16:43:57.902333208 +0200
 @@ -5,6 +5,7 @@
  interface RawVideo {
    video_id?: string; name?: string; relative_path?: string;
    fps?: number; width?: number; height?: number; frame_count?: number; duration?: number;
-+  import_state?: string; import_done?: number; import_total?: number; import_error?: string; source_path?: string;
++  import_state?: string; import_done?: number; import_total?: number; import_error?: string; import_note?: string; frame_source?: string; source_path?: string;
  }
  interface RawProject extends RawVideo {
    project_id: string; videos?: RawVideo[]; active_video_id?: string; paths?: Record<string, string>;
-@@ -27,13 +28,18 @@
+@@ -27,13 +28,20 @@
      width: video.width ?? 0,
      height: video.height ?? 0,
      frameCount: video.frame_count ?? 0,
@@ -1621,6 +1619,8 @@ diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/projec
 +    importDone: video.import_done,
 +    importTotal: video.import_total,
 +    importError: video.import_error,
++    importNote: video.import_note,
++    frameSource: video.frame_source,
 +    sourcePath: video.source_path
    }));
    return {
@@ -1632,7 +1632,7 @@ diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/projec
      paths: data.paths ?? {},
      fps: data.fps ?? 0,
      width: data.width ?? 0,
-@@ -46,6 +52,7 @@
+@@ -46,6 +54,7 @@
  
  export function applyProjectPayload(data: ProjectPayload) {
    const store = useProjectStore.getState();
@@ -1640,7 +1640,7 @@ diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/projec
    store.setProject(normalizeProject(data.project));
    store.setObjects(Object.values(data.annotations?.objects ?? {}).map(obj => ({
      objectId: obj.object_id, trackId: obj.track_id, category: obj.category, color: obj.color,
-@@ -57,6 +64,7 @@
+@@ -57,6 +66,7 @@
  }
  
  export function clearWorkspace() {

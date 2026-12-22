@@ -149,8 +149,6 @@ export default function PromptPanel() {
 
 
   // SAM 3.1 caches one bool mask (video width x height) per tracked object per propagated frame on the GPU
-  const passFrames = Math.abs(endFrame - startFrame) + 1;
-  const passGb = project ? passFrames * state.sessionObjectIds.length * project.width * project.height / 1e9 : 0;
 
   return (
     <section className="panel">
@@ -160,8 +158,8 @@ export default function PromptPanel() {
           <li>After a text prompt SAM keeps looking on every frame, so new matches can appear partway through as new objects.</li>
           <li>Each frame is saved as soon as it arrives; <b>Stop (G)</b> keeps everything done so far. Frames where nothing is found still move the bar.</li>
           <li><b>Fixing drift:</b> go to the bad frame, select the object, add points, Segment, then Propagate again from there.</li>
-          <li><b>Long passes cost memory:</b> SAM keeps a full-size mask for every tracked object on every propagated frame in GPU memory (width × height bytes each, about 2 MB at 1080p). It is freed only by a text or box prompt, Reset or Release GPU. 2,700 frames × 5 objects at 1080p is about 27 GB.</li>
-          <li>On a smaller GPU, propagate a few hundred frames at a time and check the result before going on.</li>
+          <li><b>Long passes:</b> SAM keeps a full-size mask per tracked object for every frame it propagates (about 2 MB per object per frame at 1080p). The app drops SAM's copy as soon as the frame is saved, so GPU memory no longer piles up over a long range. SAM's own tracking memory still grows a little per frame (in RAM, not GPU) until Reset or Release GPU.</li>
+          <li>Even so, propagate a few hundred frames at a time and check for drift before going on: fixing early is cheaper than re-running a whole clip.</li>
         </ul>
       </HelpTip></div>
       <div className="field-row">
@@ -182,9 +180,6 @@ export default function PromptPanel() {
           <Repeat size={18} /> Propagate {state.sessionObjectIds.length > 0 ? `(${state.sessionObjectIds.length})` : ""}
         </button>
       )}
-      {!propagating && passGb >= 4 && <div className="inline-note" title="SAM keeps a full-size mask per tracked object per propagated frame on the GPU until a text/box prompt, Reset or Release GPU">
-        This pass may hold about {passGb.toFixed(0)} GB of GPU memory for SAM's masks ({passFrames} frames × {state.sessionObjectIds.length} object{state.sessionObjectIds.length === 1 ? "" : "s"}). Consider a shorter range.
-      </div>}
       {activeRun && <span className="status-line" title={activeRun.label}>Propagating: {activeRun.label}</span>}
       {propagating && propagationProgress && (
         <div className="propagation-progress">

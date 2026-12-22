@@ -5,7 +5,7 @@ import type { TrackedObject } from "../types/annotation";
 interface RawVideo {
   video_id?: string; name?: string; relative_path?: string;
   fps?: number; width?: number; height?: number; frame_count?: number; duration?: number;
-  import_state?: string; import_done?: number; import_total?: number; import_error?: string; source_path?: string;
+  import_state?: string; import_done?: number; import_total?: number; import_error?: string; import_note?: string; frame_source?: string; source_path?: string;
 }
 interface RawProject extends RawVideo {
   project_id: string; videos?: RawVideo[]; active_video_id?: string; paths?: Record<string, string>;
@@ -33,6 +33,8 @@ export function normalizeProject(data: RawProject) {
     importDone: video.import_done,
     importTotal: video.import_total,
     importError: video.import_error,
+    importNote: video.import_note,
+    frameSource: video.frame_source,
     sourcePath: video.source_path
   }));
   return {

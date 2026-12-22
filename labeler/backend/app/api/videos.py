@@ -1,5 +1,5 @@
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from app.api.deps import annotation_store, settings, video_service
 from app.utils.mask import overlay_masks, read_mask_png
@@ -41,25 +41,42 @@ async def upload_video_folder(project_id: str, videos: list[UploadFile] = File(.
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/frames/{frame_index}")
-def get_frame(project_id: str, frame_index: int, video_id: str | None = Query(default=None)) -> FileResponse:
+def frame_image(project_id: str, frame_index: int, video_id: str | None):
+    """label_ui_kit: the frame's JPEG file if the clip has one, else JPEG bytes decoded from the video."""
     resolved_video_id = video_service.active_video_id(project_id, video_id)
     root = project_dir(settings.projects_dir, project_id)
     base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
     path = base / "frames" / f"{frame_index:06d}.jpg"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Frame not found")
-    return FileResponse(path, media_type="image/jpeg")
+    if path.exists():
+        return resolved_video_id, path
+    video = video_service.video_info(project_id, resolved_video_id) if resolved_video_id else None
+    if video and video.get("frame_source") == "video":
+        from app.services import video_source
+        decoder = video_source.decoder_status()
+        if decoder["mode"] != "video":
+            raise HTTPException(status_code=503, detail=f"This clip is read from the video with torchcodec, which is not available now: {decoder['reason']}")
+        try:
+            return resolved_video_id, video_source.clip(root / video["video_path"]).jpeg(frame_index)
+        except IndexError:
+            pass
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=f"{exc}. Put the file back to keep labelling this clip.") from exc
+    raise HTTPException(status_code=404, detail="Frame not found")
+
+
+@router.get("/frames/{frame_index}")
+def get_frame(project_id: str, frame_index: int, video_id: str | None = Query(default=None)):
+    _, image = frame_image(project_id, frame_index, video_id)
+    if isinstance(image, bytes):
+        return Response(content=image, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+    return FileResponse(image, media_type="image/jpeg")
 
 
 @router.get("/frames/{frame_index}/overlay")
 def get_overlay(project_id: str, frame_index: int, video_id: str | None = Query(default=None)) -> FileResponse:
     root = project_dir(settings.projects_dir, project_id)
-    resolved_video_id = video_service.active_video_id(project_id, video_id)
+    resolved_video_id, frame_path = frame_image(project_id, frame_index, video_id)
     base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
-    frame_path = base / "frames" / f"{frame_index:06d}.jpg"
-    if not frame_path.exists():
-        raise HTTPException(status_code=404, detail="Frame not found")
     objects = annotation_store.object_records(project_id, resolved_video_id)
     masks = []
     frame = annotation_store.frame_annotations(project_id, frame_index, resolved_video_id)

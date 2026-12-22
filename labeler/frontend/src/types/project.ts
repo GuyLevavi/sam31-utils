@@ -11,6 +11,8 @@ export interface VideoInfo {
   importDone?: number;
   importTotal?: number;
   importError?: string;
+  importNote?: string;
+  frameSource?: string;
   sourcePath?: string;
 }
 
