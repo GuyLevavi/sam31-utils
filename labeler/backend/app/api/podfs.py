@@ -32,7 +32,8 @@ class VideoStatusRequest(BaseModel):
 @router.get("/api/podfs/list")
 def list_pod_dir(path: str | None = Query(default=None)) -> dict:
     try:
-        return pod_import.list_dir(path)
+        from app.services.video_source import decoder_status
+        return {**pod_import.list_dir(path), "decoder": decoder_status()}
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     except (FileNotFoundError, NotADirectoryError) as exc:

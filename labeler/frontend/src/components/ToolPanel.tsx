@@ -8,6 +8,7 @@ import { segmentFrame, startSession } from "../api/sam";
 import type { BoxPrompt, PointPrompt } from "../types/annotation";
 import { invalidateFrameAnnotations } from "../api/annotation";
 import { useAnnotationStore } from "../store/annotationStore";
+import HelpTip from "./HelpTip";
 import { useProjectStore } from "../store/projectStore";
 
 export default function ToolPanel() {
@@ -24,6 +25,8 @@ export default function ToolPanel() {
   useEffect(() => { try { localStorage.setItem("perPointInstances", perPoint ? "1" : "0"); localStorage.setItem("newObjectClass", newClass); } catch { /* private mode */ } }, [perPoint, newClass]);
   const queuedHere = state.promptQueue.filter((item) => item.frameIndex === state.frameIndex);
   const pendingCount = queuedHere.length + (state.box || state.points.length > 0 || state.textPrompt ? 1 : 0);
+  const current = activePromptPayload(state);
+  const concept = (current.points.length === 0 && Boolean(current.box || current.text)) || queuedHere.some((item) => Boolean(item.box) && item.points.length === 0);
 
   useEffect(() => setMessage(""), [project?.projectId, project?.activeVideoId]);
 
@@ -164,7 +167,21 @@ export default function ToolPanel() {
 
   return (
     <section className="panel tool-panel">
-      <div className="panel-title">Tools</div>
+      <div className="panel-title">Tools<HelpTip title="How SAM 3.1 prompts work">
+        <ul>
+          <li><b>Points (W / E)</b> add or fix <i>one</i> object. With an object selected they refine it; with none selected (N) they make a new one. It is tracked together with everything already tracked.</li>
+          <li><b>Text (T) or box (Q)</b> means "find every one of these". SAM returns all matches as new objects (a box can match more than the boxed one) and <b>restarts its tracking</b>.</li>
+          <li>After a restart, earlier objects keep their masks and labels but <b>won't propagate again</b> unless you re-add them with points.</li>
+          <li>So label one class at a time: text "person", Propagate, then text "car", Propagate. Points added after a text prompt are tracked along with it.</li>
+          <li><b>Negative points</b> cut areas out of the mask.</li>
+          <li><b>Class for new objects</b> is only the label in exports; SAM ignores it. A text prompt names its objects after the text.</li>
+          <li><b>Add to batch (B)</b> keeps the current prompt and lets you mark the next object; Segment runs them all. Only one text or box fits in a batch.</li>
+          <li><b>Each positive point = new object</b>: one click per instance; negative points apply to all of them.</li>
+        </ul>
+      </HelpTip></div>
+      {concept && state.sessionObjectIds.length > 0 && <div className="inline-note">
+        This {current.points.length === 0 && current.box ? "box" : "text"} prompt restarts SAM tracking. {state.sessionObjectIds.length === 1 ? "The object tracked now keeps its masks but stops propagating." : `The ${state.sessionObjectIds.length} objects tracked now keep their masks but stop propagating.`} Use points to add to what is tracked.
+      </div>}
       <div className="prompt-list">
         <div className="prompt-list-title">
           <span>Current Frame Prompts</span>

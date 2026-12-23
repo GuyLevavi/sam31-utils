@@ -3,6 +3,7 @@ import { Repeat, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getProject } from "../api/project";
 import ExportPanel from "./ExportPanel";
+import HelpTip from "./HelpTip";
 import { cancelPropagation, propagate } from "../api/sam";
 import { invalidateFrameAnnotations, invalidateVideoAnnotations } from "../api/annotation";
 import { useAnnotationStore } from "../store/annotationStore";
@@ -147,9 +148,20 @@ export default function PromptPanel() {
   }
 
 
+  // SAM 3.1 caches one bool mask (video width x height) per tracked object per propagated frame on the GPU
+
   return (
     <section className="panel">
-      <div className="panel-title">Actions</div>
+      <div className="panel-title">Actions<HelpTip title="How propagation works">
+        <ul>
+          <li>Propagate tracks the objects in the current SAM session (the number on the button, marked <i>tracked</i> under Objects) from the start frame to the end frame. The start frame follows the current frame until you edit it.</li>
+          <li>After a text prompt SAM keeps looking on every frame, so new matches can appear partway through as new objects.</li>
+          <li>Each frame is saved as soon as it arrives; <b>Stop (G)</b> keeps everything done so far. Frames where nothing is found still move the bar.</li>
+          <li><b>Fixing drift:</b> go to the bad frame, select the object, add points, Segment, then Propagate again from there.</li>
+          <li><b>Long passes:</b> SAM keeps a full-size mask per tracked object for every frame it propagates (about 2 MB per object per frame at 1080p). The app drops SAM's copy as soon as the frame is saved, so GPU memory no longer piles up over a long range. SAM's own tracking memory still grows a little per frame (in RAM, not GPU) until Reset or Release GPU.</li>
+          <li>Even so, propagate a few hundred frames at a time and check for drift before going on: fixing early is cheaper than re-running a whole clip.</li>
+        </ul>
+      </HelpTip></div>
       <div className="field-row">
         <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={startFrame} title="Start frame (follows the current frame until you edit it)" onChange={(e) => { setStartTouched(true); setStartFrame(Number(e.target.value)); }} />
         <input className="text-input" type="number" min={0} max={project?.frameCount ? project.frameCount - 1 : 0} value={endFrame} title="End frame" onChange={(e) => setEndFrame(Number(e.target.value))} />

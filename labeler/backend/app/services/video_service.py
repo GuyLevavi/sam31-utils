@@ -189,6 +189,13 @@ class VideoService:
         base = video_root or self.video_path(project_id, video_id)
         frames_dir = base / "frames"
         frames_dir.mkdir(parents=True, exist_ok=True)
+        from app.services import video_source  # label_ui_kit: read frames on demand when torchcodec works
+        if video_source.decoder_status()["mode"] == "video":
+            try:
+                return video_source.probe(video_path)
+            except Exception:  # noqa: BLE001 - fall back to JPEG frames
+                if video_source.MODE == "video":
+                    raise
         cap = cv2.VideoCapture(str(video_path))
         if not cap.isOpened():
             raise ValueError("Could not open uploaded video")

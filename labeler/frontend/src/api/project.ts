@@ -112,7 +112,7 @@ export async function permanentlyDeleteProject(projectId: string, confirmationNa
 
 // label_ui_kit: pod filesystem import (no upload)
 export interface PodEntry { name: string; path: string; kind: "dir" | "video"; size?: number }
-export interface PodListing { path: string | null; parent: string | null; roots: string[]; entries: PodEntry[]; image_count: number }
+export interface PodListing { path: string | null; parent: string | null; roots: string[]; entries: PodEntry[]; image_count: number; decoder?: { mode: "video" | "jpeg"; reason: string | null; version: string | null } }
 
 export async function listPodDir(path?: string) {
   const { data } = await api.get("/podfs/list", { params: path ? { path } : undefined });

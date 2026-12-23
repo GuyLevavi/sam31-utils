@@ -69,10 +69,13 @@ def mask_from_polygons(polygons: list[list[list[float]]], width: int, height: in
     return mask > 0
 
 
-def overlay_masks(image_path: Path, masks: list[tuple[np.ndarray, tuple[int, int, int], list[float] | None]], out_path: Path) -> None:
-    image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+def overlay_masks(image_path: Path | bytes, masks: list[tuple[np.ndarray, tuple[int, int, int], list[float] | None]], out_path: Path) -> None:
+    if isinstance(image_path, bytes):  # label_ui_kit: frame decoded from the video (JPEG bytes)
+        image = cv2.imdecode(np.frombuffer(image_path, np.uint8), cv2.IMREAD_COLOR)
+    else:
+        image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
     if image is None:
-        raise FileNotFoundError(str(image_path))
+        raise FileNotFoundError("frame image")
     overlay = image.copy()
     alpha = 0.45
     for mask, color_rgb, bbox in masks:

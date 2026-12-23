@@ -47,6 +47,15 @@ How SAM 3.1 prompts work:
   (SAM ignores it; it is the class in exports). A session starts by itself when a video opens (**Auto**) or on Segment.
 - **Video status:** each clip shows To do / In progress / Done with labelled frames and objects; set Done in its
   dropdown. The Projects screen shows done/total per project. The last project reopens after a page reload.
+- **Help in the app:** the small `?` next to Tools, Actions, Objects, Project and Auto explains each part (prompt rules,
+  propagation, tracking, sessions). Objects tracked by the current session carry a **tracked** badge.
+- **No frame copies (torchcodec):** with torchcodec in the SAM venv, Add from pod only scans a video (about a second);
+  the browser and SAM decode frames from the file when needed, so keep the source video in place. Without torchcodec
+  (or FFmpeg 4-8 libraries) videos are converted to JPEG frames as before; the Add dialog says which, and the clip row
+  shows "JPEG frames". Clips added before v7 keep their JPEG frames. `LABEL_UI_FRAME_SOURCE=jpeg` forces JPEG frames.
+- **Long propagations:** SAM keeps a full-size mask per tracked object for every propagated frame (about 2 MB each at
+  1080p). The app now drops SAM's copy as each frame is saved, so GPU memory no longer grows with the range
+  (`SAM_EVICT_FRAME_OUTPUTS=false` turns this off). Propagate a few hundred frames at a time anyway, to catch drift early.
 Keys (press `?` in the app for the full list; button tooltips show them too): `a`/`d` or arrows frame (Shift = 10),
 `[` `]` prev/next labelled frame, `Enter` segment, `G` propagate/stop, `N` new object, `1`-`9` select object, `T` text prompt,
 `Q W E` box / + point / - point, `B` add to batch, `Esc` clear prompts, `PageUp`/`PageDown` prev/next video, `Space` play. The UI is translated to English (`build/translate_w1.py`).

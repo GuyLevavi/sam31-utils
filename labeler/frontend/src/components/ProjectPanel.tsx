@@ -3,6 +3,7 @@ import { normalizeProject, applyProjectPayload, defaultProjectName, clearWorkspa
 import { CheckCircle2, Circle, CircleDot, FolderOpen, FolderPlus, HardDrive, Search, Sparkles, Trash2 } from "lucide-react";
 import { activateVideo, createProject, getProject, getVideoStats, importFromPod, importPipelineRun, listProjects, removeVideo, setVideoStatus, type LabelStatus, type ProjectSummary, type VideoStats } from "../api/project";
 import PodBrowser from "./PodBrowser";
+import HelpTip from "./HelpTip";
 import { useProjectStore } from "../store/projectStore";
 import { useAnnotationStore } from "../store/annotationStore";
 import type { ProjectInfo } from "../types/project";
@@ -198,7 +199,15 @@ export default function ProjectPanel() {
 
   return (
     <section className="panel">
-      <div className="panel-title">Project</div>
+      <div className="panel-title">Project<HelpTip title="Projects and videos">
+        <ul>
+          <li><b>Status</b>: <i>To do</i> (no labels) and <i>In progress</i> (some frames labelled) are set automatically. <i>Done</i> is yours to set from the dropdown; <i>Auto</i> goes back to automatic.</li>
+          <li><b>Add from pod</b> uses files already on the pod; nothing is uploaded. With torchcodec a video is only scanned (a second or two) and its frames are decoded when you look at them, so <b>keep the source file where it is</b> while labelling. Without torchcodec the clip is converted to JPEG frames in the background (the Add dialog says which).</li>
+          <li>The first view of a far-away frame can take up to a second or two (the decoder starts from the previous keyframe); stepping and playback are read ahead.</li>
+          <li><b>Removing a clip</b> moves its masks, labels and exports into the project's <code>removed_videos</code> folder (recoverable by hand) and deletes any JPEG frames made for it. The original video file is never touched.</li>
+          <li>The last project you opened reopens after a page reload. <b>Projects</b> lists all of them with how many videos are done.</li>
+        </ul>
+      </HelpTip></div>
       <div className="current-project" style={{ display: "grid", gap: 2 }}>
         <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={project?.name}>{project ? project.name : "No project open"}</strong>
         {project && <span style={{ color: "#64748b", fontSize: 12 }}>{project.videos.length} video{project.videos.length === 1 ? "" : "s"}{Object.keys(stats).length ? ` · ${Object.values(stats).filter(item => item.label_status === "done").length} done` : ""}</span>}
@@ -327,6 +336,7 @@ export default function ProjectPanel() {
                     <progress style={{ width: "100%" }} value={video.importDone ?? 0} max={video.importTotal || undefined} />
                   </span>}
                   {video.importState === "failed" && <span className="video-meta" style={{ color: "#b42318" }}>Failed: {video.importError}</span>}
+                  {video.importNote && video.importState !== "failed" && <span className="video-meta" title={video.importNote}>JPEG frames (no torchcodec)</span>}
                 </button>
                 {video.videoId && stats[video.videoId] && <select aria-label={`Status of ${video.name}`} title="Label status (Done is set by you; the others follow the labels)"
                   value={stats[video.videoId].label_status_manual ? stats[video.videoId].label_status : ""}
