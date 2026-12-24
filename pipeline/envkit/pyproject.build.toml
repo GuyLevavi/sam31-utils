@@ -1,0 +1,39 @@
+# ONLINE lock used only to build the wheelhouse (internet machine).
+[project]
+name = "sam31-runtime"
+version = "0.2.0"
+requires-python = "==3.12.*"
+dependencies = [
+  "torch==2.11.0",                 # +cu128 build from the explicit index below
+  "torchvision==0.26.0",
+  "sam3==0.1.0",                   # from the previous kit's wheelhouse (not on PyPI)
+  "torchcodec==0.11.1",            # matches torch 2.11; PyPI CPU-decode build
+  "flash-attn-3==3.0.1",           # H100; needs torch>=2.9
+  "einops", "scipy", "psutil", "scikit-image", "matplotlib", "pandas",
+  "pycocotools", "opencv-python-headless<4.12",   # 4.12+ requires numpy 2
+  "iopath==0.1.10", "ninja",
+]
+
+# Optional groups: `uv sync ... --group train` (sam3 fine-tuning, pipeline/sam3_ft_prep.py) and
+# `--group search` (PE-Core: pipeline/pe_core.py, pe_embed.py). Only what sam3/train actually imports or
+# its configs instantiate (hydra/omegaconf, submitit, torchmetrics, fvcore schedulers, tensorboard logger);
+# fairscale/zstandard from sam3's [train] extra are never imported. fvcore and antlr4-python3-runtime are sdist-only:
+# build_kit.sh builds their wheels.
+[dependency-groups]
+train = ["hydra-core>=1.3", "submitit", "tensorboard", "torchmetrics", "fvcore==0.1.5.post20221221", "scikit-learn"]
+search = ["open_clip_torch", "faiss-cpu", "timm>=1.0.30"]
+
+[tool.uv]
+package = false
+find-links = ["wheelhouse", "wheelhouse/torchcodec", "wheelhouse/fa3"]
+override-dependencies = ["ftfy>=6.1.1"]     # sam3 pins ==6.1.1; keeps its numpy<2 pin (isolated venv, no mixing)
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }

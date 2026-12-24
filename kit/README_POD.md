@@ -67,6 +67,8 @@ since v7, the full-size masks on the GPU (`SAM_EVICT_FRAME_OUTPUTS`).
 
 **No frame copies (torchcodec):** with torchcodec in the SAM venv, frames are decoded from the source video when needed,
 so keep the file in place. Otherwise videos are converted to JPEG frames (`LABEL_UI_FRAME_SOURCE=jpeg` forces that).
+**Pseudo-labels** from the batch pipeline (`pipeline/sam31_video.py` runs, see `docs/PIPELINE.md` in the repo):
+open the video, **Import pseudo-labels**, tick the run folder; tracks arrive as objects named by class to correct.
 **Video status:** To do / In progress / Done with labelled frames and objects; set Done in its dropdown.
 
 Pod folders shown in "Add from pod": `$HOME`, `/data`, `/datasets`, `/mnt`, `/workspace`, `/scratch` (those that exist).
