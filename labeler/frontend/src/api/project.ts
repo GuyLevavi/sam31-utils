@@ -65,6 +65,11 @@ export async function removeObjectFromSession(projectId: string, objectId: numbe
   return data as { ok: boolean; object_id: number; session_id: string };
 }
 
+/** Undo the clicks on one frame. The object leaves the SAM session; send its other clicks again to track it. */
+export async function forgetClicks(projectId: string, objectId: number, frameIndex: number, videoId?: string, sessionId?: string) {
+  await api.delete(`/projects/${projectId}/objects/${objectId}/clicks/${frameIndex}`, { params: { video_id: videoId, session_id: sessionId } });
+}
+
 export async function deleteObject(projectId: string, objectId: number, videoId?: string, sessionId?: string) {
   const params = {
     ...(videoId ? { video_id: videoId } : {}),

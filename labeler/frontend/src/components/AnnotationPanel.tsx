@@ -1,10 +1,10 @@
 import { Lock, Trash2, Unlock } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { batchDeleteAnnotations, deleteFrameAnnotation, getAnnotations, getFrameAnnotations, saveBBoxAnnotation, savePolygonAnnotation, updateFrameAnnotation } from "../api/annotation";
+import { batchDeleteAnnotations, deleteFrameAnnotation, getFrameAnnotations, saveBBoxAnnotation, savePolygonAnnotation, updateFrameAnnotation } from "../api/annotation";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
 import { rgb } from "../utils/color";
-import type { MaskPolygon } from "../types/annotation";
+import type { FrameAnnotation, MaskPolygon } from "../types/annotation";
 
 interface StoredAnnotation {
   frameIndex: number;
@@ -12,33 +12,7 @@ interface StoredAnnotation {
   category: string;
   color: [number, number, number];
   bbox: [number, number, number, number];
-  area: number;
-  source: string;
-  isKeyframe: boolean;
   locked: boolean;
-}
-
-interface RawStoredObject {
-  category?: string;
-  color?: [number, number, number];
-}
-
-interface RawFrameObject {
-  bbox?: [number, number, number, number];
-  area?: number;
-  source?: string;
-  is_keyframe?: boolean;
-  isKeyframe?: boolean;
-  locked?: boolean;
-}
-
-interface RawFrame {
-  objects?: Record<string, RawFrameObject>;
-}
-
-interface RawAnnotations {
-  objects?: Record<string, RawStoredObject>;
-  frames?: Record<string, RawFrame>;
 }
 
 interface UndoDelete {
@@ -48,27 +22,26 @@ interface UndoDelete {
 
 export default function AnnotationPanel() {
   const { project, objects, selectedObjectId, setObjects, setSelectedObjectId } = useProjectStore();
-  const { frameIndex, overlayVersion, setAnnotatedFrames, setFrameIndex, refreshOverlay } = useAnnotationStore();
-  const [annotations, setAnnotations] = useState<StoredAnnotation[]>([]);
+  const { frameIndex, overlayVersion, scrubbing, setFrameIndex, refreshOverlay } = useAnnotationStore();
+  const [frame, setFrame] = useState<FrameAnnotation>();
   const [busyKey, setBusyKey] = useState("");
   const [message, setMessage] = useState("");
   const [undoDelete, setUndoDelete] = useState<UndoDelete>();
   const [batchStartFrame, setBatchStartFrame] = useState(frameIndex);
   const [batchEndFrame, setBatchEndFrame] = useState(frameIndex);
   const [batchScope, setBatchScope] = useState<"all" | "selected">("all");
-  const objectById = useMemo(() => new Map(objects.map((obj) => [obj.objectId, obj])), [objects]);
-  const currentFrameAnnotations = useMemo(
-    () => annotations.filter((row) => row.frameIndex === frameIndex),
-    [annotations, frameIndex]
-  );
+  const currentFrameAnnotations = useMemo<StoredAnnotation[]>(() => Object.values(frame?.frameIndex === frameIndex ? frame.objects : {}).map((ann) => {
+    const object = objects.find((item) => item.objectId === ann.objectId);
+    return { frameIndex, objectId: ann.objectId, category: object?.category ?? `object ${ann.objectId}`, color: object?.color ?? [255, 0, 0] as [number, number, number], bbox: ann.bbox, locked: ann.locked };
+  }).sort((left, right) => left.objectId - right.objectId), [frame, frameIndex, objects]);
 
   useEffect(() => {
-    if (!project) {
-      setAnnotations([]);
-      return;
-    }
-    loadAnnotations();
-  }, [project?.projectId, project?.activeVideoId, overlayVersion, objects]);
+    if (!project || !project.frameCount || scrubbing) return;
+    let active = true;
+    // MaskLayer has just asked for the same frame; this shares its request
+    getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId).then((data) => { if (active) setFrame({ ...data, frameIndex }); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [project?.projectId, project?.activeVideoId, project?.frameCount, frameIndex, overlayVersion, scrubbing]);
 
   useEffect(() => {
     setBatchStartFrame(frameIndex);
@@ -88,32 +61,6 @@ export default function AnnotationPanel() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [undoDelete, busyKey, project?.projectId, project?.activeVideoId]);
 
-  async function loadAnnotations() {
-    if (!project) return;
-    const data = await getAnnotations(project.projectId, project.activeVideoId) as RawAnnotations;
-    const rows: StoredAnnotation[] = [];
-    for (const [frameKey, frame] of Object.entries(data.frames ?? {})) {
-      for (const [objectKey, ann] of Object.entries(frame.objects ?? {})) {
-        const objectId = Number(objectKey);
-        const obj = data.objects?.[objectKey] ?? objectById.get(objectId);
-        rows.push({
-          frameIndex: Number(frameKey),
-          objectId,
-          category: obj?.category ?? `object ${objectId}`,
-          color: obj?.color ?? [255, 0, 0],
-          bbox: ann.bbox ?? [0, 0, 0, 0],
-          area: ann.area ?? 0,
-          source: ann.source ?? "unknown",
-          isKeyframe: Boolean(ann.is_keyframe ?? ann.isKeyframe),
-          locked: Boolean(ann.locked)
-        });
-      }
-    }
-    rows.sort((a, b) => a.frameIndex - b.frameIndex || a.objectId - b.objectId);
-    setAnnotations(rows);
-    setAnnotatedFrames([...new Set(rows.map((row) => row.frameIndex))]);
-  }
-
   async function jumpTo(row: StoredAnnotation) {
     setFrameIndex(row.frameIndex);
     setSelectedObjectId(row.objectId);
@@ -130,7 +77,6 @@ export default function AnnotationPanel() {
       const frame = await getFrameAnnotations(project.projectId, row.frameIndex, project.activeVideoId, { force: true });
       const deletedObject = frame.objects[row.objectId];
       const response = await deleteFrameAnnotation(project.projectId, row.frameIndex, row.objectId, project.activeVideoId);
-      await loadAnnotations();
       refreshOverlay();
       if (response.deleted) {
         if (response.object_deleted) {
@@ -157,7 +103,6 @@ export default function AnnotationPanel() {
     setBusyKey(key);
     try {
       await updateFrameAnnotation(project.projectId, row.frameIndex, row.objectId, { locked: !row.locked }, project.activeVideoId);
-      await loadAnnotations();
       refreshOverlay();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Failed to update annotation lock.");
@@ -181,7 +126,6 @@ export default function AnnotationPanel() {
       setFrameIndex(undoDelete.row.frameIndex);
       setSelectedObjectId(undoDelete.row.objectId);
       setUndoDelete(undefined);
-      await loadAnnotations();
       refreshOverlay();
       setMessage("Annotation restored.");
     } catch (error) {
@@ -226,7 +170,6 @@ export default function AnnotationPanel() {
           setSelectedObjectId(nextObjects[0]?.objectId);
         }
       }
-      await loadAnnotations();
       if (deleteAnnotations) refreshOverlay();
       setMessage(`Deleted ${result.deleted_annotations} annotations and ${result.deleted_prompts} prompts.`);
     } catch (error) {
@@ -254,7 +197,7 @@ function upsertObject(rawObject: any) {
   return (
     <section className="panel annotation-panel">
       <div className="panel-title annotation-title">
-        <span>Current Frame Annotations</span>
+        <span>On this frame</span>
         <span className="annotation-title-actions">
           {project && <span className="annotation-count-inline">{currentFrameAnnotations.length}</span>}
           <button disabled={!undoDelete || busyKey !== ""} title="Undo last deleted annotation" onClick={undoLastDelete}>Undo</button>

@@ -1,6 +1,5 @@
 import { ChevronLeft, ChevronRight, Pause, Play, SkipBack, SkipForward } from "lucide-react";
-import { useEffect, useState } from "react";
-import type { CSSProperties } from "react";
+import { useEffect } from "react";
 import { preloadFrameAnnotations } from "../api/annotation";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
@@ -10,7 +9,8 @@ const MAX_CACHED_FRAMES = 240;
 const frameCache = new Map<string, { image: HTMLImageElement; lastUsed: number }>();
 const frameRequests = new Map<string, Promise<void>>();
 
-export default function Timeline() {
+/** Play, step and frame number. Also reads frames ahead. */
+export default function Playback() {
   const project = useProjectStore((s) => s.project);
   const frameIndex = useAnnotationStore((s) => s.frameIndex);
   const annotatedFrames = useAnnotationStore((s) => s.annotatedFrames);
@@ -18,19 +18,7 @@ export default function Timeline() {
   const scrubbing = useAnnotationStore((s) => s.scrubbing);
   const setFrameIndex = useAnnotationStore((s) => s.setFrameIndex);
   const setPlaying = useAnnotationStore((s) => s.setPlaying);
-  const setScrubbing = useAnnotationStore((s) => s.setScrubbing);
   const togglePlaying = useAnnotationStore((s) => s.togglePlaying);
-  const projectFrameCount = project?.frameCount ?? 0;
-  const validAnnotatedFrames = annotatedFrames.filter((frame) => frame >= 0 && frame < projectFrameCount);
-  const firstAnnotatedFrame = validAnnotatedFrames.length > 0 ? Math.min(...validAnnotatedFrames) : undefined;
-  const lastAnnotatedFrame = validAnnotatedFrames.length > 0 ? Math.max(...validAnnotatedFrames) : undefined;
-  const [scrubFrame, setScrubFrame] = useState(frameIndex);
-  const displayedFrame = scrubbing ? scrubFrame : frameIndex;
-
-  useEffect(() => {
-    if (!scrubbing) setScrubFrame(frameIndex);
-  }, [frameIndex, scrubbing]);
-
   useEffect(() => {
     if (!project || scrubbing) return;
     const start = frameIndex + 1;
@@ -77,53 +65,18 @@ export default function Timeline() {
 
   if (!project || project.frameCount === 0) return null;
 
+  const first = annotatedFrames[0];
+  const latest = annotatedFrames[annotatedFrames.length - 1];
   return (
-    <footer className="timeline">
-      <button title="Previous frame (A or ←, Shift: 10)" onClick={() => setFrameIndex(Math.max(0, frameIndex - 1))}><ChevronLeft size={18} /></button>
-      <button title="Play or pause (Space)" onClick={togglePlaying}>{playing ? <Pause size={18} /> : <Play size={18} />}</button>
-      <button title="Next frame (D or →, Shift: 10)" onClick={() => setFrameIndex(Math.min(project.frameCount - 1, frameIndex + 1))}><ChevronRight size={18} /></button>
-      <button title="Jump to first annotated frame ([ / ] step between labelled frames)" disabled={firstAnnotatedFrame === undefined} onClick={() => firstAnnotatedFrame !== undefined && setFrameIndex(firstAnnotatedFrame)}><SkipBack size={17} /></button>
-      <button title="Jump to last annotated frame ([ / ] step between labelled frames)" disabled={lastAnnotatedFrame === undefined} onClick={() => lastAnnotatedFrame !== undefined && setFrameIndex(lastAnnotatedFrame)}><SkipForward size={17} /></button>
-      <div className="timeline-range">
-        <input
-          className="timeline-scrubber"
-          type="range"
-	          min={0}
-	          max={project.frameCount - 1}
-	          value={displayedFrame}
-	          style={{ "--timeline-progress": `${(displayedFrame / Math.max(1, project.frameCount - 1)) * 100}%` } as CSSProperties}
-	          onPointerDown={() => {
-	            setScrubFrame(frameIndex);
-	            setScrubbing(true);
-	            setPlaying(false);
-	          }}
-	          onPointerUp={() => {
-	            setFrameIndex(scrubFrame);
-	            setScrubbing(false);
-	          }}
-	          onPointerCancel={() => setScrubbing(false)}
-	          onBlur={() => {
-	            if (scrubbing) setFrameIndex(scrubFrame);
-	            setScrubbing(false);
-	          }}
-	          onChange={(e) => {
-	            const nextFrame = Number(e.target.value);
-	            if (scrubbing) {
-	              setScrubFrame(nextFrame);
-	            } else {
-	              setFrameIndex(nextFrame);
-	            }
-	          }}
-	        />
-        <div className="frame-marks">
-          {annotatedFrames.map((frame) => (
-            <span key={frame} style={{ left: `${(frame / Math.max(1, project.frameCount - 1)) * 100}%` }} />
-          ))}
-        </div>
-      </div>
-      <input className="frame-input" type="number" min={0} max={project.frameCount - 1} value={frameIndex} onChange={(e) => { const value = Math.round(Number(e.target.value)); if (Number.isFinite(value)) setFrameIndex(Math.min(project.frameCount - 1, Math.max(0, value))); }} />
-	      <span>{displayedFrame + 1} / {project.frameCount}</span>
-    </footer>
+    <div className="playback">
+      <button title="First labelled frame" disabled={first === undefined} onClick={() => setFrameIndex(first)}><SkipBack size={15} /></button>
+      <button title="Previous frame (A or ←, Shift: 10)" onClick={() => setFrameIndex(Math.max(0, frameIndex - 1))}><ChevronLeft size={16} /></button>
+      <button title="Play or pause (Space)" onClick={togglePlaying}>{playing ? <Pause size={16} /> : <Play size={16} />}</button>
+      <button title="Next frame (D or →, Shift: 10)" onClick={() => setFrameIndex(Math.min(project.frameCount - 1, frameIndex + 1))}><ChevronRight size={16} /></button>
+      <button title="Last labelled frame" disabled={latest === undefined} onClick={() => setFrameIndex(latest)}><SkipForward size={15} /></button>
+      <input aria-label="Frame number" type="number" min={0} max={project.frameCount - 1} value={frameIndex} onChange={(e) => { const value = Math.round(Number(e.target.value)); if (Number.isFinite(value)) setFrameIndex(Math.min(project.frameCount - 1, Math.max(0, value))); }} />
+      <span>/ {project.frameCount - 1}</span>
+    </div>
   );
 }
 

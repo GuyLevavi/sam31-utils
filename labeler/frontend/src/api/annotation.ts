@@ -8,11 +8,6 @@ const frameAnnotationRequests = new Map<string, Promise<FrameAnnotation>>();
 // (read on the server before a propagated frame was saved) can never repopulate the cache.
 const frameAnnotationGenerations = new Map<string, number>();
 
-export async function getAnnotations(projectId: string, videoId?: string) {
-  const { data } = await api.get(`/projects/${projectId}/annotations`, { params: videoId ? { video_id: videoId } : undefined });
-  return data;
-}
-
 export function peekFrameAnnotations(projectId: string, frameIndex: number, videoId?: string) {
   return frameAnnotationCache.get(frameAnnotationKey(projectId, frameIndex, videoId))?.annotation;
 }

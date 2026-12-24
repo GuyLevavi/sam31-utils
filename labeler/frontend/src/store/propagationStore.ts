@@ -1,0 +1,96 @@
+// label_ui_kit: one propagation at a time, run outside React so drawing can never hold up the stream or Stop.
+import { create } from "zustand";
+import { cancelPropagation, propagate, type PropagatePlan } from "../api/sam";
+import { invalidateFrameAnnotations, invalidateVideoAnnotations } from "../api/annotation";
+import { isCurrentProject } from "../utils/project";
+import { requestError } from "../utils/say";
+import { useAnnotationStore } from "./annotationStore";
+import { useProjectStore } from "./projectStore";
+import { loadTracks } from "./trackStore";
+
+export type Direction = "forward" | "backward" | "bidirectional";
+
+interface Run { projectId: string; videoId?: string; sessionId: string; label: string; controller: AbortController }
+interface PropagationState { run?: Run; stopping: boolean; frame: number; done: number; total: number; message: string }
+
+export const usePropagationStore = create<PropagationState>(() => ({ stopping: false, frame: 0, done: 0, total: 0, message: "" }));
+const set = usePropagationStore.setState;
+export const isRunning = () => Boolean(usePropagationStore.getState().run);
+
+const PAINT_MS = 200;    // the page is updated at most this often, however fast frames arrive
+const TRACKS_MS = 1500;
+
+export async function startPropagation(options: { objectIds: number[]; untracked: number[]; start: number; end: number; direction: Direction; redo: boolean }) {
+  const project = useProjectStore.getState().project;
+  const { sessionId } = useAnnotationStore.getState();
+  if (!project || !sessionId || isRunning()) return;
+  if (!options.objectIds.length) { set({ message: options.untracked.length ? "Nothing is tracked in this SAM session. Click each object once, near where its bar ends, then propagate." : "Nothing to propagate yet: click on an object first." }); return; }
+  const label = project.videos.find(video => video.videoId === project.activeVideoId)?.name ?? project.name;
+  const run: Run = { projectId: project.projectId, videoId: project.activeVideoId, sessionId, label, controller: new AbortController() };
+  set({ run, stopping: false, frame: options.start, done: 0, total: 0, message: "Checking what is missing…" });
+
+  const fresh = new Set<number>();
+  let done = 0;
+  let timer: number | undefined;
+  let tracksAt = Date.now();
+  let plan: PropagatePlan | undefined;
+  const paint = () => {
+    timer = undefined;
+    if (usePropagationStore.getState().run !== run) return;
+    const frames = [...fresh];
+    fresh.clear();
+    if (frames.length) set({ done, frame: frames[frames.length - 1] });
+    for (const frame of frames) invalidateFrameAnnotations(run.projectId, frame, run.videoId);
+    if (!isCurrentProject(run.projectId, run.videoId)) return;
+    if (frames.includes(useAnnotationStore.getState().frameIndex)) useAnnotationStore.getState().refreshOverlay();
+    if (Date.now() - tracksAt > TRACKS_MS) { tracksAt = Date.now(); void loadTracks(); }
+  };
+
+  let message: string;
+  try {
+    const result = await propagate(run.projectId, { session_id: sessionId, object_ids: options.objectIds, start_frame: options.start,
+      end_frame: options.end, direction: options.direction, mode: "auto", redo: options.redo }, run.videoId, {
+      signal: run.controller.signal,
+      onPlan: (value) => {
+        plan = value;
+        if (usePropagationStore.getState().run === run) set({ total: value.total, message: value.total ? `${value.object_ids.length} object${value.object_ids.length === 1 ? "" : "s"}, ${value.total} frames to do` : "" });
+      },
+      onFrame: (frame) => {
+        done += 1;
+        fresh.add(frame);
+        timer ??= window.setTimeout(paint, PAINT_MS);
+      }
+    });
+    if (result.cancelled) message = `Stopped after ${done} frames. Propagate again to continue from here.`;
+    else if (plan?.total === 0) message = `Nothing left to do ${options.direction === "forward" ? "after" : options.direction === "backward" ? "before" : "around"} the clicks in this range. Tick Redo to track it again.`;
+    else message = `Done: ${done} frames.`;
+    const skipped = [...options.untracked, ...(plan?.untracked ?? [])];
+    if (skipped.length) message += ` Skipped, not tracked now: ${skipped.map(id => `#${id}`).join(", ")} (click them once first).`;
+  } catch (error) {
+    message = run.controller.signal.aborted ? `Stopped after ${done} frames. Propagate again to continue from here.` : requestError(error, "Propagation failed.");
+  }
+  window.clearTimeout(timer);
+  invalidateVideoAnnotations(run.projectId, run.videoId);
+  if (usePropagationStore.getState().run === run) set({ run: undefined, stopping: false, done, message });
+  if (isCurrentProject(run.projectId, run.videoId)) useAnnotationStore.getState().refreshOverlay();
+  window.dispatchEvent(new Event("video-stats-changed"));
+}
+
+/** Stop is settled with the server directly; it does not depend on the frame stream still being alive. */
+export async function stopPropagation() {
+  const { run, stopping } = usePropagationStore.getState();
+  if (!run || stopping) return;
+  set({ stopping: true, message: "Stopping…" });
+  const started = Date.now();
+  while (usePropagationStore.getState().run === run) {
+    try {
+      const { finished } = await cancelPropagation(run.projectId, run.sessionId, run.videoId);
+      if (finished) break;
+      if (usePropagationStore.getState().run === run) set({ message: `SAM is finishing the frame it is on (${Math.round((Date.now() - started) / 1000)} s)…` });
+    } catch {
+      if (Date.now() - started > 20000) break;  // unreachable: dropping the stream stops the run on the server
+      await new Promise(resolve => window.setTimeout(resolve, 1000));
+    }
+  }
+  run.controller.abort();
+}

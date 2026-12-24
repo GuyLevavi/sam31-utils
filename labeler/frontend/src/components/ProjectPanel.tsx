@@ -1,6 +1,6 @@
 import axios from "axios";
 import { normalizeProject, applyProjectPayload, defaultProjectName, clearWorkspace } from "../utils/project";
-import { CheckCircle2, Circle, CircleDot, FolderOpen, FolderPlus, HardDrive, Search, Trash2 } from "lucide-react";
+import { FolderOpen, FolderPlus, HardDrive, Search, Trash2 } from "lucide-react";
 import { activateVideo, createProject, getProject, getVideoStats, importFromPod, listProjects, removeVideo, setVideoStatus, type LabelStatus, type ProjectSummary, type VideoStats } from "../api/project";
 import PodBrowser from "./PodBrowser";
 import HelpTip from "./HelpTip";
@@ -296,9 +296,8 @@ export default function ProjectPanel() {
                   </span>
                   <span className="video-path">{video.relativePath ?? video.videoId}</span>
                   {(!video.importState || video.importState === "ready") && <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps · {video.width}×{video.height}</span>}
-                  {(!video.importState || video.importState === "ready") && video.videoId && stats[video.videoId] && <span className="video-meta" style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                    <StatusChip status={stats[video.videoId].label_status} />
-                    <span>{stats[video.videoId].annotated_frames}/{stats[video.videoId].frame_count || video.frameCount} labelled · {stats[video.videoId].objects} obj</span>
+                  {(!video.importState || video.importState === "ready") && video.videoId && stats[video.videoId] && <span className="video-meta" style={{ minHeight: 20, lineHeight: "20px", paddingLeft: 126, marginRight: -24 }}>
+                    <span title={`${stats[video.videoId].annotated_frames} of ${stats[video.videoId].frame_count || video.frameCount} frames labelled`}>{stats[video.videoId].annotated_frames} fr · {stats[video.videoId].objects} obj</span>
                   </span>}
                   {(video.importState === "queued" || video.importState === "processing") && <span className="video-meta">
                     Preparing on pod… {video.importDone ?? 0}{video.importTotal ? ` / ${video.importTotal}` : ""} frames
@@ -310,8 +309,8 @@ export default function ProjectPanel() {
                 {video.videoId && stats[video.videoId] && <select aria-label={`Status of ${video.name}`} title="Label status (Done is set by you; the others follow the labels)"
                   value={stats[video.videoId].label_status_manual ? stats[video.videoId].label_status : ""}
                   onChange={(event) => video.videoId && void onStatus(video.videoId, (event.target.value || null) as LabelStatus | null)}
-                  style={{ position: "absolute", top: 6, right: 30, fontSize: 11, border: "1px solid #d6dde0", borderRadius: 5, background: "#fff", padding: "1px 2px", maxWidth: 92 }}>
-                  <option value="">Auto</option><option value="todo">To do</option><option value="in_progress">In progress</option><option value="done">Done</option>
+                  style={{ position: "absolute", bottom: 6, left: 7, width: 122, height: 20, fontSize: 11, fontWeight: 600, border: 0, borderRadius: 5, padding: "0 2px", ...STATUS_LOOK[stats[video.videoId].label_status] }}>
+                  <option value="">{stats[video.videoId].label_status_manual ? "Auto" : `${STATUS_NAME[stats[video.videoId].label_status]} (auto)`}</option><option value="todo">To do</option><option value="in_progress">In progress</option><option value="done">Done</option>
                 </select>}
                 <button type="button" className="video-remove" title="Remove from project (the pod file is not touched)" aria-label={`Remove ${video.name}`}
                   onClick={() => video.videoId && void onRemoveVideo(video.videoId, video.name)}
@@ -357,13 +356,9 @@ function videoDisplayLabel(video: ProjectInfo["videos"][number]) {
   return [video.name, video.relativePath, video.videoId].filter(Boolean).join(" ");
 }
 
-function StatusChip({ status }: { status: LabelStatus }) {
-  const look = { todo: { label: "To do", color: "#64748b", bg: "#f1f5f9", Icon: Circle },
-    in_progress: { label: "In progress", color: "#b45309", bg: "#fef3c7", Icon: CircleDot },
-    done: { label: "Done", color: "#047857", bg: "#d1fae5", Icon: CheckCircle2 } }[status];
-  return <span style={{ display: "inline-flex", alignItems: "center", gap: 3, color: look.color, background: look.bg, borderRadius: 999, padding: "1px 7px", fontWeight: 700, fontSize: 11 }}>
-    <look.Icon size={11} />{look.label}</span>;
-}
+const STATUS_NAME: Record<LabelStatus, string> = { todo: "To do", in_progress: "In progress", done: "Done" };
+const STATUS_LOOK: Record<LabelStatus, { color: string; background: string }> = {
+  todo: { color: "#64748b", background: "#f1f5f9" }, in_progress: { color: "#b45309", background: "#fef3c7" }, done: { color: "#047857", background: "#d1fae5" } };
 
 function PathRow({ label, value }: { label: string; value?: string }) {
   if (!value) return null;

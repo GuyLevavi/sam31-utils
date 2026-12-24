@@ -10,7 +10,7 @@ from PIL import Image
 def save_mask_png(mask: np.ndarray, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     binary = (mask > 0).astype(np.uint8) * 255
-    Image.fromarray(binary, mode="L").save(path)
+    Image.fromarray(binary, mode="L").save(path, compress_level=1)  # label_ui_kit: masks are tiny anyway; much quicker
 
 
 def read_mask_png(path: Path) -> np.ndarray:
@@ -18,10 +18,12 @@ def read_mask_png(path: Path) -> np.ndarray:
 
 
 def bbox_from_mask(mask: np.ndarray) -> list[float]:
-    ys, xs = np.where(mask > 0)
-    if xs.size == 0 or ys.size == 0:
+    filled = mask > 0
+    ys = np.flatnonzero(filled.any(axis=1))
+    if ys.size == 0:
         return [0, 0, 0, 0]
-    return [float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1)]
+    xs = np.flatnonzero(filled[ys[0]:ys[-1] + 1].any(axis=0))
+    return [float(xs[0]), float(ys[0]), float(xs[-1] + 1), float(ys[-1] + 1)]
 
 
 def area_from_mask(mask: np.ndarray) -> int:

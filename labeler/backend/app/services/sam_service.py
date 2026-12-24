@@ -612,12 +612,14 @@ class SAMService:
     def _propagation_request(self, session_id: str, start_frame: int, end_frame: int, direction: str) -> dict[str, Any]:
         propagation_direction = {"bidirectional": "both"}.get(direction, direction)
         if self._active_backend == "sam3_multiplex_video":
+            # label_ui_kit: forward tracks [start, start+max]; backward tracks [start-1 .. start-max]
+            backward = propagation_direction == "backward"
             return {
                 "type": "propagate_in_video",
                 "session_id": session_id,
                 "propagation_direction": propagation_direction,
-                "start_frame_index": start_frame,
-                "max_frame_num_to_track": abs(end_frame - start_frame) + 1,
+                "start_frame_index": start_frame + 1 if backward else start_frame,
+                "max_frame_num_to_track": abs(end_frame - start_frame) + (1 if backward else 0),
             }
         return {
             "type": "propagate_in_video",
@@ -653,7 +655,39 @@ class SAMService:
                             return False
                     finally:
                         self._evict_cached_output(str(request['session_id']), frame_index)
+                        self._trim_tracker_memory(str(request['session_id']), frame_index, request.get('propagation_direction') == 'backward')
         return False
+
+    # label_ui_kit: for every propagated frame SAM 3.1 keeps the frame's image features, their positional
+    # encoding and the encoded mask (~10-13 MB) once per point-made object, for the life of the session. It only
+    # ever reads them back from the 6 frames next to the one being tracked and from the prompted frames.
+    MEMORY_WINDOW = 8
+
+    def _tracker_states(self, session_id: str) -> list[dict]:
+        session = getattr(self._model, '_all_inference_states', {}).get(session_id)
+        state = session.get('state') if isinstance(session, dict) else None
+        return list(state.get('sam2_inference_states') or []) if isinstance(state, dict) else []
+
+    @staticmethod
+    def _drop_memory(output: Any) -> None:
+        # SAM skips a memory frame whose maskmem_features is None; mask logits and object pointers stay
+        if isinstance(output, dict):
+            for key in ('maskmem_features', 'image_features', 'image_pos_enc'):
+                if output.get(key) is not None:
+                    output[key] = None
+
+    def _trim_tracker_memory(self, session_id: str, frame_index: int, backward: bool) -> None:
+        if not self.config.sam_trim_tracker_memory or self._active_backend != 'sam3_multiplex_video':
+            return
+        behind = frame_index + self.MEMORY_WINDOW if backward else frame_index - self.MEMORY_WINDOW
+        for state in self._tracker_states(session_id):
+            if len(state.get('obj_ids', [])) != 1:
+                continue  # objects of a text prompt share one state (and one copy); SAM re-slices those tensors
+            outputs = state.get('output_dict', {})
+            prompted = outputs.get('cond_frame_outputs', {})
+            if any(abs(behind - int(f)) <= self.MEMORY_WINDOW for f in prompted):
+                continue  # needed when tracking starts from a prompt in the other direction
+            self._drop_memory(outputs.get('non_cond_frame_outputs', {}).get(behind))
 
     def _evict_cached_output(self, session_id: str, frame_index: int) -> None:
         # label_ui_kit: SAM keeps a full-resolution mask per object for every propagated frame on the GPU

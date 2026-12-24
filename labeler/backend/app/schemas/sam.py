@@ -17,6 +17,7 @@ class SegmentRequest(BaseModel):
     text: str | None = None
     box: list[float] | None = None
     points: list[PointPrompt] = Field(default_factory=list)
+    retrack: bool = False  # label_ui_kit: only teach SAM the object again; keep its saved masks as they are
 
 
 class PropagateRequest(BaseModel):
@@ -26,3 +27,4 @@ class PropagateRequest(BaseModel):
     end_frame: int
     direction: Literal["forward", "backward", "bidirectional"] = "bidirectional"
     mode: Literal["auto", "multiplex", "per_object"] = "auto"
+    redo: bool = False  # label_ui_kit: also re-track frames that already have a mask

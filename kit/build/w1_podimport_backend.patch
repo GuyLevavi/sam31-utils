@@ -1,3 +1,18 @@
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/annotations.py w1patched/backend/app/api/annotations.py
+--- w1en_snapshot/app/api/annotations.py	2026-12-20 11:10:04.030625548 +0200
++++ w1patched/backend/app/api/annotations.py	2026-12-24 14:10:07.989931309 +0200
+@@ -127,6 +127,11 @@
+     return {**ann, "mask_url": _mask_url(project_id, object_id, payload.frame_index, resolved_video_id), "object": obj}
+ 
+ 
++@router.get("/tracks")
++def get_tracks(project_id: str, video_id: str | None = Query(default=None)) -> dict:
++    return {"objects": annotation_store.tracks(project_id, video_service.active_video_id(project_id, video_id))}
++
++
+ @router.get("/{frame_index}")
+ def get_frame_annotations(project_id: str, frame_index: int, video_id: str | None = Query(default=None)) -> dict:
+     root = project_dir(settings.projects_dir, project_id)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/exports.py w1patched/backend/app/api/exports.py
 --- w1en_snapshot/app/api/exports.py	2026-11-17 11:20:32.000000000 +0200
 +++ w1patched/backend/app/api/exports.py	2026-12-20 14:23:09.695241658 +0200
@@ -83,8 +98,16 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/podfs.py w1patched/backe
 +        raise HTTPException(400, str(exc)) from exc
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/backend/app/api/projects.py
 --- w1en_snapshot/app/api/projects.py	2026-12-20 13:42:29.939821487 +0200
-+++ w1patched/backend/app/api/projects.py	2026-12-20 21:45:09.027829191 +0200
-@@ -46,6 +46,12 @@
++++ w1patched/backend/app/api/projects.py	2026-12-24 14:22:46.670419833 +0200
+@@ -2,6 +2,7 @@
+ 
+ from fastapi import APIRouter, HTTPException, Query, Request
+ 
++from app.api.sam import forget_prompts
+ from app.api.deps import account_store, annotation_store, sam_service, settings, video_service, export_jobs
+ from app.schemas.annotation import ObjectUpdate, TrackedObjectCreate
+ from app.schemas.project import ProjectCreate, ProjectRename, ProjectTransfer, ProjectPermanentDelete
+@@ -46,6 +47,12 @@
      availability = video_service.project_availability([row['project_id'] for row in result['projects']])
      for row in result['projects']:
          row.update(availability[row['project_id']])
@@ -97,7 +120,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/ba
      return result
  
  
-@@ -117,6 +123,8 @@
+@@ -117,6 +124,8 @@
          raise HTTPException(status_code=404, detail="Project not found") from exc
      except KeyError as exc:
          raise HTTPException(status_code=404, detail="Video not found") from exc
@@ -106,7 +129,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/ba
      return {"project": project, "annotations": (annotation_store.summary(project_id, video_id) if summary else annotation_store.load(project_id, video_id))}
  
  
-@@ -135,6 +143,8 @@
+@@ -135,6 +144,8 @@
          project = video_service.set_active_video(project_id, video_id)
      except KeyError as exc:
          raise HTTPException(status_code=404, detail="Video not found") from exc
@@ -115,10 +138,39 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/ba
      return {"project": project, "annotations": (annotation_store.summary(project_id, video_id) if summary else annotation_store.load(project_id, video_id))}
  
  
+@@ -166,9 +177,20 @@
+         sam_service.remove_object(project_id, session_id, object_id)
+     except Exception as exc:
+         raise HTTPException(status_code=400, detail=str(exc)) from exc
++    forget_prompts(session_id, object_id)
+     return {"ok": True, "object_id": object_id, "session_id": session_id}
+ 
+ 
++@router.delete("/{project_id}/objects/{object_id}/clicks/{frame_index}")
++def forget_click(project_id: str, object_id: int, frame_index: int, video_id: str | None = Query(default=None), session_id: str | None = Query(default=None)) -> dict:
++    """label_ui_kit: undo the clicks on one frame. SAM cannot forget a single frame, so the object leaves the session;
++    the page then sends its other clicks again (retrack)."""
++    if session_id:
++        remove_object_from_session(project_id, object_id, session_id, video_id)
++    annotation_store.forget_click(project_id, object_id, frame_index, video_service.active_video_id(project_id, video_id))
++    return {"ok": True}
++
++
+ @router.delete("/{project_id}/objects/{object_id}")
+ def delete_object(
+     project_id: str,
+@@ -182,6 +204,7 @@
+         try:
+             sam_service.remove_object(project_id, session_id, object_id)
+             sam_removed = True
++            forget_prompts(session_id, object_id)
+         except Exception as exc:
+             sam_warning = str(exc)
+     annotation_store.delete_object(project_id, object_id, video_id)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend/app/api/sam.py
 --- w1en_snapshot/app/api/sam.py	2026-12-20 13:42:29.939422788 +0200
-+++ w1patched/backend/app/api/sam.py	2026-12-22 16:42:55.728324332 +0200
-@@ -3,6 +3,7 @@
++++ w1patched/backend/app/api/sam.py	2026-12-24 14:27:00.888345168 +0200
+@@ -3,9 +3,13 @@
  import queue
  import asyncio
  import threading
@@ -126,7 +178,87 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  import traceback
  import logging
  import uuid
-@@ -205,11 +206,21 @@
++from concurrent.futures import ThreadPoolExecutor
++from dataclasses import dataclass, field
++from functools import partial
+ 
+ import numpy as np
+ from fastapi import APIRouter, HTTPException, Query, Request
+@@ -16,6 +20,7 @@
+ from app.services.sam_pool import GPUCapacityError
+ from app.services.gpu_resources import GPUResourceError
+ from app.services.gpu_settings import GPUSettings
++from app.services.propagation_plan import Pass, build_plan
+ from app.api.auth import admin_user
+ from app.schemas.sam import PropagateRequest, SegmentRequest
+ from app.utils.mask import area_from_mask, bbox_from_mask, polygons_from_mask, save_mask_png
+@@ -23,7 +28,40 @@
+ 
+ logger = logging.getLogger(__name__)
+ router = APIRouter(prefix="/api/projects/{project_id}/sam", tags=["sam"])
+-_propagation_cancellations: dict[str, threading.Event] = {}
++
++
++@dataclass
++class PropagationRun:
++    cancel: threading.Event = field(default_factory=threading.Event)
++    finished: threading.Event = field(default_factory=threading.Event)
++    client_seen: float = field(default_factory=time.monotonic)  # last time the browser took something off the stream
++
++
++CLIENT_TIMEOUT = 45  # seconds without the browser reading before a run is stopped
++_runs: dict[str, PropagationRun] = {}
++_runs_lock = threading.Lock()
++_savers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='save-mask')  # masks of one frame
++_prompted: dict[str, dict[int, set[int]]] = {}  # session id -> app object id -> frames prompted in this session
++
++
++def _active_run(key: str) -> PropagationRun | None:
++    run = _runs.get(key)
++    return run if run and not run.finished.is_set() else None
++
++
++def forget_prompts(session_id: str | None, object_id: int) -> None:
++    """The object left the SAM session; frames it was prompted on no longer seed a propagation."""
++    _prompted.get(session_id or '', {}).pop(object_id, None)
++
++
++def _remember_prompt(session_id: str | None, object_ids: list[int], frame_index: int, reset: bool) -> None:
++    if not session_id:
++        return
++    frames = _prompted.setdefault(session_id, {})
++    if reset:
++        frames.clear()
++    for object_id in object_ids:
++        frames.setdefault(int(object_id), set()).add(int(frame_index))
+ 
+ 
+ class BackendSwitchRequest(BaseModel):
+@@ -36,6 +74,7 @@
+ 
+ class CancelPropagationRequest(BaseModel):
+     session_id: str
++    wait: float = 0  # seconds to wait for SAM to actually stop
+ 
+ 
+ class ResetSessionRequest(BaseModel):
+@@ -184,6 +223,7 @@
+     _check_video_session(project_id, payload.session_id, video_id)
+     try:
+         sam_service.reset_session(project_id, payload.session_id)
++        _prompted.pop(payload.session_id, None)
+     except Exception as exc:
+         raise HTTPException(status_code=400, detail=str(exc)) from exc
+     return {"ok": True, "session_id": payload.session_id}
+@@ -193,6 +233,7 @@
+ def close_session(project_id: str, payload: ResetSessionRequest) -> dict:
+     try:
+         sam_service.close_session(project_id, payload.session_id)
++        _prompted.pop(payload.session_id, None)
+     except Exception as exc:
+         raise HTTPException(status_code=400, detail=str(exc)) from exc
+     return {"ok": True}
+@@ -205,11 +246,23 @@
      resolved_video_id = video_service.active_video_id(project_id, video_id)
      base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
      image_path = base / "frames" / f"{payload.frame_index:06d}.jpg"
@@ -146,11 +278,13 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 +    if concept:
 +        object_id = None
 +    id_base = max([int(k) for k in annotation_store.object_records(project_id, resolved_video_id)] + [0]) + 1
++    if payload.retrack and (object_id is None or not payload.points):
++        raise HTTPException(status_code=400, detail="Tracking an object again needs its id and its clicks.")
 +    if object_id is None and payload.points:
          created = annotation_store.ensure_object(project_id, None, payload.category or payload.text, payload.frame_index, resolved_video_id)
          object_id = int(created["object_id"])
          created_object_id = object_id
-@@ -224,6 +235,8 @@
+@@ -224,6 +277,8 @@
              box=payload.box,
              points=[p.model_dump() for p in payload.points],
              category=payload.category,
@@ -159,15 +293,30 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
          )
      except Exception as exc:
          logger.exception('SAM segmentation failed: project=%s video=%s session=%s frame=%s object=%s',
-@@ -235,6 +248,7 @@
+@@ -235,8 +290,12 @@
          if created_object_id is not None:
              annotation_store.delete_object(project_id, created_object_id, resolved_video_id)
          raise HTTPException(status_code=400, detail="SAM returned no masks for this prompt. Select only one prompt type, then try a larger box or a positive point near the object center.")
 +    session_reset = any(result.pop("session_reset", False) for result in results)
      if object_id is not None:
          results = [_merge_results_for_object(results, object_id)]
++    if payload.retrack:
++        _remember_prompt(payload.session_id, [object_id], payload.frame_index, session_reset)
++        return {"frame_index": payload.frame_index, "objects": {str(object_id): {"object": annotation_store.object_records(project_id, resolved_video_id).get(str(object_id))}}, "session_reset": session_reset}
      objects = {}
-@@ -263,7 +277,7 @@
+     for result in results:
+         result_object_id = int(result["object_id"])
+@@ -255,6 +314,9 @@
+         if resolved_video_id:
+             overlay_url = f"{overlay_url}?video_id={resolved_video_id}"
+         objects[str(result["object_id"])] = {**ann, "mask_url": _mask_url(project_id, result["object_id"], payload.frame_index, resolved_video_id), "overlay_url": overlay_url, "object": obj}
++    _remember_prompt(payload.session_id, [int(v) for v in objects], payload.frame_index, session_reset)
++    if payload.points and object_id is not None:
++        annotation_store.mark_corrected(project_id, object_id, payload.frame_index, resolved_video_id)
+     annotation_store.add_prompt(project_id, {
+         "frame_index": payload.frame_index,
+         "object_id": object_id,
+@@ -263,106 +325,116 @@
          "points": [p.model_dump() for p in payload.points],
          "text": payload.text,
      }, resolved_video_id)
@@ -176,30 +325,119 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  
  
  @router.post("/propagate")
-@@ -287,11 +301,15 @@
+ def propagate(project_id: str, payload: PropagateRequest, request: Request, video_id: str | None = Query(default=None)) -> StreamingResponse:
++    """Track only what is missing: frames without a mask, or whose mask a later correction made out of date."""
+     _check_video_session(project_id, payload.session_id, video_id)
+     resolved_video_id = video_service.active_video_id(project_id, video_id)
+-    events: queue.Queue[dict] = queue.Queue(maxsize=8)
+-    disconnected = threading.Event()
+-    cancel_key = _propagation_cancel_key(project_id, payload.session_id, resolved_video_id)
+-    cancel_event = threading.Event()
+-    _propagation_cancellations[cancel_key] = cancel_event
+-    request_id = uuid.uuid4().hex
+-
+-    def publish(event: dict) -> None:
+-        while not disconnected.is_set():
++    key = _propagation_cancel_key(project_id, payload.session_id, resolved_video_id)
++    previous = _active_run(key)
++    if previous and previous.cancel.is_set():
++        previous.finished.wait(5)
++    run = PropagationRun()
++    with _runs_lock:
++        if _active_run(key):
++            raise HTTPException(409, "SAM is still finishing the previous propagation; try again in a moment.")
++        _runs[key] = run
++    events: queue.Queue[dict] = queue.Queue(maxsize=64)
++
++    def publish(event: dict, last: bool = False) -> None:
++        # Never wait on the browser once stopped: a frozen tab or a stalled proxy used to block SAM here for good.
++        deadline = time.monotonic() + 2
++        while not run.cancel.is_set() or (last and time.monotonic() < deadline):
+             try:
+                 events.put(event, timeout=0.2)
+                 return
+             except queue.Full:
+-                continue
++                if time.monotonic() - run.client_seen > CLIENT_TIMEOUT:
++                    run.cancel.set()
  
      def worker() -> None:
-         output_frames: set[int] = set()
-+        known = {int(k) for k in annotation_store.object_records(project_id, resolved_video_id)}
- 
-         def save_propagated_frame(frame: dict) -> None:
-             if cancel_event.is_set():
-                 return
+-        output_frames: set[int] = set()
+-
+-        def save_propagated_frame(frame: dict) -> None:
+-            if cancel_event.is_set():
+-                return
 -            saved = _save_propagated_frame(project_id, frame, resolved_video_id)
-+            if not frame.get("objects"):  # nothing found on this frame: move the progress bar, save nothing
-+                publish({"type": "progress", "frame_index": int(frame["frame_index"])})
-+                return
-+            saved = _save_propagated_frame(project_id, frame, resolved_video_id, known)
-             output_frames.add(int(saved["frame_index"]))
-             publish({"type": "frame", "frame": saved})
- 
-@@ -325,20 +343,25 @@
+-            output_frames.add(int(saved["frame_index"]))
+-            publish({"type": "frame", "frame": saved})
+-
+         try:
+-            sam_service.propagate_in_video(
+-                project_id,
+-                payload.session_id,
+-                payload.object_ids,
+-                payload.start_frame,
+-                payload.end_frame,
+-                payload.direction,
+-                resolved_video_id,
+-                on_frame=save_propagated_frame,
+-                should_cancel=cancel_event.is_set,
+-            )
+-            event_type = "cancelled" if cancel_event.is_set() else "done"
+-            publish({
+-                "type": event_type,
+-                "backend": sam_service.backend_name(),
+-                "frames": [],
+-                "frame_count": len(output_frames),
+-                "request_id": request_id,
+-            })
++            tracked = _prompted.get(payload.session_id, {})
++            wanted = payload.object_ids or sorted(tracked)
++            object_ids = [int(v) for v in wanted if tracked.get(int(v))]
++            if not object_ids:
++                raise RuntimeError("These objects are not tracked in the current SAM session. Click on each one once, then propagate.")
++            low, high = sorted((max(0, payload.start_frame), max(0, payload.end_frame)))
++            need = annotation_store.frames_to_track(project_id, object_ids, low, high, payload.redo, resolved_video_id)
++            plan = build_plan(need, tracked, payload.direction)
++            publish({"type": "plan", "total": sum(len(item) for item in plan), "object_ids": sorted({o for item in plan for o in item.objects}),
++                     "passes": [[list(item.objects), item.start, item.end] for item in plan],
++                     "untracked": [int(v) for v in wanted if int(v) not in object_ids]})
++            for item in plan:
++                if run.cancel.is_set():
++                    break
++                sam_service.propagate_in_video(
++                    project_id, payload.session_id, list(item.objects), item.start, item.end, item.direction, resolved_video_id,
++                    on_frame=partial(save, item, need), should_cancel=run.cancel.is_set)
++            final = {"type": "cancelled" if run.cancel.is_set() else "done", "backend": sam_service.backend_name()}
+         except Exception as exc:
+             traceback.print_exc()
+-            publish({"type": "error", "detail": str(exc)})
+-        finally:
+-            existing = _propagation_cancellations.get(cancel_key)
+-            if existing is cancel_event:
+-                _propagation_cancellations.pop(cancel_key, None)
++            final = {"type": "error", "detail": str(exc)}
++        run.finished.set()  # SAM is free from here on, whether or not the browser hears about it
++        with _runs_lock:
++            if _runs.get(key) is run:
++                _runs.pop(key)
++        publish(final, last=True)
++
++    def save(item: Pass, need: dict[int, set[int]], frame: dict) -> None:
++        if run.cancel.is_set():
++            return
++        frame_index = int(frame["frame_index"])
++        object_ids = [o for o in item.objects if frame_index in need[o]]
++        if object_ids:
++            _save_propagated_frame(project_id, frame_index, frame.get("objects") or [], object_ids, resolved_video_id)
++        publish({"type": "frame", "frame_index": frame_index, "object_ids": object_ids})
  
      async def stream():
-         threading.Thread(target=worker, daemon=True).start()
+-        threading.Thread(target=worker, daemon=True).start()
 +        last_sent = time.monotonic()
          try:
              while not await request.is_disconnected():
++                run.client_seen = time.monotonic()
                  try:
                      event = await asyncio.to_thread(events.get, True, 0.25)
                  except queue.Empty:
@@ -212,30 +450,54 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
                  if event['type'] in {'done', 'cancelled', 'error'}:
                      break
          finally:
-             disconnected.set()
-             cancel_event.set()
+-            disconnected.set()
+-            cancel_event.set()
++            run.cancel.set()
  
 -    return StreamingResponse(stream(), media_type="application/x-ndjson")
++    threading.Thread(target=worker, daemon=True).start()
 +    return StreamingResponse(stream(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
  
  
  @router.post("/propagate/cancel")
-@@ -352,9 +375,14 @@
-     return {"cancelled": True}
+ def cancel_propagation(project_id: str, payload: CancelPropagationRequest, video_id: str | None = Query(default=None)) -> dict:
+-    resolved_video_id = video_service.active_video_id(project_id, video_id)
+-    cancel_key = _propagation_cancel_key(project_id, payload.session_id, resolved_video_id)
+-    cancel_event = _propagation_cancellations.get(cancel_key)
+-    if cancel_event is None:
+-        return {"cancelled": False}
+-    cancel_event.set()
+-    return {"cancelled": True}
++    """Stop the run. `finished` says whether SAM has let go of the session, so the page need not trust the stream."""
++    run = _active_run(_propagation_cancel_key(project_id, payload.session_id, video_service.active_video_id(project_id, video_id)))
++    if run is None:
++        return {"cancelled": False, "finished": True}
++    run.cancel.set()
++    return {"cancelled": True, "finished": run.finished.wait(min(max(payload.wait, 0), 10))}
  
  
 -def _save_propagated_frame(project_id: str, frame: dict, video_id: str | None) -> dict:
-+def _save_propagated_frame(project_id: str, frame: dict, video_id: str | None, known: set[int] | None = None) -> dict:
-     objects = {}
-     annotations = []
-+    if known is not None:
-+        for result in frame["objects"]:
-+            if int(result["object_id"]) not in known:
-+                annotation_store.ensure_object(project_id, int(result["object_id"]), None, frame["frame_index"], video_id)
-+                known.add(int(result["object_id"]))
-     for result in frame["objects"]:
-         path = mask_path(settings.projects_dir, project_id, result["object_id"], frame["frame_index"], video_id)
+-    objects = {}
+-    annotations = []
+-    for result in frame["objects"]:
+-        path = mask_path(settings.projects_dir, project_id, result["object_id"], frame["frame_index"], video_id)
++def _save_propagated_frame(project_id: str, frame_index: int, results: list[dict], object_ids: list[int], video_id: str | None) -> None:
++    def store(result: dict) -> dict:
++        path = mask_path(settings.projects_dir, project_id, result["object_id"], frame_index, video_id)
          save_mask_png(result["mask"], path)
+-        ann = _annotation(project_id, result, path, is_keyframe=False)
+-        annotations.append(ann)
+-        objects[str(result["object_id"])] = {**ann, "mask_url": _mask_url(project_id, result["object_id"], frame["frame_index"], video_id)}
+-    annotation_store.save_frame_objects(project_id, frame['frame_index'], annotations, is_keyframe=False, video_id=video_id)
+-    return {"frame_index": frame["frame_index"], "objects": objects}
++        return _annotation(project_id, result, path, is_keyframe=False)
++
++    annotations = list(_savers.map(store, [result for result in results if int(result["object_id"]) in object_ids]))
++    found = {int(ann["object_id"]) for ann in annotations}
++    annotation_store.save_tracked_frame(project_id, frame_index, annotations, [o for o in object_ids if o not in found], video_id)
+ 
+ 
+ def _merge_results_for_object(results: list[dict], object_id: int) -> dict:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/videos.py w1patched/backend/app/api/videos.py
 --- w1en_snapshot/app/api/videos.py	2026-11-17 11:20:32.000000000 +0200
 +++ w1patched/backend/app/api/videos.py	2026-12-22 16:46:29.271283985 +0200
@@ -300,20 +562,22 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/videos.py w1patched/back
      frame = annotation_store.frame_annotations(project_id, frame_index, resolved_video_id)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/config.py w1patched/backend/app/config.py
 --- w1en_snapshot/app/config.py	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/backend/app/config.py	2026-12-22 16:42:38.016140995 +0200
-@@ -16,6 +16,7 @@
++++ w1patched/backend/app/config.py	2026-12-24 14:10:07.990034415 +0200
+@@ -16,6 +16,8 @@
      sam_device: str
      sam_frame_cache_size: int = 8
      sam_feature_cache_size: int = 4
 +    sam_evict_frame_outputs: bool = True
++    sam_trim_tracker_memory: bool = True
      sam_offload_state_to_cpu: bool = True
      sam_debug_logging: bool = False
      sam_gpu_pool: bool = True
-@@ -50,6 +51,7 @@
+@@ -50,6 +52,8 @@
          sam_debug_logging=os.getenv("SAM_DEBUG_LOGGING", "false").lower() == "true",
          sam_frame_cache_size=max(1, int(os.getenv("SAM_FRAME_CACHE_SIZE", "8"))),
          sam_feature_cache_size=max(1, int(os.getenv("SAM_FEATURE_CACHE_SIZE", "4"))),
 +        sam_evict_frame_outputs=os.getenv("SAM_EVICT_FRAME_OUTPUTS", "true").lower() == "true",
++        sam_trim_tracker_memory=os.getenv("SAM_TRIM_TRACKER_MEMORY", "true").lower() == "true",
          sam_offload_state_to_cpu=os.getenv("SAM_OFFLOAD_STATE_TO_CPU", "true").lower() == "true",
          sam_backend=os.getenv("SAM_BACKEND", "mock"),
          sam_precision=os.getenv("SAM_PRECISION", "bfloat16"),
@@ -369,10 +633,55 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/ap
 +
 +if _os.getenv("LABEL_UI_DEBUG", "") not in ("1", "true", "yes"):
 +    _logging.getLogger("uvicorn.access").addFilter(_QuietPolls())
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/schemas/sam.py w1patched/backend/app/schemas/sam.py
+--- w1en_snapshot/app/schemas/sam.py	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/backend/app/schemas/sam.py	2026-12-24 14:22:46.674628773 +0200
+@@ -17,6 +17,7 @@
+     text: str | None = None
+     box: list[float] | None = None
+     points: list[PointPrompt] = Field(default_factory=list)
++    retrack: bool = False  # label_ui_kit: only teach SAM the object again; keep its saved masks as they are
+ 
+ 
+ class PropagateRequest(BaseModel):
+@@ -26,3 +27,4 @@
+     end_frame: int
+     direction: Literal["forward", "backward", "bidirectional"] = "bidirectional"
+     mode: Literal["auto", "multiplex", "per_object"] = "auto"
++    redo: bool = False  # label_ui_kit: also re-track frames that already have a mask
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_database.py w1patched/backend/app/services/annotation_database.py
+--- w1en_snapshot/app/services/annotation_database.py	2026-11-17 11:20:32.000000000 +0200
++++ w1patched/backend/app/services/annotation_database.py	2026-12-24 14:22:46.670096678 +0200
+@@ -29,6 +29,8 @@
+                     data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else default
+                     replace(db, data)
+                     db.execute('PRAGMA user_version=1')
++        # label_ui_kit: per object and frame, 1 = tracked but not found, 2 = mask is out of date since the click on frame `origin`
++        db.execute('CREATE TABLE IF NOT EXISTS track_state (object_id INTEGER, frame INTEGER, state INTEGER, origin INTEGER, PRIMARY KEY(object_id, frame))')
+         with db:
+             yield db
+     finally:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py w1patched/backend/app/services/annotation_store.py
 --- w1en_snapshot/app/services/annotation_store.py	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/backend/app/services/annotation_store.py	2026-12-20 21:45:09.027057107 +0200
-@@ -74,6 +74,14 @@
++++ w1patched/backend/app/services/annotation_store.py	2026-12-24 14:22:46.670298029 +0200
+@@ -6,12 +6,16 @@
+ from threading import RLock
+ 
+ from app.services import annotation_database as database
++from app.services.propagation_plan import runs
+ 
+ from app.utils.color import color_for_object
+ from app.utils.project_registry import project_root
+ from app.utils.paths import video_dir
+ 
+ 
++EMPTY, STALE = 1, 2  # track_state values
++
++
+ def utc_now() -> str:
+     return datetime.now(timezone.utc).isoformat()
+ 
+@@ -74,6 +78,14 @@
                      'annotated_frames': [f for (f,) in db.execute('SELECT DISTINCT frame FROM frames ORDER BY frame')]}
  
      @serialized
@@ -387,6 +696,165 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
      def revision(self, project_id: str, video_id: str | None = None) -> tuple[int, int]:
          with self._database(project_id, video_id):
              pass
+@@ -121,9 +133,132 @@
+                 if row and 'locked' not in saved:
+                     saved['locked'] = bool(json.loads(row[0]).get('locked', False))
+                 db.execute('INSERT OR REPLACE INTO frames VALUES (?,?,?)', (frame_index, object_id, database.dump(saved)))
++                db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index))
+                 if is_keyframe:
+                     db.execute('INSERT OR IGNORE INTO keyframes VALUES (?,?)', (frame_index, object_id))
+ 
++    # ---- label_ui_kit: which frames are done, per object ----
++    @serialized
++    def tracks(self, project_id: str, video_id: str | None = None) -> dict[str, dict[str, Any]]:
++        """Compact per-object timeline: frame ranges with a mask, tracked-but-absent, out of date; prompted frames."""
++        with self._database(project_id, video_id) as db:
++            out = {object_id: {'masks': [], 'empty': [], 'stale': [], 'keys': [], 'points': {}} for (object_id,) in db.execute('SELECT id FROM objects')}
++            for name, query in (('masks', 'SELECT object_id,frame FROM frames'), ('keys', 'SELECT object_id,frame FROM keyframes'),
++                                ('empty', f'SELECT object_id,frame FROM track_state WHERE state={EMPTY}'),
++                                ('stale', f'SELECT object_id,frame FROM track_state WHERE state={STALE}')):
++                for object_id, frame in db.execute(query):
++                    if object_id in out:
++                        out[object_id][name].append(frame)
++            for (text,) in db.execute('SELECT data FROM prompts ORDER BY id'):  # the last click set per frame wins
++                prompt = json.loads(text)
++                if prompt.get('points') and prompt.get('object_id') in out:
++                    out[prompt['object_id']]['points'][str(prompt['frame_index'])] = prompt['points']
++        return {str(k): {'masks': runs(v['masks']), 'empty': runs(v['empty']), 'stale': runs(v['stale']), 'keys': sorted(v['keys']), 'points': v['points']}
++                for k, v in out.items()}
++
++    @serialized
++    def frames_to_track(self, project_id: str, object_ids: list[int], start: int, end: int, redo: bool = False,
++                        video_id: str | None = None) -> dict[int, set[int]]:
++        """Frames in [start, end] without a usable mask. Prompted, hand-edited and locked frames are never redone."""
++        need: dict[int, set[int]] = {}
++        with self._database(project_id, video_id) as db:
++            for object_id in object_ids:
++                done = self._protected(db, object_id)
++                if not redo:
++                    done |= {f for (f,) in db.execute('SELECT frame FROM frames WHERE object_id=?', (object_id,))}
++                    state = dict(db.execute('SELECT frame,state FROM track_state WHERE object_id=?', (object_id,)).fetchall())
++                    done |= {f for f, value in state.items() if value == EMPTY}
++                    done -= {f for f, value in state.items() if value == STALE}
++                need[object_id] = {f for f in range(start, end + 1) if f not in done}
++        return need
++
++    @staticmethod
++    def _protected(db, object_id: int) -> set[int]:
++        keys = {f for (f,) in db.execute('SELECT k.frame FROM keyframes k JOIN frames f ON f.frame=k.frame AND f.object_id=k.object_id WHERE k.object_id=?', (object_id,))}
++        return keys | {f for (f,) in db.execute("SELECT frame FROM frames WHERE object_id=? AND data LIKE '%\"locked\":true%'", (object_id,))}
++
++    @serialized
++    def mark_corrected(self, project_id: str, object_id: int, frame_index: int, video_id: str | None = None) -> None:
++        """A new prompt on frame_index makes the masks tracked past it out of date, up to the next prompted frame."""
++        with self._database(project_id, video_id) as db:
++            db.execute('BEGIN IMMEDIATE')
++            db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index))
++            protected = self._protected(db, object_id)
++            for low, high in self._tracked_from(db, object_id, frame_index):
++                db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND state=?', (object_id, low, high, EMPTY))
++                rows = [(object_id, f, STALE, frame_index) for (f,) in db.execute(
++                    'SELECT frame FROM frames WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high)) if f not in protected]
++                db.executemany('INSERT OR IGNORE INTO track_state VALUES (?,?,?,?)', rows)
++
++    @staticmethod
++    def _tracked_from(db, object_id: int, frame_index: int) -> list[tuple[int, int]]:
++        """Half-open frame ranges whose masks follow from a prompt on frame_index: up to the next prompted frame."""
++        keys = {frame: bool(manual) for frame, manual in db.execute("""SELECT k.frame, f.data LIKE '%"source":"manual"%' FROM keyframes k JOIN frames f
++            ON f.frame=k.frame AND f.object_id=k.object_id WHERE k.object_id=? AND k.frame<>?""", (object_id, frame_index))}
++        prompted = [f for f, manual in keys.items() if not manual]  # hand-drawn masks do not steer SAM
++        before, after = [f for f in prompted if f < frame_index], [f for f in prompted if f > frame_index]
++        spans = []
++        if before or not after:
++            spans.append((frame_index + 1, min(after, default=1 << 40)))
++        if not before:
++            spans.append((0, frame_index))
++        return spans
++
++    @serialized
++    def forget_click(self, project_id: str, object_id: int, frame_index: int, video_id: str | None = None) -> None:
++        """Take back the clicks on one frame. Masks they made out of date are good again; masks tracked from them are not."""
++        with self._database(project_id, video_id) as db:
++            db.execute('BEGIN IMMEDIATE')
++            row = db.execute('SELECT data FROM frames WHERE object_id=? AND frame=?', (object_id, frame_index)).fetchone()
++            protected = self._protected(db, object_id)
++            for low, high in self._tracked_from(db, object_id, frame_index):
++                stale = {f for (f,) in db.execute('SELECT frame FROM track_state WHERE object_id=? AND state=?', (object_id, STALE))}
++                redone = [f for (f,) in db.execute('SELECT frame FROM frames WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high))
++                          if f not in stale and f not in protected]
++                db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND (origin=? OR state=?)', (object_id, low, high, frame_index, EMPTY))
++                db.executemany('INSERT OR REPLACE INTO track_state VALUES (?,?,?,NULL)', [(object_id, f, STALE) for f in redone])
++            for table in ('frames', 'keyframes', 'track_state'):
++                db.execute(f'DELETE FROM {table} WHERE object_id=? AND frame=?', (object_id, frame_index))
++            for prompt_id, text in db.execute('SELECT id,data FROM prompts').fetchall():
++                prompt = json.loads(text)
++                if prompt.get('object_id') == object_id and prompt.get('frame_index') == frame_index:
++                    db.execute('DELETE FROM prompts WHERE id=?', (prompt_id,))
++        if row:
++            self._delete_mask_file(project_id, json.loads(row[0]))
++
++    @serialized
++    def save_tracked_frame(self, project_id: str, frame_index: int, annotations: list[dict[str, Any]], absent: list[int],
++                           video_id: str | None = None) -> None:
++        """Store one propagated frame: masks for the objects found, 'not here' for the others."""
++        removed = []
++        with self._database(project_id, video_id) as db:
++            db.execute('BEGIN IMMEDIATE')
++            known = {k for (k,) in db.execute('SELECT id FROM objects')}  # an object may be deleted while SAM runs
++            for annotation in annotations:
++                object_id = int(annotation['object_id'])
++                if object_id in known:
++                    db.execute('INSERT OR REPLACE INTO frames VALUES (?,?,?)', (frame_index, object_id, database.dump({**annotation, 'locked': False})))
++                    db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index))
++            for object_id in absent:
++                if object_id not in known:
++                    continue
++                row = db.execute('SELECT data FROM frames WHERE frame=? AND object_id=?', (frame_index, object_id)).fetchone()
++                if row:
++                    removed.append(json.loads(row[0]))
++                    db.execute('DELETE FROM frames WHERE frame=? AND object_id=?', (frame_index, object_id))
++                db.execute('INSERT OR REPLACE INTO track_state VALUES (?,?,?,NULL)', (object_id, frame_index, EMPTY))
++        for annotation in removed:
++            self._delete_mask_file(project_id, annotation)
++
++    @serialized
++    def _forget_track_state(self, project_id: str, video_id: str | None, object_ids: list[int] | None = None,
++                            start: int = 0, end: int = 1 << 40) -> None:
++        with self._database(project_id, video_id) as db:
++            if object_ids is None:
++                db.execute('DELETE FROM track_state WHERE frame BETWEEN ? AND ?', (start, end))
++            for object_id in object_ids or []:
++                db.execute('DELETE FROM track_state WHERE object_id=? AND frame BETWEEN ? AND ?', (object_id, start, end))
++
+     @serialized
+     def update_frame_object(self, project_id: str, frame_index: int, object_id: int, patch: dict[str, Any], video_id: str | None = None) -> dict[str, Any]:
+         with self._database(project_id, video_id) as db:
+@@ -154,6 +289,7 @@
+             if keyframe["frame_index"] != frame_index or keyframe["object_id"] != object_id
+         ]
+         self.save(project_id, data, video_id)
++        self._forget_track_state(project_id, video_id, [object_id], frame_index, frame_index)
+         self._delete_mask_file(project_id, annotation)
+         return True
+ 
+@@ -246,6 +382,9 @@
+ 
+         deleted_object_ids = self._drop_unreferenced_objects(data)
+         self.save(project_id, data, video_id)
++        if delete_annotations:
++            self._forget_track_state(project_id, video_id, sorted(selected_ids) if selected_ids else None, lower, upper)
++        self._forget_track_state(project_id, video_id, deleted_object_ids)
+         for annotation in deleted_annotations:
+             self._delete_mask_file(project_id, annotation)
+         return {
+@@ -293,6 +432,7 @@
+         data["keyframes"] = [k for k in data.get("keyframes", []) if k["object_id"] != object_id]
+         data["prompts"] = [p for p in data.get("prompts", []) if p.get("object_id") != object_id]
+         self.save(project_id, data, video_id)
++        self._forget_track_state(project_id, video_id, [object_id])
+         for annotation in deleted_annotations:
+             self._delete_mask_file(project_id, annotation)
+ 
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_worker.py w1patched/backend/app/services/export_worker.py
 --- w1en_snapshot/app/services/export_worker.py	2026-12-20 13:42:29.936196365 +0200
 +++ w1patched/backend/app/services/export_worker.py	2026-12-20 14:23:09.690279425 +0200
@@ -850,9 +1318,82 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1pat
 +            video["label_status"] = status
 +        service.save_project(project_id, project)
 +    return video
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/propagation_plan.py w1patched/backend/app/services/propagation_plan.py
+--- w1en_snapshot/app/services/propagation_plan.py	1970-01-01 02:00:00.000000000 +0200
++++ w1patched/backend/app/services/propagation_plan.py	2026-12-24 14:10:07.969046013 +0200
+@@ -0,0 +1,69 @@
++"""label_ui_kit: work out which frames of which objects still need propagating.
++
++A pass is one SAM propagation: a fixed set of objects over a contiguous frame range. Objects made with
++points have their own tracker state, so leaving an object out of a pass really skips its compute and memory.
++"""
++from dataclasses import dataclass
++from typing import Iterable
++
++MERGE_GAP = 4  # holes this short are tracked through (and not saved) instead of starting another pass
++
++
++@dataclass(frozen=True)
++class Pass:
++    objects: tuple[int, ...]
++    start: int      # first frame tracked; start > end for a backward pass
++    end: int
++    direction: str  # forward | backward
++
++    def __len__(self) -> int:
++        return abs(self.end - self.start) + 1
++
++
++def runs(frames: Iterable[int], gap: int = 0) -> list[tuple[int, int]]:
++    out: list[tuple[int, int]] = []
++    for frame in sorted(frames):
++        if out and frame - out[-1][1] <= gap + 1:
++            out[-1] = (out[-1][0], frame)
++        else:
++            out.append((frame, frame))
++    return out
++
++
++def _sweep(need: dict[int, set[int]]) -> list[tuple[tuple[int, ...], int, int]]:
++    intervals = {object_id: runs(frames, MERGE_GAP) for object_id, frames in need.items() if frames}
++    edges = sorted({edge for spans in intervals.values() for a, b in spans for edge in (a, b + 1)})
++    out: list[tuple[tuple[int, ...], int, int]] = []
++    for left, right in zip(edges, edges[1:]):
++        active = tuple(sorted(o for o, spans in intervals.items() if any(a <= left <= b for a, b in spans)))
++        if not active:
++            continue
++        if out and out[-1][0] == active and out[-1][2] + 1 == left:
++            out[-1] = (active, out[-1][1], right - 1)
++        else:
++            out.append((active, left, right - 1))
++    return out
++
++
++def build_plan(need: dict[int, set[int]], seeds: dict[int, Iterable[int]], direction: str) -> list[Pass]:
++    """need: frames without a usable mask, per object. seeds: frames the object was prompted on in this session.
++
++    forward fills frames after an object's first prompt, backward those before its last one, bidirectional both
++    (backward only up to the first prompt, so no frame is tracked twice).
++    """
++    forward: dict[int, set[int]] = {}
++    backward: dict[int, set[int]] = {}
++    for object_id, frames in need.items():
++        prompted = list(seeds.get(object_id, ()))
++        if not prompted:
++            continue
++        first, last = min(prompted), max(prompted)
++        if direction in ('forward', 'bidirectional'):
++            forward[object_id] = {f for f in frames if f >= first}
++        if direction == 'backward':
++            backward[object_id] = {f for f in frames if f <= last}
++        elif direction == 'bidirectional':
++            backward[object_id] = {f for f in frames if f < first}
++    plan = [Pass(objects, a, b, 'forward') for objects, a, b in _sweep(forward)]
++    plan += [Pass(objects, b, a, 'backward') for objects, a, b in reversed(_sweep(backward))]
++    return plan
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1patched/backend/app/services/sam_service.py
 --- w1en_snapshot/app/services/sam_service.py	2026-12-20 11:10:04.034978822 +0200
-+++ w1patched/backend/app/services/sam_service.py	2026-12-22 16:46:29.271555184 +0200
++++ w1patched/backend/app/services/sam_service.py	2026-12-24 14:10:49.547859630 +0200
 @@ -15,8 +15,9 @@
  
  from app.config import Settings
@@ -1096,7 +1637,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          if should_cancel and should_cancel():
              print(f"SAM propagate cancelled after {len(frames)} frame(s).", flush=True)
              return frames
-@@ -531,7 +605,7 @@
+@@ -531,19 +605,21 @@
              else:
                  reason = "no frames"
              print(f"SAM propagate returned {reason} on first attempt; retrying once.", flush=True)
@@ -1105,7 +1646,23 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          print(f"SAM propagate frames saved candidates: {len(frames)}", flush=True)
          return frames
  
-@@ -563,6 +637,7 @@
+     def _propagation_request(self, session_id: str, start_frame: int, end_frame: int, direction: str) -> dict[str, Any]:
+         propagation_direction = {"bidirectional": "both"}.get(direction, direction)
+         if self._active_backend == "sam3_multiplex_video":
++            # label_ui_kit: forward tracks [start, start+max]; backward tracks [start-1 .. start-max]
++            backward = propagation_direction == "backward"
+             return {
+                 "type": "propagate_in_video",
+                 "session_id": session_id,
+                 "propagation_direction": propagation_direction,
+-                "start_frame_index": start_frame,
+-                "max_frame_num_to_track": abs(end_frame - start_frame) + 1,
++                "start_frame_index": start_frame + 1 if backward else start_frame,
++                "max_frame_num_to_track": abs(end_frame - start_frame) + (1 if backward else 0),
+             }
+         return {
+             "type": "propagate_in_video",
+@@ -563,6 +639,7 @@
          frames: list[dict],
          abort_on_empty_start: bool,
          should_cancel: Callable[[], bool] | None = None,
@@ -1113,7 +1670,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
      ) -> bool:
          with self._inference_context():
              from contextlib import closing
-@@ -571,36 +646,66 @@
+@@ -571,36 +648,98 @@
                      if should_cancel and should_cancel():
                          return False
                      frame_index = int(item["frame_index"])
@@ -1152,7 +1709,39 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
 -                        self._trim_feature_cache(str(request['session_id']))
 +                    finally:
 +                        self._evict_cached_output(str(request['session_id']), frame_index)
++                        self._trim_tracker_memory(str(request['session_id']), frame_index, request.get('propagation_direction') == 'backward')
 +        return False
++
++    # label_ui_kit: for every propagated frame SAM 3.1 keeps the frame's image features, their positional
++    # encoding and the encoded mask (~10-13 MB) once per point-made object, for the life of the session. It only
++    # ever reads them back from the 6 frames next to the one being tracked and from the prompted frames.
++    MEMORY_WINDOW = 8
++
++    def _tracker_states(self, session_id: str) -> list[dict]:
++        session = getattr(self._model, '_all_inference_states', {}).get(session_id)
++        state = session.get('state') if isinstance(session, dict) else None
++        return list(state.get('sam2_inference_states') or []) if isinstance(state, dict) else []
++
++    @staticmethod
++    def _drop_memory(output: Any) -> None:
++        # SAM skips a memory frame whose maskmem_features is None; mask logits and object pointers stay
++        if isinstance(output, dict):
++            for key in ('maskmem_features', 'image_features', 'image_pos_enc'):
++                if output.get(key) is not None:
++                    output[key] = None
++
++    def _trim_tracker_memory(self, session_id: str, frame_index: int, backward: bool) -> None:
++        if not self.config.sam_trim_tracker_memory or self._active_backend != 'sam3_multiplex_video':
++            return
++        behind = frame_index + self.MEMORY_WINDOW if backward else frame_index - self.MEMORY_WINDOW
++        for state in self._tracker_states(session_id):
++            if len(state.get('obj_ids', [])) != 1:
++                continue  # objects of a text prompt share one state (and one copy); SAM re-slices those tensors
++            outputs = state.get('output_dict', {})
++            prompted = outputs.get('cond_frame_outputs', {})
++            if any(abs(behind - int(f)) <= self.MEMORY_WINDOW for f in prompted):
++                continue  # needed when tracking starts from a prompt in the other direction
++            self._drop_memory(outputs.get('non_cond_frame_outputs', {}).get(behind))
 +
 +    def _evict_cached_output(self, session_id: str, frame_index: int) -> None:
 +        # label_ui_kit: SAM keeps a full-resolution mask per object for every propagated frame on the GPU
@@ -1208,7 +1797,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          return False
  
      def _is_empty_propagation_outputs(self, outputs: dict[str, Any]) -> bool:
-@@ -647,10 +752,7 @@
+@@ -647,10 +786,7 @@
          )
  
      def _mock_segment(self, project_id: str, frame_index: int, image_path: str, object_id: int | None, text: str | None, box: list[float] | None, points: list[dict], mask: np.ndarray | None, category: str | None) -> list[dict]:
@@ -1220,7 +1809,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          tracked = self.store.ensure_object(project_id, object_id, category, frame_index)
          object_id = int(tracked["object_id"])
          if mask is None:
-@@ -687,14 +789,19 @@
+@@ -687,14 +823,19 @@
              "source": source,
          }
  
@@ -1241,7 +1830,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
              if filter_object_ids and object_id not in filter_object_ids:
                  continue
              binary = mask.astype(bool)
-@@ -909,6 +1016,7 @@
+@@ -909,6 +1050,7 @@
          if tracker is not None:
              preserve_prompt_cache(tracker)
              align_multiplex_devices(tracker)
@@ -1249,7 +1838,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          for name, value in {
              "hotstart_delay": 0,
              "masklet_confirmation_enable": False,
-@@ -918,6 +1026,7 @@
+@@ -918,6 +1060,7 @@
                  setattr(model, name, value)
          print(
              "SAM3.1 multiplex interactive tracking config: "
@@ -1257,7 +1846,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
              f"hotstart_delay={getattr(model, 'hotstart_delay', None)}, "
              f"masklet_confirmation_enable={getattr(model, 'masklet_confirmation_enable', None)}, "
              f"postprocess_batch_size={getattr(model, 'postprocess_batch_size', None)}",
-@@ -940,6 +1049,9 @@
+@@ -940,6 +1083,9 @@
          return np.asarray(value)
  
      def _image_shape(self, image_path: str) -> tuple[int, int]:
@@ -1547,8 +2136,33 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_source.py w1p
 +        return False
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/utils/mask.py w1patched/backend/app/utils/mask.py
 --- w1en_snapshot/app/utils/mask.py	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/backend/app/utils/mask.py	2026-12-22 16:42:55.728155779 +0200
-@@ -69,10 +69,13 @@
++++ w1patched/backend/app/utils/mask.py	2026-12-24 14:27:00.888119269 +0200
+@@ -10,7 +10,7 @@
+ def save_mask_png(mask: np.ndarray, path: Path) -> None:
+     path.parent.mkdir(parents=True, exist_ok=True)
+     binary = (mask > 0).astype(np.uint8) * 255
+-    Image.fromarray(binary, mode="L").save(path)
++    Image.fromarray(binary, mode="L").save(path, compress_level=1)  # label_ui_kit: masks are tiny anyway; much quicker
+ 
+ 
+ def read_mask_png(path: Path) -> np.ndarray:
+@@ -18,10 +18,12 @@
+ 
+ 
+ def bbox_from_mask(mask: np.ndarray) -> list[float]:
+-    ys, xs = np.where(mask > 0)
+-    if xs.size == 0 or ys.size == 0:
++    filled = mask > 0
++    ys = np.flatnonzero(filled.any(axis=1))
++    if ys.size == 0:
+         return [0, 0, 0, 0]
+-    return [float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1)]
++    xs = np.flatnonzero(filled[ys[0]:ys[-1] + 1].any(axis=0))
++    return [float(xs[0]), float(ys[0]), float(xs[-1] + 1), float(ys[-1] + 1)]
+ 
+ 
+ def area_from_mask(mask: np.ndarray) -> int:
+@@ -69,10 +71,13 @@
      return mask > 0
  
  
