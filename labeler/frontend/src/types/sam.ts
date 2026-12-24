@@ -8,4 +8,5 @@ export interface SegmentPayload {
   text?: string;
   box?: BoxPrompt;
   points?: PointPrompt[];
+  retrack?: boolean;
 }

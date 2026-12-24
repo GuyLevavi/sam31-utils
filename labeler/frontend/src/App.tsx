@@ -1,15 +1,17 @@
 import AccountGate from "./components/AccountGate";
 import AnnotationPanel from "./components/AnnotationPanel";
 import { useEffect, useState } from "react";
-import ObjectPanel from "./components/ObjectPanel";
+import Dock from "./components/Dock";
+import ExportPanel from "./components/ExportPanel";
 import ProjectPanel from "./components/ProjectPanel";
-import PromptPanel from "./components/PromptPanel";
-import Timeline from "./components/Timeline";
-import ToolPanel from "./components/ToolPanel";
 import TopControls from "./components/TopControls";
-import VideoCanvas from "./components/VideoCanvas";
+import VideoCanvas, { cycleObject } from "./components/VideoCanvas";
 import { useAnnotationStore } from "./store/annotationStore";
+import { undoClick } from "./store/clickStore";
 import { useProjectStore } from "./store/projectStore";
+import { useTrackStore } from "./store/trackStore";
+import { updateObject } from "./api/project";
+import { say } from "./utils/say";
 
 export default function App() {
   return <AccountGate><Workspace /></AccountGate>;
@@ -17,34 +19,38 @@ export default function App() {
 
 const fire = (name: string, detail?: unknown) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
-export const HOTKEYS: Array<[string, string]> = [
-  ["A / ←  ·  D / →", "previous / next frame (hold Shift: 10 frames)"],
-  ["Home / End", "first / last frame"],
-  ["[  /  ]", "previous / next labelled frame"],
+const HOTKEYS: Array<[string, string]> = [
+  ["Left click", "add a point to the selected object (makes one if none is selected)"],
+  ["Right click", "new object"],
+  ["Shift+click", "cut away from the selected object"],
+  ["Click a point", "remove it"],
+  ["Ctrl+Z", "undo the last click (or the last outline edit in V, polygon point in P)"],
+  ["Scroll", "previous / next object (also Tab, Shift+Tab, 1 … 9)"],
+  ["Shift+scroll", "previous / next frame"],
+  ["Ctrl+scroll · 0", "zoom at the cursor · fit to window"],
+  ["Middle-drag", "move the picture (also Alt+drag)"],
+  ["G · Shift+G", "propagate everything tracked · only the selected object (again: stop)"],
+  ["A / ←  ·  D / →", "previous / next frame (with Shift: 10 frames)"],
   ["Space", "play / pause"],
-  ["Q · W · E", "box · positive point · negative point"],
-  ["V · R · P", "edit masks · manual box · manual polygon"],
-  ["T", "type a text prompt (Enter segments, Esc leaves the box)"],
-  ["Enter", "Segment Frame"],
-  ["G", "Propagate (G again stops it)"],
-  ["B", "add the current prompt to the batch as a new object (Enter segments the whole batch)"],
-  ["N", "next prompt makes a NEW object (deselect)"],
-  ["Shift+N", "Add Object with a category"],
-  ["1 … 9", "select object 1 … 9"],
+  ["[  /  ]", "previous / next frame you clicked on, for the selected object"],
+  ["Home / End", "first / last frame"],
+  ["N", "deselect, so the next left click makes a new object"],
   ["H", "hide / show the selected object"],
-  ["Esc", "clear this frame's prompts"],
+  ["W · E", "click tool · cut-away tool"],
+  ["T · Q", "find all by text · by an example box (Enter runs it, Esc clears it)"],
+  ["V · R · P", "edit outlines · draw a box mask · draw a polygon mask"],
   ["PageUp / PageDown", "previous / next video in the project"],
-  ["Ctrl+Z", "undo the last mask edit / polygon point"],
+  ["F2 · F3", "show / hide the left · right panel"],
   ["?", "show / hide this list"],
 ];
 
 function HotkeyHelp({ onClose }: { onClose: () => void }) {
   return <div className="account-screen account-modal hotkey-help" role="dialog" aria-modal="true" aria-labelledby="hotkey-title" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
     <div className="account-card" style={{ width: "min(560px, 94vw)", boxSizing: "border-box", padding: 20 }}>
-      <h2 id="hotkey-title" style={{ marginTop: 0 }}>Keyboard shortcuts</h2>
-      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}><tbody>
+      <h2 id="hotkey-title" style={{ marginTop: 0 }}>Mouse and keyboard</h2>
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}><tbody>
         {HOTKEYS.map(([keys, what]) => <tr key={keys} style={{ borderTop: "1px solid #eef1f3" }}>
-          <td style={{ padding: "5px 12px 5px 0", whiteSpace: "nowrap", fontFamily: "monospace", fontWeight: 700 }}>{keys}</td><td style={{ padding: "5px 0" }}>{what}</td></tr>)}
+          <td style={{ padding: "4px 12px 4px 0", whiteSpace: "nowrap", fontFamily: "monospace", fontWeight: 700 }}>{keys}</td><td style={{ padding: "4px 0" }}>{what}</td></tr>)}
       </tbody></table>
       <button className="command" style={{ marginTop: 12 }} onClick={onClose}>Close (Esc)</button>
     </div>
@@ -54,6 +60,12 @@ function HotkeyHelp({ onClose }: { onClose: () => void }) {
 function Workspace() {
   const project = useProjectStore((state) => state.project);
   const [help, setHelp] = useState(false);
+  const [sides, setSides] = useState(() => { try { return { left: localStorage.getItem("leftPanel") !== "0", right: localStorage.getItem("rightPanel") === "1" }; } catch { return { left: true, right: false }; } });
+  const toggleSide = (side: "left" | "right") => setSides((current) => {
+    const next = { ...current, [side]: !current[side] };
+    try { localStorage.setItem(`${side}Panel`, next[side] ? "1" : "0"); } catch { /* private mode */ }
+    return next;
+  });
 
   useEffect(() => {
     const toggle = () => setHelp(value => !value);
@@ -68,9 +80,12 @@ function Workspace() {
         return;
       }
       if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        const tool = useAnnotationStore.getState().tool;  // the outline and polygon tools undo their own steps
+        if (tool !== "view" && tool !== "manual-polygon" && !event.defaultPrevented && undoClick()) event.preventDefault();
+        return;
+      }
       if (event.ctrlKey || event.metaKey || event.altKey) return;
-      // a focused timeline slider moves itself with arrows/Home/End (and updates the frame)
-      if (event.target instanceof HTMLInputElement && event.target.type === "range" && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) return;
       const key = event.key.toLowerCase();
       const state = useAnnotationStore.getState();
       const last = Math.max(0, (project?.frameCount ?? 1) - 1);
@@ -89,7 +104,8 @@ function Workspace() {
         state.setFrameIndex(last);
       } else if (event.key === "[" || event.key === "]") {
         event.preventDefault();
-        const frames = state.annotatedFrames;
+        const selected = useProjectStore.getState().selectedObjectId;
+        const frames = selected === undefined ? state.annotatedFrames : useTrackStore.getState().tracks[selected]?.keys ?? [];
         const target = event.key === "["
           ? [...frames].reverse().find(frame => frame < state.frameIndex)
           : frames.find(frame => frame > state.frameIndex);
@@ -98,22 +114,27 @@ function Workspace() {
         if (event.target instanceof HTMLButtonElement) return;
         event.preventDefault();
         fire("hotkey:segment");
-      } else if (key === "b") {
+      } else if (event.key === "Tab") {
         event.preventDefault();
-        fire("hotkey:queue");
+        cycleObject(event.shiftKey ? -1 : 1);
+      } else if (event.key === "0") {
+        event.preventDefault();
+        state.setFit();
+      } else if (event.key === "F2" || event.key === "F3") {
+        event.preventDefault();
+        toggleSide(event.key === "F2" ? "left" : "right");
       } else if (key === "g") {
         event.preventDefault();
-        fire("hotkey:propagate");
+        if (!event.repeat) fire("hotkey:propagate", event.shiftKey);
       } else if (key === "n") {
         event.preventDefault();
-        if (event.shiftKey) fire("hotkey:add-object");
-        else { useProjectStore.getState().setSelectedObjectId(undefined); fire("hotkey:message", "Next prompt creates a new object"); }
+        useProjectStore.getState().setSelectedObjectId(undefined);
       } else if (/^[1-9]$/.test(event.key)) {
         const object = useProjectStore.getState().objects[Number(event.key) - 1];
         if (object) { event.preventDefault(); useProjectStore.getState().setSelectedObjectId(object.objectId); }
       } else if (key === "h") {
         event.preventDefault();
-        fire("hotkey:toggle-visible");
+        void toggleVisible();
       } else if (key === "t") {
         event.preventDefault();
         document.querySelector<HTMLInputElement>(".top-text-prompt")?.focus();
@@ -135,10 +156,10 @@ function Workspace() {
         state.setTool("box");
       } else if (key === "w") {
         event.preventDefault();
-        state.setTool("point-positive");
+        state.setTool("point");
       } else if (key === "e") {
         event.preventDefault();
-        state.setTool("point-negative");
+        state.setTool("negative");
       } else if (key === "v") {
         event.preventDefault();
         state.setTool("view");
@@ -156,21 +177,30 @@ function Workspace() {
 
   return (
     <div className="app-shell">
-      <TopControls />
-      <aside className="sidebar left">
-        <ProjectPanel />
-        <ObjectPanel />
-      </aside>
-      <VideoCanvas />
-      <aside className="sidebar right">
-        <AnnotationPanel />
-        <ToolPanel />
-        <PromptPanel />
-      </aside>
-      <Timeline />
+      <TopControls left={sides.left} right={sides.right} toggle={toggleSide} />
+      <div className="workspace">
+        {/* kept mounted while hidden: it follows imports and the PageUp/PageDown keys */}
+        <aside className="sidebar left" hidden={!sides.left}><ProjectPanel /></aside>
+        <VideoCanvas />
+        <aside className="sidebar right" hidden={!sides.right}>
+          <AnnotationPanel />
+          <section className="panel"><div className="panel-title">Export</div><ExportPanel /></section>
+        </aside>
+      </div>
+      <Dock />
       {help && <HotkeyHelp onClose={() => setHelp(false)} />}
     </div>
   );
+}
+
+async function toggleVisible() {
+  const { project, objects, selectedObjectId } = useProjectStore.getState();
+  const object = objects.find((item) => item.objectId === selectedObjectId);
+  if (!project || !object || object.objectId < 0) return;
+  try {
+    await updateObject(project.projectId, object.objectId, { visible: !object.visible }, project.activeVideoId);
+    useProjectStore.setState((state) => ({ objects: state.objects.map((item) => item.objectId === object.objectId ? { ...item, visible: !object.visible } : item) }));
+  } catch { say("Could not change the visibility."); }
 }
 
 function isEditableTarget(target: EventTarget | null) {

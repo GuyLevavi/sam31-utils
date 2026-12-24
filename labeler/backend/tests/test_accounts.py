@@ -276,10 +276,12 @@ class AccountTests(unittest.TestCase):
             'session_id': session, 'object_ids': [1], 'start_frame': 0, 'end_frame': 2, 'direction': 'forward'})
         self.assertEqual(propagated.status_code, 200, propagated.text)
         events = [json.loads(line) for line in propagated.text.splitlines()]
-        self.assertEqual(sum(event['type'] == 'frame' for event in events), 3)
+        # frame 0 was prompted, so only the two missing frames are tracked; a second run has nothing to do
+        self.assertEqual([event['frame_index'] for event in events if event['type'] == 'frame'], [1, 2])
         self.assertEqual(events[-1]['type'], 'done')
-        self.assertEqual(events[-1]['frame_count'], 3)
-        self.assertEqual(events[-1]['frames'], [])
+        repeated = self.worker.post(root + '/sam/propagate', json={
+            'session_id': session, 'object_ids': [1], 'start_frame': 0, 'end_frame': 2, 'direction': 'forward'})
+        self.assertEqual(json.loads(repeated.text.splitlines()[0])['total'], 0)
         summary = self.worker.get(root, params={'summary': True}).json()['annotations']
         self.assertEqual(summary['annotated_frames'], [0, 1, 2])
         self.assertNotIn('frames', summary)
@@ -446,6 +448,8 @@ class AccountTests(unittest.TestCase):
         from concurrent.futures import ThreadPoolExecutor
         project_id, root = self.make_session_project('Propagation navigation test')
         session = self.worker.post(root + '/sam/session', params={'video_id': 'video-a'}).json()['session_id']
+        from app.api.sam import _remember_prompt
+        _remember_prompt(session, [1], 0, False)
         started = threading.Event()
         def slow(*args, should_cancel=None, **kwargs):
             with sam_service._inference_lock:

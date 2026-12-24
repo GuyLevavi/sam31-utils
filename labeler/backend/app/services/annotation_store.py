@@ -6,10 +6,14 @@ from functools import wraps
 from threading import RLock
 
 from app.services import annotation_database as database
+from app.services.propagation_plan import runs
 
 from app.utils.color import color_for_object
 from app.utils.project_registry import project_root
 from app.utils.paths import video_dir
+
+
+EMPTY, STALE = 1, 2  # track_state values
 
 
 def utc_now() -> str:
@@ -129,8 +133,131 @@ class AnnotationStore:
                 if row and 'locked' not in saved:
                     saved['locked'] = bool(json.loads(row[0]).get('locked', False))
                 db.execute('INSERT OR REPLACE INTO frames VALUES (?,?,?)', (frame_index, object_id, database.dump(saved)))
+                db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index))
                 if is_keyframe:
                     db.execute('INSERT OR IGNORE INTO keyframes VALUES (?,?)', (frame_index, object_id))
+
+    # ---- label_ui_kit: which frames are done, per object ----
+    @serialized
+    def tracks(self, project_id: str, video_id: str | None = None) -> dict[str, dict[str, Any]]:
+        """Compact per-object timeline: frame ranges with a mask, tracked-but-absent, out of date; prompted frames."""
+        with self._database(project_id, video_id) as db:
+            out = {object_id: {'masks': [], 'empty': [], 'stale': [], 'keys': [], 'points': {}} for (object_id,) in db.execute('SELECT id FROM objects')}
+            for name, query in (('masks', 'SELECT object_id,frame FROM frames'), ('keys', 'SELECT object_id,frame FROM keyframes'),
+                                ('empty', f'SELECT object_id,frame FROM track_state WHERE state={EMPTY}'),
+                                ('stale', f'SELECT object_id,frame FROM track_state WHERE state={STALE}')):
+                for object_id, frame in db.execute(query):
+                    if object_id in out:
+                        out[object_id][name].append(frame)
+            for (text,) in db.execute('SELECT data FROM prompts ORDER BY id'):  # the last click set per frame wins
+                prompt = json.loads(text)
+                if prompt.get('points') and prompt.get('object_id') in out:
+                    out[prompt['object_id']]['points'][str(prompt['frame_index'])] = prompt['points']
+        return {str(k): {'masks': runs(v['masks']), 'empty': runs(v['empty']), 'stale': runs(v['stale']), 'keys': sorted(v['keys']), 'points': v['points']}
+                for k, v in out.items()}
+
+    @serialized
+    def frames_to_track(self, project_id: str, object_ids: list[int], start: int, end: int, redo: bool = False,
+                        video_id: str | None = None) -> dict[int, set[int]]:
+        """Frames in [start, end] without a usable mask. Prompted, hand-edited and locked frames are never redone."""
+        need: dict[int, set[int]] = {}
+        with self._database(project_id, video_id) as db:
+            for object_id in object_ids:
+                done = self._protected(db, object_id)
+                if not redo:
+                    done |= {f for (f,) in db.execute('SELECT frame FROM frames WHERE object_id=?', (object_id,))}
+                    state = dict(db.execute('SELECT frame,state FROM track_state WHERE object_id=?', (object_id,)).fetchall())
+                    done |= {f for f, value in state.items() if value == EMPTY}
+                    done -= {f for f, value in state.items() if value == STALE}
+                need[object_id] = {f for f in range(start, end + 1) if f not in done}
+        return need
+
+    @staticmethod
+    def _protected(db, object_id: int) -> set[int]:
+        keys = {f for (f,) in db.execute('SELECT k.frame FROM keyframes k JOIN frames f ON f.frame=k.frame AND f.object_id=k.object_id WHERE k.object_id=?', (object_id,))}
+        return keys | {f for (f,) in db.execute("SELECT frame FROM frames WHERE object_id=? AND data LIKE '%\"locked\":true%'", (object_id,))}
+
+    @serialized
+    def mark_corrected(self, project_id: str, object_id: int, frame_index: int, video_id: str | None = None) -> None:
+        """A new prompt on frame_index makes the masks tracked past it out of date, up to the next prompted frame."""
+        with self._database(project_id, video_id) as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index))
+            protected = self._protected(db, object_id)
+            for low, high in self._tracked_from(db, object_id, frame_index):
+                db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND state=?', (object_id, low, high, EMPTY))
+                rows = [(object_id, f, STALE, frame_index) for (f,) in db.execute(
+                    'SELECT frame FROM frames WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high)) if f not in protected]
+                db.executemany('INSERT OR IGNORE INTO track_state VALUES (?,?,?,?)', rows)
+
+    @staticmethod
+    def _tracked_from(db, object_id: int, frame_index: int) -> list[tuple[int, int]]:
+        """Half-open frame ranges whose masks follow from a prompt on frame_index: up to the next prompted frame."""
+        keys = {frame: bool(manual) for frame, manual in db.execute("""SELECT k.frame, f.data LIKE '%"source":"manual"%' FROM keyframes k JOIN frames f
+            ON f.frame=k.frame AND f.object_id=k.object_id WHERE k.object_id=? AND k.frame<>?""", (object_id, frame_index))}
+        prompted = [f for f, manual in keys.items() if not manual]  # hand-drawn masks do not steer SAM
+        before, after = [f for f in prompted if f < frame_index], [f for f in prompted if f > frame_index]
+        spans = []
+        if before or not after:
+            spans.append((frame_index + 1, min(after, default=1 << 40)))
+        if not before:
+            spans.append((0, frame_index))
+        return spans
+
+    @serialized
+    def forget_click(self, project_id: str, object_id: int, frame_index: int, video_id: str | None = None) -> None:
+        """Take back the clicks on one frame. Masks they made out of date are good again; masks tracked from them are not."""
+        with self._database(project_id, video_id) as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT data FROM frames WHERE object_id=? AND frame=?', (object_id, frame_index)).fetchone()
+            protected = self._protected(db, object_id)
+            for low, high in self._tracked_from(db, object_id, frame_index):
+                stale = {f for (f,) in db.execute('SELECT frame FROM track_state WHERE object_id=? AND state=?', (object_id, STALE))}
+                redone = [f for (f,) in db.execute('SELECT frame FROM frames WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high))
+                          if f not in stale and f not in protected]
+                db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND (origin=? OR state=?)', (object_id, low, high, frame_index, EMPTY))
+                db.executemany('INSERT OR REPLACE INTO track_state VALUES (?,?,?,NULL)', [(object_id, f, STALE) for f in redone])
+            for table in ('frames', 'keyframes', 'track_state'):
+                db.execute(f'DELETE FROM {table} WHERE object_id=? AND frame=?', (object_id, frame_index))
+            for prompt_id, text in db.execute('SELECT id,data FROM prompts').fetchall():
+                prompt = json.loads(text)
+                if prompt.get('object_id') == object_id and prompt.get('frame_index') == frame_index:
+                    db.execute('DELETE FROM prompts WHERE id=?', (prompt_id,))
+        if row:
+            self._delete_mask_file(project_id, json.loads(row[0]))
+
+    @serialized
+    def save_tracked_frame(self, project_id: str, frame_index: int, annotations: list[dict[str, Any]], absent: list[int],
+                           video_id: str | None = None) -> None:
+        """Store one propagated frame: masks for the objects found, 'not here' for the others."""
+        removed = []
+        with self._database(project_id, video_id) as db:
+            db.execute('BEGIN IMMEDIATE')
+            known = {k for (k,) in db.execute('SELECT id FROM objects')}  # an object may be deleted while SAM runs
+            for annotation in annotations:
+                object_id = int(annotation['object_id'])
+                if object_id in known:
+                    db.execute('INSERT OR REPLACE INTO frames VALUES (?,?,?)', (frame_index, object_id, database.dump({**annotation, 'locked': False})))
+                    db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index))
+            for object_id in absent:
+                if object_id not in known:
+                    continue
+                row = db.execute('SELECT data FROM frames WHERE frame=? AND object_id=?', (frame_index, object_id)).fetchone()
+                if row:
+                    removed.append(json.loads(row[0]))
+                    db.execute('DELETE FROM frames WHERE frame=? AND object_id=?', (frame_index, object_id))
+                db.execute('INSERT OR REPLACE INTO track_state VALUES (?,?,?,NULL)', (object_id, frame_index, EMPTY))
+        for annotation in removed:
+            self._delete_mask_file(project_id, annotation)
+
+    @serialized
+    def _forget_track_state(self, project_id: str, video_id: str | None, object_ids: list[int] | None = None,
+                            start: int = 0, end: int = 1 << 40) -> None:
+        with self._database(project_id, video_id) as db:
+            if object_ids is None:
+                db.execute('DELETE FROM track_state WHERE frame BETWEEN ? AND ?', (start, end))
+            for object_id in object_ids or []:
+                db.execute('DELETE FROM track_state WHERE object_id=? AND frame BETWEEN ? AND ?', (object_id, start, end))
 
     @serialized
     def update_frame_object(self, project_id: str, frame_index: int, object_id: int, patch: dict[str, Any], video_id: str | None = None) -> dict[str, Any]:
@@ -162,6 +289,7 @@ class AnnotationStore:
             if keyframe["frame_index"] != frame_index or keyframe["object_id"] != object_id
         ]
         self.save(project_id, data, video_id)
+        self._forget_track_state(project_id, video_id, [object_id], frame_index, frame_index)
         self._delete_mask_file(project_id, annotation)
         return True
 
@@ -254,6 +382,9 @@ class AnnotationStore:
 
         deleted_object_ids = self._drop_unreferenced_objects(data)
         self.save(project_id, data, video_id)
+        if delete_annotations:
+            self._forget_track_state(project_id, video_id, sorted(selected_ids) if selected_ids else None, lower, upper)
+        self._forget_track_state(project_id, video_id, deleted_object_ids)
         for annotation in deleted_annotations:
             self._delete_mask_file(project_id, annotation)
         return {
@@ -301,6 +432,7 @@ class AnnotationStore:
         data["keyframes"] = [k for k in data.get("keyframes", []) if k["object_id"] != object_id]
         data["prompts"] = [p for p in data.get("prompts", []) if p.get("object_id") != object_id]
         self.save(project_id, data, video_id)
+        self._forget_track_state(project_id, video_id, [object_id])
         for annotation in deleted_annotations:
             self._delete_mask_file(project_id, annotation)
 

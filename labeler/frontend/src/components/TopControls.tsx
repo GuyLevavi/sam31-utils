@@ -1,18 +1,24 @@
 import { isCurrentProject } from "../utils/project";
-import { BoxSelect, CircleMinus, CirclePlus, MousePointer2, PencilLine, Play, RectangleHorizontal, RotateCcw, Power } from "lucide-react";
+import { BoxSelect, CircleMinus, CirclePlus, Keyboard, MousePointer2, PanelLeft, PanelRight, PencilLine, Play, RectangleHorizontal, RotateCcw, Power, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { getHealth } from "../api/health";
 import { getVideoSession, resetSession, startSession, closeSession, getGPUResources } from "../api/sam";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
+import { setNewClass, useClickStore } from "../store/clickStore";
+import { findAll } from "../utils/samSession";
 import HelpTip from "./HelpTip";
 
-export default function TopControls() {
+interface Sides { left: boolean; right: boolean; toggle: (side: "left" | "right") => void }
+
+export default function TopControls({ left, right, toggle }: Sides) {
   const { project } = useProjectStore();
   const state = useAnnotationStore();
   const [busy, setBusy] = useState<"session" | "reset" | "release" | null>(null);
   const [message, setMessage] = useState("");
+  const newClass = useClickStore((store) => store.newClass);
+  const menu = useRef<HTMLDetailsElement>(null);
   const [autoStart, setAutoStart] = useState(() => { try { return localStorage.getItem("autoStartSession") !== "0"; } catch { return true; } });
   const autoStartRef = useRef(autoStart);
   autoStartRef.current = autoStart;
@@ -21,6 +27,13 @@ export default function TopControls() {
     const show = (event: Event) => setMessage(String((event as CustomEvent).detail ?? ""));
     window.addEventListener("hotkey:message", show);
     return () => window.removeEventListener("hotkey:message", show);
+  }, []);
+  useEffect(() => {
+    const find = () => void findAll(useClickStore.getState().newClass);
+    const close = (event: MouseEvent) => { if (menu.current?.open && !menu.current.contains(event.target as Node)) menu.current.open = false; };
+    window.addEventListener("hotkey:segment", find);
+    window.addEventListener("mousedown", close);
+    return () => { window.removeEventListener("hotkey:segment", find); window.removeEventListener("mousedown", close); };
   }, []);
   const [resources, setResources] = useState<{ pool: boolean; free: number } | null>(null);
 
@@ -65,7 +78,7 @@ export default function TopControls() {
         store.setSession(result.session.session_id, result.backend);
         store.addSessionObjectIds(result.session.object_ids);
         store.setSamDevice(result.device);
-        setMessage("Restored this video’s session");
+        
       } else if (autoStartRef.current && current.frameCount > 0) {
         // auto-start (debounced so flipping through videos does not load SAM for each one)
         autoTimer = window.setTimeout(() => {
@@ -89,7 +102,7 @@ export default function TopControls() {
         if (!active || !isCurrentProject(project.projectId, project.activeVideoId) || useAnnotationStore.getState().sessionId !== expected) return;
         if (result.session?.session_id !== expected) {
           useAnnotationStore.getState().clearSession();
-          setMessage("Session released; click Start Session to get a GPU again.");
+          setMessage("Session released after being idle; the next click on the video starts one again.");
         }
       } catch { /* Keep the session display during temporary network failures. */ }
     }, 15000);
@@ -125,7 +138,7 @@ export default function TopControls() {
       await resetSession(project.projectId, state.sessionId, project.activeVideoId);
       if (!isCurrentProject(project.projectId, project.activeVideoId)) return;
       state.resetSessionObjects();
-      setMessage("Session reset. Existing annotations are kept; add prompts again to track objects.");
+      setMessage("Session reset. Existing annotations are kept; click on objects again to track them.");
     } catch (error) {
       setMessage(errorMessage(error));
     } finally {
@@ -149,51 +162,54 @@ export default function TopControls() {
     }
   }
 
+  const tools = [
+    ["point", "Click objects (W): left click adds to the selected object, right click makes a new one, Shift+click cuts away", CirclePlus],
+    ["negative", "Cut away (E): left click removes that area from the selected object", CircleMinus],
+    ["box", "Find by example (Q): draw a box around one, Enter finds every match", BoxSelect],
+    ["view", "Edit mask outlines (V)", MousePointer2],
+    ["manual-bbox", "Draw a box mask by hand, without SAM (R)", RectangleHorizontal],
+    ["manual-polygon", "Draw a polygon mask by hand, without SAM (P)", PencilLine]
+  ] as const;
+
   return (
     <header className="top-controls">
-      <div className="segmented top-prompt-tools">
-        <button className={state.tool === "view" ? "active" : ""} onClick={() => state.setTool("view")} title="Edit annotations (V)"><MousePointer2 size={18} /></button>
-        <button className={state.tool === "box" ? "active" : ""} onClick={() => state.setTool("box")} title="Box prompt (Q)"><BoxSelect size={18} /></button>
-        <button className={state.tool === "point-positive" ? "active" : ""} onClick={() => state.setTool("point-positive")} title="Positive point (W)"><CirclePlus size={18} /></button>
-        <button className={state.tool === "point-negative" ? "active" : ""} onClick={() => state.setTool("point-negative")} title="Negative point (E)"><CircleMinus size={18} /></button>
-        <button className={state.tool === "manual-bbox" ? "active" : ""} onClick={() => state.setTool("manual-bbox")} title="Manual bbox mask (R)"><RectangleHorizontal size={18} /></button>
-        <button className={state.tool === "manual-polygon" ? "active" : ""} onClick={() => state.setTool("manual-polygon")} title="Manual polygon mask (P)"><PencilLine size={18} /></button>
+      <button className={`icon-button ${left ? "active" : ""}`} aria-pressed={left} title="Projects and videos (F2)" onClick={() => toggle("left")}><PanelLeft size={16} /></button>
+      <div className="tool-group">
+        {tools.map(([tool, title, Icon]) => <button key={tool} className={state.tool === tool ? "active" : ""} aria-pressed={state.tool === tool} title={title} aria-label={title} onClick={() => state.setTool(tool)}><Icon size={16} /></button>)}
       </div>
-      <input className="text-input top-text-prompt" value={state.textPrompt} onChange={(e) => state.setTextPrompt(e.target.value)} placeholder="text prompt (T)"
-        onKeyDown={(e) => {
-          if (e.key === "Enter") { e.preventDefault(); window.dispatchEvent(new CustomEvent("hotkey:segment")); }
-          else if (e.key === "Escape") { e.preventDefault(); e.currentTarget.blur(); }
-        }} />
-      <div className="top-session-actions">
-        <button className="command top-session" disabled={!project || busy !== null} onClick={onSession}>
-          <Play size={18} /> {busy === "session" ? "Starting..." : "Start Session"}
-        </button>
-        <label className="top-session" title="Start a SAM session automatically when a video opens (Segment also starts one when needed)" style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, whiteSpace: "nowrap" }}>
-          <input type="checkbox" checked={autoStart} onChange={(event) => setAutoStart(event.target.checked)} /> Auto
-        <HelpTip title="SAM sessions">
-          <ul>
-            <li>A session is SAM's working memory for one video. It holds the GPU while open.</li>
-            <li><b>Auto</b> starts one about 1.5 s after a video opens; Segment also starts one if none is running.</li>
-            <li>A session left idle (10 min by default) is released automatically; you'll see a message, and the next Segment starts a fresh one.</li>
-            <li><b>Reset</b> forgets all tracking: masks stay saved, but objects must be re-added (points or text) before they propagate again.</li>
-            <li><b>Release GPU</b> closes the session; all annotations are kept.</li>
-            <li>A text or box prompt also restarts tracking inside the session (see the ? next to Tools).</li>
-          </ul>
-        </HelpTip>
-        </label>
-        <button className="command top-session reset" disabled={!project || !state.sessionId || busy !== null} onClick={onResetSession} title="Reset current SAM session">
-          <RotateCcw size={18} /> {busy === "reset" ? "Resetting..." : "Reset"}
-        </button>
-        <button className="command top-session" disabled={!project || !state.sessionId || busy !== null} onClick={onRelease} title="Close the session and release the GPU; saved annotations are kept">
-          <Power size={18} /> {busy === "release" ? "Releasing..." : "Release GPU"}
-        </button>
-        <button className="command top-session" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" onClick={() => window.dispatchEvent(new CustomEvent("hotkey:help"))} style={{ fontWeight: 800 }}>? Keys</button>
+      <label className="top-field" title="Class given to objects you click on. It is the label in exports; SAM ignores it.">Class
+        <input value={newClass} placeholder="object N" onChange={(event) => setNewClass(event.target.value)} />
+      </label>
+      <div className="top-field find" title="Finds every match on this frame and restarts SAM's tracking with them">
+        <input className="top-text-prompt" aria-label="Text prompt" value={state.textPrompt} onChange={(e) => state.setTextPrompt(e.target.value)} placeholder="Find all by text (T)"
+          onKeyDown={(e) => {
+            if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); void findAll(newClass); }
+            else if (e.key === "Escape") { e.preventDefault(); e.currentTarget.blur(); }
+          }} />
+        <button className="icon-button" title="Find all matches (Enter)" disabled={!project || (!state.textPrompt.trim() && !state.box)} onClick={() => void findAll(newClass)}><Search size={15} /></button>
       </div>
-      <div className="top-status" title={message}>
-        <span>{formatBackendName(state.backend)} · {state.samDevice}{resources?.pool ? ` · Idle GPU ${resources.free}` : ""}</span>
-        <span>Session: {state.sessionId ? state.sessionId.slice(0, 8) : "Not started"}</span>
-        {message && <span>{message}</span>}
-      </div>
+      <HelpTip title="How SAM 3.1 prompts work">
+        <ul>
+          <li><b>Clicks</b> are for one object at a time, and every click runs at once. Left click adds to the selected object, right click makes a new one, Shift+click cuts away. Click a point again to remove it, Ctrl+Z undoes the last one.</li>
+          <li>Scroll over the video to switch between objects; Shift+scroll steps frames, Ctrl+scroll zooms, middle-drag moves the picture.</li>
+          <li><b>Text or a box</b> means "find every one of these" on this frame, and <b>restarts SAM's tracking</b>: earlier objects keep their masks but stop propagating until you click on them again.</li>
+          <li>So start with text or a box if you want one, propagate, then add single objects by clicking.</li>
+        </ul>
+      </HelpTip>
+      <span className="top-message" role="status" title={message}>{message}</span>
+      <details className="session-menu" ref={menu}>
+        <summary title={`${formatBackendName(state.backend)} · ${state.samDevice}`}><span className={`dock-dot ${state.sessionId ? "on" : ""}`} /> {busy === "session" ? "Starting SAM…" : state.sessionId ? "SAM ready" : "SAM off"}{state.backend === "mock" ? " (mock)" : ""}</summary>
+        <div className="session-menu-box">
+          <span className="session-menu-info">{formatBackendName(state.backend)} · {state.samDevice}{resources?.pool ? ` · ${resources.free} idle GPU` : ""}</span>
+          {!state.sessionId && <button className="command" disabled={!project || busy !== null} onClick={onSession}><Play size={15} /> {busy === "session" ? "Starting…" : "Start session"}</button>}
+          <button className="command" disabled={!project || !state.sessionId || busy !== null} onClick={onResetSession}><RotateCcw size={15} /> {busy === "reset" ? "Resetting…" : "Reset tracking"}</button>
+          <button className="command" disabled={!project || !state.sessionId || busy !== null} onClick={onRelease}><Power size={15} /> {busy === "release" ? "Releasing…" : "Release GPU"}</button>
+          <label><input type="checkbox" checked={autoStart} onChange={(event) => setAutoStart(event.target.checked)} /> Start when a video opens</label>
+          <p>A session is SAM's working memory for one video and holds the GPU while open. It starts by itself on your first click and is released after 10 idle minutes. <b>Reset</b> and <b>Release</b> keep all masks, but objects need a click before they propagate again.</p>
+        </div>
+      </details>
+      <button className="icon-button" title="Keyboard and mouse (?)" aria-label="Keyboard and mouse" onClick={() => window.dispatchEvent(new CustomEvent("hotkey:help"))}><Keyboard size={16} /></button>
+      <button className={`icon-button ${right ? "active" : ""}`} aria-pressed={right} title="This frame and export (F3)" onClick={() => toggle("right")}><PanelRight size={16} /></button>
     </header>
   );
 }

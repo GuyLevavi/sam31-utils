@@ -127,6 +127,11 @@ def save_manual_bbox(project_id: str, payload: ManualBBoxRequest, video_id: str 
     return {**ann, "mask_url": _mask_url(project_id, object_id, payload.frame_index, resolved_video_id), "object": obj}
 
 
+@router.get("/tracks")
+def get_tracks(project_id: str, video_id: str | None = Query(default=None)) -> dict:
+    return {"objects": annotation_store.tracks(project_id, video_service.active_video_id(project_id, video_id))}
+
+
 @router.get("/{frame_index}")
 def get_frame_annotations(project_id: str, frame_index: int, video_id: str | None = Query(default=None)) -> dict:
     root = project_dir(settings.projects_dir, project_id)

@@ -52,16 +52,18 @@ export function normalizeProject(data: RawProject) {
 }
 
 
+export function normalizeObject(obj: any): TrackedObject { // eslint-disable-line @typescript-eslint/no-explicit-any
+  return { objectId: obj.object_id, trackId: obj.track_id, category: obj.category, color: obj.color,
+    visible: obj.visible, locked: obj.locked, createdFrame: obj.created_frame };
+}
+
 export function applyProjectPayload(data: ProjectPayload) {
   const store = useProjectStore.getState();
   try { if (data.project?.project_id) localStorage.setItem("lastProjectId", data.project.project_id); } catch { /* private mode */ }
   store.setProject(normalizeProject(data.project));
-  store.setObjects(Object.values(data.annotations?.objects ?? {}).map(obj => ({
-    objectId: obj.object_id, trackId: obj.track_id, category: obj.category, color: obj.color,
-    visible: obj.visible, locked: obj.locked, createdFrame: obj.created_frame
-  })));
-  useAnnotationStore.setState({ frameIndex: 0, playing: false, box: undefined, points: [], textPrompt: "",
-    promptsByFrame: {}, promptQueue: [], selectedPrompt: null,
+  store.setObjects(Object.values(data.annotations?.objects ?? {}).map(normalizeObject));
+  useAnnotationStore.setState({ frameIndex: 0, playing: false, box: undefined, textPrompt: "",
+    promptsByFrame: {},
     annotatedFrames: data.annotations?.annotated_frames ?? Object.keys(data.annotations?.frames ?? {}).map(Number) });
 }
 
@@ -69,7 +71,7 @@ export function clearWorkspace() {
   try { localStorage.removeItem("lastProjectId"); } catch { /* private mode */ }
   useProjectStore.setState({ project: undefined, objects: [], selectedObjectId: undefined });
   useAnnotationStore.setState({ frameIndex: 0, playing: false, annotatedFrames: [], box: undefined,
-    points: [], textPrompt: "", promptsByFrame: {}, promptQueue: [], selectedPrompt: null });
+    textPrompt: "", promptsByFrame: {} });
 }
 
 export function defaultProjectName(): string {

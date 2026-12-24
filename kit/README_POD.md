@@ -31,34 +31,45 @@ Windows: `powershell -ExecutionPolicy Bypass -File port_forward.ps1 -Workspace <
 then add a tool on port 8010 (works with or without the `/<project>/<job>/` path).
 
 First visit: create the **admin** account. Accounts → add one account per annotator.
-Per clip: New project → **Add from pod** (browse the pod, tick video files or frame folders; nothing is uploaded,
-the pod decodes in the background with a progress bar) → Start Session → point/box/text prompt → Segment Frame →
-Propagate (forward/backward/bidirectional) → fix with more points on any frame → Export.
-Pseudo-labels from the batch pipeline (`pipeline/sam31_video.py` runs, see `docs/PIPELINE.md` in the repo):
+Per clip: New project → **Add from pod** (browse the pod, tick video files or frame folders; nothing is uploaded) →
+click on things → `G` to propagate → fix with more clicks on any frame → Export (right panel, `F3`).
+
+**Mouse** (`?` in the app shows all keys)
+
+| on the video | does |
+|---|---|
+| left click | add a point to the selected object |
+| right click | new object |
+| Shift+click | cut away from the selected object |
+| click a point / `Ctrl+Z` | remove that point / undo the last click |
+| scroll | previous / next object |
+| Shift+scroll, Ctrl+scroll, middle-drag | step frames, zoom at the cursor, move the picture |
+
+Every click runs SAM at once; there is no Segment button and no batch mode any more. The session starts by itself.
+Type a **Class** first to name the next objects.
+
+**Timeline:** one row per object. Solid = mask, striped = out of date since a later click, empty = not tracked,
+black marks = frames you clicked on. Drag the top edge to give it more room; `F2` / `F3` hide the side panels.
+
+**Propagate (`G`, again to stop)** only tracks what is missing or striped:
+- A new object is tracked on its own; the others are not run again. After Stop it continues where it stopped.
+- Click on a bad frame and the masks after it turn striped; Propagate redoes those, up to the next frame you clicked on.
+- Frames you clicked on, drew or locked are never overwritten. A mask you delete counts as missing and is filled again.
+- **Redo** tracks the range again even where masks exist. `Shift+G` runs the selected object only.
+- After a session is released (10 idle minutes, restart) dots turn grey: click each object once near where its bar ends.
+
+**Text / box** (`T` / `Q`) finds *every* match on this frame and **restarts SAM tracking**: earlier objects keep their
+masks but stop propagating until you click on them again. So use text first, propagate, then add single objects by click.
+
+**Memory:** SAM keeps image features for every clicked object on every propagated frame in RAM (by calculation about
+10 GB per object per 900 frames). v8 drops what tracking no longer reads (`SAM_TRIM_TRACKER_MEMORY=false` turns it off) and, as
+since v7, the full-size masks on the GPU (`SAM_EVICT_FRAME_OUTPUTS`).
+
+**No frame copies (torchcodec):** with torchcodec in the SAM venv, frames are decoded from the source video when needed,
+so keep the file in place. Otherwise videos are converted to JPEG frames (`LABEL_UI_FRAME_SOURCE=jpeg` forces that).
+**Pseudo-labels** from the batch pipeline (`pipeline/sam31_video.py` runs, see `docs/PIPELINE.md` in the repo):
 open the video, **Import pseudo-labels**, tick the run folder; tracks arrive as objects named by class to correct.
-How SAM 3.1 prompts work:
-- **Text** ("person") or **box** finds *every* matching instance in one go (several people = several objects,
-  each its own colour and track). It also **restarts SAM tracking**: objects added before it keep their saved labels
-  but won't propagate again. So for several classes: text "person" → Propagate → text "car" → Propagate.
-- **Points** add one object (click "Add Object" first) or refine the selected one.
-  Points added after a text prompt are tracked together with its objects.
-- **Several objects in one go:** mark one, press `B` (Add to batch), mark the next, … then `Enter` segments them all.
-  Or tick **Each positive point = new object** and click once per instance. **Class for new objects** names them
-  (SAM ignores it; it is the class in exports). A session starts by itself when a video opens (**Auto**) or on Segment.
-- **Video status:** each clip shows To do / In progress / Done with labelled frames and objects; set Done in its
-  dropdown. The Projects screen shows done/total per project. The last project reopens after a page reload.
-- **Help in the app:** the small `?` next to Tools, Actions, Objects, Project and Auto explains each part (prompt rules,
-  propagation, tracking, sessions). Objects tracked by the current session carry a **tracked** badge.
-- **No frame copies (torchcodec):** with torchcodec in the SAM venv, Add from pod only scans a video (about a second);
-  the browser and SAM decode frames from the file when needed, so keep the source video in place. Without torchcodec
-  (or FFmpeg 4-8 libraries) videos are converted to JPEG frames as before; the Add dialog says which, and the clip row
-  shows "JPEG frames". Clips added before v7 keep their JPEG frames. `LABEL_UI_FRAME_SOURCE=jpeg` forces JPEG frames.
-- **Long propagations:** SAM keeps a full-size mask per tracked object for every propagated frame (about 2 MB each at
-  1080p). The app now drops SAM's copy as each frame is saved, so GPU memory no longer grows with the range
-  (`SAM_EVICT_FRAME_OUTPUTS=false` turns this off). Propagate a few hundred frames at a time anyway, to catch drift early.
-Keys (press `?` in the app for the full list; button tooltips show them too): `a`/`d` or arrows frame (Shift = 10),
-`[` `]` prev/next labelled frame, `Enter` segment, `G` propagate/stop, `N` new object, `1`-`9` select object, `T` text prompt,
-`Q W E` box / + point / - point, `B` add to batch, `Esc` clear prompts, `PageUp`/`PageDown` prev/next video, `Space` play. The UI is translated to English (`build/translate_w1.py`).
+**Video status:** To do / In progress / Done with labelled frames and objects; set Done in its dropdown.
 
 Pod folders shown in "Add from pod": `$HOME`, `/data`, `/datasets`, `/mnt`, `/workspace`, `/scratch` (those that exist).
 Other places: `set -gx LABEL_UI_MEDIA_ROOTS /path/a:/path/b` before `start_primary.sh`. Exports are written on the pod

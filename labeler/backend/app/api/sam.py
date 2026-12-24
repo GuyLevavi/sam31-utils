@@ -7,6 +7,9 @@ import time
 import traceback
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from functools import partial
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -17,6 +20,7 @@ from app.api.deps import annotation_store, sam_service, settings, video_service,
 from app.services.sam_pool import GPUCapacityError
 from app.services.gpu_resources import GPUResourceError
 from app.services.gpu_settings import GPUSettings
+from app.services.propagation_plan import Pass, build_plan
 from app.api.auth import admin_user
 from app.schemas.sam import PropagateRequest, SegmentRequest
 from app.utils.mask import area_from_mask, bbox_from_mask, polygons_from_mask, save_mask_png
@@ -24,7 +28,40 @@ from app.utils.paths import mask_path, project_dir, rel_to_project
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/projects/{project_id}/sam", tags=["sam"])
-_propagation_cancellations: dict[str, threading.Event] = {}
+
+
+@dataclass
+class PropagationRun:
+    cancel: threading.Event = field(default_factory=threading.Event)
+    finished: threading.Event = field(default_factory=threading.Event)
+    client_seen: float = field(default_factory=time.monotonic)  # last time the browser took something off the stream
+
+
+CLIENT_TIMEOUT = 45  # seconds without the browser reading before a run is stopped
+_runs: dict[str, PropagationRun] = {}
+_runs_lock = threading.Lock()
+_savers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='save-mask')  # masks of one frame
+_prompted: dict[str, dict[int, set[int]]] = {}  # session id -> app object id -> frames prompted in this session
+
+
+def _active_run(key: str) -> PropagationRun | None:
+    run = _runs.get(key)
+    return run if run and not run.finished.is_set() else None
+
+
+def forget_prompts(session_id: str | None, object_id: int) -> None:
+    """The object left the SAM session; frames it was prompted on no longer seed a propagation."""
+    _prompted.get(session_id or '', {}).pop(object_id, None)
+
+
+def _remember_prompt(session_id: str | None, object_ids: list[int], frame_index: int, reset: bool) -> None:
+    if not session_id:
+        return
+    frames = _prompted.setdefault(session_id, {})
+    if reset:
+        frames.clear()
+    for object_id in object_ids:
+        frames.setdefault(int(object_id), set()).add(int(frame_index))
 
 
 class BackendSwitchRequest(BaseModel):
@@ -37,6 +74,7 @@ class DeviceSwitchRequest(BaseModel):
 
 class CancelPropagationRequest(BaseModel):
     session_id: str
+    wait: float = 0  # seconds to wait for SAM to actually stop
 
 
 class ResetSessionRequest(BaseModel):
@@ -185,6 +223,7 @@ def reset_session(project_id: str, payload: ResetSessionRequest, video_id: str |
     _check_video_session(project_id, payload.session_id, video_id)
     try:
         sam_service.reset_session(project_id, payload.session_id)
+        _prompted.pop(payload.session_id, None)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "session_id": payload.session_id}
@@ -194,6 +233,7 @@ def reset_session(project_id: str, payload: ResetSessionRequest, video_id: str |
 def close_session(project_id: str, payload: ResetSessionRequest) -> dict:
     try:
         sam_service.close_session(project_id, payload.session_id)
+        _prompted.pop(payload.session_id, None)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True}
@@ -220,6 +260,8 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
     if concept:
         object_id = None
     id_base = max([int(k) for k in annotation_store.object_records(project_id, resolved_video_id)] + [0]) + 1
+    if payload.retrack and (object_id is None or not payload.points):
+        raise HTTPException(status_code=400, detail="Tracking an object again needs its id and its clicks.")
     if object_id is None and payload.points:
         created = annotation_store.ensure_object(project_id, None, payload.category or payload.text, payload.frame_index, resolved_video_id)
         object_id = int(created["object_id"])
@@ -251,6 +293,9 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
     session_reset = any(result.pop("session_reset", False) for result in results)
     if object_id is not None:
         results = [_merge_results_for_object(results, object_id)]
+    if payload.retrack:
+        _remember_prompt(payload.session_id, [object_id], payload.frame_index, session_reset)
+        return {"frame_index": payload.frame_index, "objects": {str(object_id): {"object": annotation_store.object_records(project_id, resolved_video_id).get(str(object_id))}}, "session_reset": session_reset}
     objects = {}
     for result in results:
         result_object_id = int(result["object_id"])
@@ -269,6 +314,9 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
         if resolved_video_id:
             overlay_url = f"{overlay_url}?video_id={resolved_video_id}"
         objects[str(result["object_id"])] = {**ann, "mask_url": _mask_url(project_id, result["object_id"], payload.frame_index, resolved_video_id), "overlay_url": overlay_url, "object": obj}
+    _remember_prompt(payload.session_id, [int(v) for v in objects], payload.frame_index, session_reset)
+    if payload.points and object_id is not None:
+        annotation_store.mark_corrected(project_id, object_id, payload.frame_index, resolved_video_id)
     annotation_store.add_prompt(project_id, {
         "frame_index": payload.frame_index,
         "object_id": object_id,
@@ -282,70 +330,74 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
 
 @router.post("/propagate")
 def propagate(project_id: str, payload: PropagateRequest, request: Request, video_id: str | None = Query(default=None)) -> StreamingResponse:
+    """Track only what is missing: frames without a mask, or whose mask a later correction made out of date."""
     _check_video_session(project_id, payload.session_id, video_id)
     resolved_video_id = video_service.active_video_id(project_id, video_id)
-    events: queue.Queue[dict] = queue.Queue(maxsize=8)
-    disconnected = threading.Event()
-    cancel_key = _propagation_cancel_key(project_id, payload.session_id, resolved_video_id)
-    cancel_event = threading.Event()
-    _propagation_cancellations[cancel_key] = cancel_event
-    request_id = uuid.uuid4().hex
+    key = _propagation_cancel_key(project_id, payload.session_id, resolved_video_id)
+    previous = _active_run(key)
+    if previous and previous.cancel.is_set():
+        previous.finished.wait(5)
+    run = PropagationRun()
+    with _runs_lock:
+        if _active_run(key):
+            raise HTTPException(409, "SAM is still finishing the previous propagation; try again in a moment.")
+        _runs[key] = run
+    events: queue.Queue[dict] = queue.Queue(maxsize=64)
 
-    def publish(event: dict) -> None:
-        while not disconnected.is_set():
+    def publish(event: dict, last: bool = False) -> None:
+        # Never wait on the browser once stopped: a frozen tab or a stalled proxy used to block SAM here for good.
+        deadline = time.monotonic() + 2
+        while not run.cancel.is_set() or (last and time.monotonic() < deadline):
             try:
                 events.put(event, timeout=0.2)
                 return
             except queue.Full:
-                continue
+                if time.monotonic() - run.client_seen > CLIENT_TIMEOUT:
+                    run.cancel.set()
 
     def worker() -> None:
-        output_frames: set[int] = set()
-        known = {int(k) for k in annotation_store.object_records(project_id, resolved_video_id)}
-
-        def save_propagated_frame(frame: dict) -> None:
-            if cancel_event.is_set():
-                return
-            if not frame.get("objects"):  # nothing found on this frame: move the progress bar, save nothing
-                publish({"type": "progress", "frame_index": int(frame["frame_index"])})
-                return
-            saved = _save_propagated_frame(project_id, frame, resolved_video_id, known)
-            output_frames.add(int(saved["frame_index"]))
-            publish({"type": "frame", "frame": saved})
-
         try:
-            sam_service.propagate_in_video(
-                project_id,
-                payload.session_id,
-                payload.object_ids,
-                payload.start_frame,
-                payload.end_frame,
-                payload.direction,
-                resolved_video_id,
-                on_frame=save_propagated_frame,
-                should_cancel=cancel_event.is_set,
-            )
-            event_type = "cancelled" if cancel_event.is_set() else "done"
-            publish({
-                "type": event_type,
-                "backend": sam_service.backend_name(),
-                "frames": [],
-                "frame_count": len(output_frames),
-                "request_id": request_id,
-            })
+            tracked = _prompted.get(payload.session_id, {})
+            wanted = payload.object_ids or sorted(tracked)
+            object_ids = [int(v) for v in wanted if tracked.get(int(v))]
+            if not object_ids:
+                raise RuntimeError("These objects are not tracked in the current SAM session. Click on each one once, then propagate.")
+            low, high = sorted((max(0, payload.start_frame), max(0, payload.end_frame)))
+            need = annotation_store.frames_to_track(project_id, object_ids, low, high, payload.redo, resolved_video_id)
+            plan = build_plan(need, tracked, payload.direction)
+            publish({"type": "plan", "total": sum(len(item) for item in plan), "object_ids": sorted({o for item in plan for o in item.objects}),
+                     "passes": [[list(item.objects), item.start, item.end] for item in plan],
+                     "untracked": [int(v) for v in wanted if int(v) not in object_ids]})
+            for item in plan:
+                if run.cancel.is_set():
+                    break
+                sam_service.propagate_in_video(
+                    project_id, payload.session_id, list(item.objects), item.start, item.end, item.direction, resolved_video_id,
+                    on_frame=partial(save, item, need), should_cancel=run.cancel.is_set)
+            final = {"type": "cancelled" if run.cancel.is_set() else "done", "backend": sam_service.backend_name()}
         except Exception as exc:
             traceback.print_exc()
-            publish({"type": "error", "detail": str(exc)})
-        finally:
-            existing = _propagation_cancellations.get(cancel_key)
-            if existing is cancel_event:
-                _propagation_cancellations.pop(cancel_key, None)
+            final = {"type": "error", "detail": str(exc)}
+        run.finished.set()  # SAM is free from here on, whether or not the browser hears about it
+        with _runs_lock:
+            if _runs.get(key) is run:
+                _runs.pop(key)
+        publish(final, last=True)
+
+    def save(item: Pass, need: dict[int, set[int]], frame: dict) -> None:
+        if run.cancel.is_set():
+            return
+        frame_index = int(frame["frame_index"])
+        object_ids = [o for o in item.objects if frame_index in need[o]]
+        if object_ids:
+            _save_propagated_frame(project_id, frame_index, frame.get("objects") or [], object_ids, resolved_video_id)
+        publish({"type": "frame", "frame_index": frame_index, "object_ids": object_ids})
 
     async def stream():
-        threading.Thread(target=worker, daemon=True).start()
         last_sent = time.monotonic()
         try:
             while not await request.is_disconnected():
+                run.client_seen = time.monotonic()
                 try:
                     event = await asyncio.to_thread(events.get, True, 0.25)
                 except queue.Empty:
@@ -358,39 +410,31 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
                 if event['type'] in {'done', 'cancelled', 'error'}:
                     break
         finally:
-            disconnected.set()
-            cancel_event.set()
+            run.cancel.set()
 
+    threading.Thread(target=worker, daemon=True).start()
     return StreamingResponse(stream(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
 
 
 @router.post("/propagate/cancel")
 def cancel_propagation(project_id: str, payload: CancelPropagationRequest, video_id: str | None = Query(default=None)) -> dict:
-    resolved_video_id = video_service.active_video_id(project_id, video_id)
-    cancel_key = _propagation_cancel_key(project_id, payload.session_id, resolved_video_id)
-    cancel_event = _propagation_cancellations.get(cancel_key)
-    if cancel_event is None:
-        return {"cancelled": False}
-    cancel_event.set()
-    return {"cancelled": True}
+    """Stop the run. `finished` says whether SAM has let go of the session, so the page need not trust the stream."""
+    run = _active_run(_propagation_cancel_key(project_id, payload.session_id, video_service.active_video_id(project_id, video_id)))
+    if run is None:
+        return {"cancelled": False, "finished": True}
+    run.cancel.set()
+    return {"cancelled": True, "finished": run.finished.wait(min(max(payload.wait, 0), 10))}
 
 
-def _save_propagated_frame(project_id: str, frame: dict, video_id: str | None, known: set[int] | None = None) -> dict:
-    objects = {}
-    annotations = []
-    if known is not None:
-        for result in frame["objects"]:
-            if int(result["object_id"]) not in known:
-                annotation_store.ensure_object(project_id, int(result["object_id"]), None, frame["frame_index"], video_id)
-                known.add(int(result["object_id"]))
-    for result in frame["objects"]:
-        path = mask_path(settings.projects_dir, project_id, result["object_id"], frame["frame_index"], video_id)
+def _save_propagated_frame(project_id: str, frame_index: int, results: list[dict], object_ids: list[int], video_id: str | None) -> None:
+    def store(result: dict) -> dict:
+        path = mask_path(settings.projects_dir, project_id, result["object_id"], frame_index, video_id)
         save_mask_png(result["mask"], path)
-        ann = _annotation(project_id, result, path, is_keyframe=False)
-        annotations.append(ann)
-        objects[str(result["object_id"])] = {**ann, "mask_url": _mask_url(project_id, result["object_id"], frame["frame_index"], video_id)}
-    annotation_store.save_frame_objects(project_id, frame['frame_index'], annotations, is_keyframe=False, video_id=video_id)
-    return {"frame_index": frame["frame_index"], "objects": objects}
+        return _annotation(project_id, result, path, is_keyframe=False)
+
+    annotations = list(_savers.map(store, [result for result in results if int(result["object_id"]) in object_ids]))
+    found = {int(ann["object_id"]) for ann in annotations}
+    annotation_store.save_tracked_frame(project_id, frame_index, annotations, [o for o in object_ids if o not in found], video_id)
 
 
 def _merge_results_for_object(results: list[dict], object_id: int) -> dict:

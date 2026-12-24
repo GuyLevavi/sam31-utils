@@ -57,97 +57,62 @@ export async function segmentFrame(projectId: string, payload: SegmentPayload, v
 export async function propagate(
   projectId: string,
   payload: Record<string, unknown>,
-  videoId?: string,
-  options?: { onFrame?: (frame: PropagatedFrame) => void; onProgress?: (frameIndex: number) => void; signal?: AbortSignal }
-) {
+  videoId: string | undefined,
+  options: { onPlan: (plan: PropagatePlan) => void; onFrame: (frameIndex: number) => void; signal: AbortSignal }
+): Promise<{ cancelled: boolean }> {
   const params = videoId ? `?video_id=${encodeURIComponent(videoId)}` : "";
   const response = await fetch(`api/projects/${projectId}/sam/propagate${params}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
-    signal: options?.signal
+    signal: options.signal
   });
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(errorText || response.statusText);
+  if (!response.ok || !response.body) {
+    const text = await response.text();
+    let detail = text;
+    try { detail = JSON.parse(text).detail ?? text; } catch { /* not JSON */ }
+    throw new Error(detail || response.statusText);
   }
-  if (!response.body) {
-    return response.json();
-  }
-
-  const frames: PropagatedFrame[] = [];
-  let backend = "";
-  let buffer = "";
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
   while (true) {
     const { value, done } = await reader.read();
-    if (done) break;
+    if (done) throw new Error("The connection to the server was cut. What was done so far is saved; propagate again to continue.");
     buffer += value;
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
     for (const line of lines) {
       if (!line.trim()) continue;
       const event = JSON.parse(line) as PropagateEvent;
-      if (event.type === "frame") {
-        frames.push(event.frame);
-        options?.onFrame?.(event.frame);
-      } else if (event.type === "progress") {
-        options?.onProgress?.(Number(event.frame_index));
-      } else if (event.type === "done") {
-        backend = event.backend;
-        if (event.frames.length) frames.splice(0, frames.length, ...event.frames);
+      if (event.type === "frame") options.onFrame(event.frame_index);
+      else if (event.type === "plan") options.onPlan(event);
+      else if (event.type === "error") throw new Error(event.detail);
+      else if (event.type === "done" || event.type === "cancelled") {
         // Do not wait for EOF: a proxy may keep the connection open after the last event.
         void reader.cancel().catch(() => undefined);
-        return { backend, frames, cancelled: false };
-      } else if (event.type === "cancelled") {
-        backend = event.backend;
-        if (event.frames.length) frames.splice(0, frames.length, ...event.frames);
-        void reader.cancel().catch(() => undefined);
-        return { backend, frames, cancelled: true };
-      } else if (event.type === "error") {
-        throw new Error(event.detail);
+        return { cancelled: event.type === "cancelled" };
       }
     }
   }
-  if (buffer.trim()) {
-    const event = JSON.parse(buffer) as PropagateEvent;
-    if (event.type === "frame") {
-      frames.push(event.frame);
-      options?.onFrame?.(event.frame);
-    } else if (event.type === "done") {
-      backend = event.backend;
-      if (event.frames.length) frames.splice(0, frames.length, ...event.frames);
-    } else if (event.type === "cancelled") {
-      backend = event.backend;
-      if (event.frames.length) frames.splice(0, frames.length, ...event.frames);
-      return { backend, frames, cancelled: true };
-    } else if (event.type === "error") {
-      throw new Error(event.detail);
-    }
-  }
-  return { backend, frames, cancelled: false };
 }
 
+/** `finished` is true once SAM has let go of the session. Waits up to a few seconds for that. */
 export async function cancelPropagation(projectId: string, sessionId: string, videoId?: string) {
   const { data } = await api.post(
     `/projects/${projectId}/sam/propagate/cancel`,
-    { session_id: sessionId },
-    { params: videoId ? { video_id: videoId } : undefined }
+    { session_id: sessionId, wait: 3 },
+    { params: videoId ? { video_id: videoId } : undefined, timeout: 10000 }
   );
-  return data as { cancelled: boolean };
+  return data as { cancelled: boolean; finished: boolean };
 }
 
-export interface PropagatedFrame {
-  frame_index: number;
-  objects: Record<string, unknown>;
-}
+export interface PropagatePlan { total: number; object_ids: number[]; untracked: number[] }
 
 type PropagateEvent =
-  | { type: "frame"; frame: PropagatedFrame }
-  | { type: "progress"; frame_index: number }
+  | ({ type: "plan" } & PropagatePlan)
+  | { type: "frame"; frame_index: number; object_ids: number[] }
   | { type: "heartbeat" }
-  | { type: "done"; backend: string; frames: PropagatedFrame[] }
-  | { type: "cancelled"; backend: string; frames: PropagatedFrame[] }
+  | { type: "done" | "cancelled"; backend: string }
   | { type: "error"; detail: string };
 
 interface BackendSwitchResult {

@@ -40,11 +40,14 @@
 | Add from pod: "Not under an allowed folder" / folder missing | `set -gx LABEL_UI_MEDIA_ROOTS /your/data:/other` and restart `start_primary.sh` |
 | video shows "Failed: OpenCV cannot open" | codec not in OpenCV's ffmpeg: convert on the pod (`ffmpeg -i in.mkv -c:v libx264 out.mp4`) or add a folder of JPEG frames instead |
 | video shows "Failed: Server restarted during import" | remove it (trash icon) and add it again |
-| "Cannot remove the video now" | a propagation is running on that clip: Stop Propagation first |
+| "Cannot remove the video now" | a propagation is running on that clip: press Stop first |
 | Propagate saved only the first frame, worked on the 2nd try (old version) | fixed in v4: SAM 3.1 multiplex dropped new masks on frames it had not cached yet |
 | masks missing on frames you looked at during a run; progress bar stuck at 0 until the end | the gateway buffers the stream. v5 re-checks each frame when you open it and sends `X-Accel-Buffering: no`; if the bar still does not move, use port-forward instead of the Run:ai URL |
 | server log full of GET lines (old version) | v6 hides routine frame/annotation/status polls; `set -gx LABEL_UI_DEBUG 1` before `start_primary.sh` shows them again |
-| "None of these objects are tracked in the current SAM session" | a text/box prompt restarted SAM after you added them. Their labels are kept; re-add with points to track them further |
+| "Nothing is tracked in this SAM session" / grey dots | the session was released, or a text/box prompt restarted SAM. Masks are kept; click each object once near where its bar ends, then propagate |
+| Stop stayed stuck, then "SAM is busy" (v7 and older) | fixed in v8: the server waited on a browser/gateway that had stopped reading. If it ever returns, note what the `start_primary.sh` terminal prints around the Stop |
+| pod RAM grows during Propagate / pod killed | v8 drops SAM's old per-frame features. Check that `SAM_TRIM_TRACKER_MEMORY` is not `false`. Objects found by text share one tracker and are not trimmed: use shorter ranges for those |
+| Propagate says there is nothing to do | every frame in the range already has an up-to-date mask. Tick **Redo** to track it again |
 | second text prompt overwrote the first class (old version) | fixed in v4: each text/box prompt gets new object ids |
 | slow frame stepping | frames are JPEG q85 (~250–430 kB at 720p–1080p); `set -gx LABEL_UI_JPEG_QUALITY 75` before adding videos makes them smaller |
 | downloaded export zip is invalid (old version) | fixed: the link was absolute and broke behind the Run:ai path prefix. The zip is also on the pod (path shown under the progress bar) |

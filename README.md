@@ -36,10 +36,10 @@ Why this design: [`kit/DECISION.md`](kit/DECISION.md), measurements: [`kit/BENCH
 Labeler highlights:
 
 - **Add from pod.** Videos and frame folders on the pod filesystem are decoded in the background; nothing is uploaded.
-- **SAM 3.1 prompts.** A text or box prompt finds every instance. Points add an object or refine one.
-- **Propagation.** Forward, backward or both, from any frame.
+- **Click-first.** Left click adds to the current object, right click makes a new one, Shift+click cuts away, the wheel switches objects. Text or a box finds every instance.
+- **Propagation.** Forward, backward or both. Only missing or out-of-date frames are tracked; stop and continue at any time.
+- **Timeline per object.** Shows what is tracked, what a later click made out of date, and the frames you clicked on.
 - **Export.** COCO-video, mask PNGs or project JSON, saved on the pod and downloadable.
-- **Batch and per-point prompts.** Several objects in one Segment, or one object per click, with a class name.
 - **Video status.** To do / In progress / Done per clip, labelled-frame counts, progress per project.
 - **Keyboard shortcuts.** Press `?` in the app.
 - **Import pseudo-labels.** Load a `pipeline/sam31_video.py` run into the open video: each track becomes an object named
