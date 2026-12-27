@@ -1,16 +1,16 @@
 import { isCurrentProject } from "../utils/project";
-import { BoxSelect, CircleMinus, CirclePlus, Keyboard, MousePointer2, PanelLeft, PanelRight, PencilLine, Play, RectangleHorizontal, RotateCcw, Power, Search } from "lucide-react";
+import { BoxSelect, CircleHelp, CirclePlus, MousePointer2, PanelLeft, PanelRight, PencilLine, Play, RectangleHorizontal, RotateCcw, Power, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { getHealth } from "../api/health";
 import { getVideoSession, resetSession, startSession, closeSession, getGPUResources } from "../api/sam";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
-import { setNewClass, useClickStore } from "../store/clickStore";
+import { useClickStore } from "../store/clickStore";
 import { setClasses } from "../store/classStore";
 import { findAll } from "../utils/samSession";
-import ClassSelect from "./ClassSelect";
-import HelpTip from "./HelpTip";
+import ClassBar from "./ClassBar";
+import HelpTip, { openHelp } from "./HelpTip";
 
 interface Sides { left: boolean; right: boolean; toggle: (side: "left" | "right") => void }
 
@@ -166,8 +166,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
   }
 
   const tools = [
-    ["point", "Click objects (W): left click adds to the selected object, right click makes a new one, Shift+click cuts away", CirclePlus],
-    ["negative", "Cut away (E): left click removes that area from the selected object", CircleMinus],
+    ["point", "Click objects (W)", CirclePlus],
     ["box", "Find by example (Q): draw a box around one, Enter finds every match", BoxSelect],
     ["view", "Edit mask outlines (V)", MousePointer2],
     ["manual-bbox", "Draw a box mask by hand, without SAM (R)", RectangleHorizontal],
@@ -180,9 +179,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
       <div className="tool-group">
         {tools.map(([tool, title, Icon]) => <button key={tool} className={state.tool === tool ? "active" : ""} aria-pressed={state.tool === tool} title={title} aria-label={title} onClick={() => state.setTool(tool)}><Icon size={16} /></button>)}
       </div>
-      <label className="top-field" title="Class given to the next objects you click on. SAM ignores it.">New objects
-        <ClassSelect value={newClass} label="Class of new objects" onPick={setNewClass} />
-      </label>
+      <ClassBar />
       <div className="top-field find" title="Finds every match on this frame">
         <input className="top-text-prompt" aria-label="Text prompt" value={state.textPrompt} onChange={(e) => state.setTextPrompt(e.target.value)} placeholder="Find all by text (T)"
           onKeyDown={(e) => {
@@ -191,15 +188,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
           }} />
         <button className="icon-button" title="Find all matches (Enter)" disabled={!project || (!state.textPrompt.trim() && !state.box)} onClick={() => void findAll(newClass)}><Search size={15} /></button>
       </div>
-      <HelpTip title="How SAM 3.1 prompts work">
-        <ul>
-          <li><b>Clicks</b> are for one object at a time, and every click runs at once. Left click adds to the selected object, right click makes a new one, Shift+click cuts away. Click a point again to remove it, Ctrl+Z undoes the last one.</li>
-          <li>Scroll over the video to switch between objects; Shift+scroll steps frames, Ctrl+scroll zooms, middle-drag moves the picture.</li>
-          <li><b>Text or a box</b> means "find every one of these" on this frame. Each match becomes a new object, also one you had already labeled.</li>
-          <li>Objects found by text get the class picked under <b>New objects</b>, unless the text is itself one of the classes.</li>
-          <li>So start with text or a box if you want one, propagate, then add single objects by clicking.</li>
-        </ul>
-      </HelpTip>
+      <HelpTip topic="find" title="find by text or box" />
       <span className="top-message" role="status" title={message}>{message}</span>
       <details className="session-menu" ref={menu}>
         <summary title={`${formatBackendName(state.backend)} · ${state.samDevice}`}><span className={`dock-dot ${state.sessionId ? "on" : ""}`} /> {busy === "session" ? "Starting SAM…" : state.sessionId ? "SAM ready" : "SAM off"}{state.backend === "mock" ? " (mock)" : ""}</summary>
@@ -212,7 +201,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
           <p>A session is SAM's working memory for one video and holds the GPU while open. It starts by itself on your first click and is released after 10 idle minutes. <b>Reset</b> and <b>Release</b> keep all masks, but objects need a click before they propagate again.</p>
         </div>
       </details>
-      <button className="icon-button" title="Keyboard and mouse (?)" aria-label="Keyboard and mouse" onClick={() => window.dispatchEvent(new CustomEvent("hotkey:help"))}><Keyboard size={16} /></button>
+      <button className="command help-button" title="Instructions and all keys (?)" onClick={() => openHelp("start")}><CircleHelp size={15} /> Help</button>
       <button className={`icon-button ${right ? "active" : ""}`} aria-pressed={right} title="This frame and export (F3)" onClick={() => toggle("right")}><PanelRight size={16} /></button>
     </header>
   );

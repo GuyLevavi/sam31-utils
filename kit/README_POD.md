@@ -34,13 +34,13 @@ First visit: create the **admin** account. Accounts → add one account per anno
 Per clip: New project → **Add from pod** (browse the pod, tick video files or frame folders; nothing is uploaded) →
 click on things → `G` to propagate → fix with more clicks on any frame → Export (right panel, `F3`).
 
-**Mouse** (`?` in the app shows all keys)
+**Mouse** (`?` or **Help** in the app opens the full instructions)
 
 | on the video | does |
 |---|---|
 | left click | add a point to the selected object |
-| right click | new object |
-| Shift+click | cut away from the selected object |
+| right click | cut away from the selected object |
+| Shift+left click | new object |
 | click a point / `Ctrl+Z` | remove that point / undo the last click |
 | press the wheel on a mask | select that object (again: the next one where masks overlap) |
 | type a number | select that object; for 12 type `1` and `2` quickly |
@@ -48,7 +48,10 @@ click on things → `G` to propagate → fix with more clicks on any frame → E
 | Shift+scroll, Ctrl+scroll, middle-drag | step frames, zoom at the cursor, move the picture |
 
 Every click runs SAM at once; there is no Segment button and no batch mode any more. The session starts by itself.
-**Classes:** pick the class of the next objects in **New objects** (top left). `Shift+1` to `Shift+6` or the list in the
+**Looks:** the last digit of an object's number is its color and the tens are its line style (#3 yellow solid, #13 yellow
+dashed, #23 yellow dotted). The selected one has a white outline and corner marks. `L` hides the other numbers.
+
+**Classes:** pick the class of the next objects in **New objects** (top). `Shift+1` to `Shift+6` or the list in the
 timeline row change the selected object. Default list: person, car, truck, bus, two_wheeler, other_vehicle. To change it:
 `set -gx LABEL_UI_CLASSES person,car,...` before `start_primary.sh`; the order is the class number in YOLO.
 
@@ -57,7 +60,7 @@ black marks = frames you clicked on. Drag the top edge to give it more room; "4 
 
 **Propagate (`G`, again to stop)** only tracks what is missing or striped:
 - A new object is tracked on its own; the others are not run again. After Stop it continues where it stopped.
-- Click on a bad frame to correct its mask: left click adds, Shift+click cuts away, also as the first click there. The masks
+- Click on a bad frame to correct its mask: left click adds, right click cuts away, also as the first click there. The masks
   after it turn striped; Propagate redoes those, up to the next frame you clicked on. `Ctrl+Z` brings the old mask back.
 - **Lost object** (for example after an RGB/IR switch): go to a frame where you see it, keep it selected and left click it.
   It keeps its number, its tracker starts again from that click, and Propagate fills forward and also back to where it was

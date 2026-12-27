@@ -61,18 +61,7 @@ export default function PropagateBar() {
         <label>to <input type="number" min={0} max={last} value={end} onChange={(event) => setEnd(number(event.target.value))} /></label>
         <label title="Track again even where masks exist. Frames you clicked on, drew or locked are kept."><input type="checkbox" checked={redo} onChange={(event) => setRedo(event.target.checked)} /> Redo</label>
       </>}
-      <HelpTip title="How propagation works">
-        <ul>
-          <li><b>Only what is missing is tracked:</b> frames without a mask, and striped ones that a later click made out of date. A new object is tracked on its own; the others are not run again.</li>
-          <li><b>Forward</b> goes on from each object's first click, <b>Backward</b> fills the frames before its last click, <b>Both ways</b> does the whole range.</li>
-          <li><b>Stop (G)</b> keeps everything done so far. Propagate again and it continues where it stopped, so running the whole clip is safe.</li>
-          <li><b>Fixing drift:</b> go to the first bad frame and click on the object there (Shift+click to cut away). The masks after it turn striped; Propagate redoes just those, up to the next frame you clicked on.</li>
-          <li>After a break or a restart just propagate: tracking carries on from the saved masks.</li>
-          <li>Frames you clicked on, drew by hand or locked are never overwritten.</li>
-          <li>Only the objects you clicked on, or found with a text or box prompt, are followed. New objects entering later need their own click.</li>
-          <li><b>Many objects:</b> objects are tracked together, so 16 cost little more than one. It goes fastest when they were clicked on the same frame.</li>
-        </ul>
-      </HelpTip>
+      <HelpTip topic="propagate" title="Propagate" />
       {message && <span className="propagate-message" title={message}>{message}</span>}
     </div>
   );

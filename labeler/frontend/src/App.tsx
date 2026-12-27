@@ -3,6 +3,8 @@ import AnnotationPanel from "./components/AnnotationPanel";
 import { useEffect, useState } from "react";
 import Dock from "./components/Dock";
 import ExportPanel from "./components/ExportPanel";
+import { openHelp } from "./components/HelpTip";
+import HelpWindow, { type HelpTopic } from "./components/HelpWindow";
 import ProjectPanel from "./components/ProjectPanel";
 import TopControls from "./components/TopControls";
 import VideoCanvas, { cycleObject } from "./components/VideoCanvas";
@@ -21,51 +23,9 @@ export default function App() {
 
 const fire = (name: string, detail?: unknown) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
-const HOTKEYS: Array<[string, string]> = [
-  ["Left click", "add a point to the selected object (makes one if none is selected)"],
-  ["Right click", "new object"],
-  ["Shift+click", "cut away from the selected object"],
-  ["Click a point", "remove it"],
-  ["Ctrl+Z", "undo the last click (or the last outline edit in V, polygon point in P)"],
-  ["Wheel press", "select the object under the mouse (again: the next one where masks overlap)"],
-  ["Scroll", "previous / next object (also Tab, Shift+Tab)"],
-  ["Number", "select the object with that number; for 12 type 1 and 2 quickly"],
-  ["Shift+scroll", "previous / next frame"],
-  ["Ctrl+scroll · 0", "zoom at the cursor · fit to window"],
-  ["Middle-drag", "move the picture (also Alt+drag)"],
-  ["G · Shift+G", "propagate everything tracked · only the selected object (again: stop)"],
-  ["A / ←  ·  D / →", "previous / next frame (with Shift: 10 frames)"],
-  ["Space", "play / pause"],
-  ["[  /  ]", "previous / next frame you clicked on, for the selected object"],
-  ["Home / End", "first / last frame"],
-  ["N", "deselect, so the next left click makes a new object"],
-  ["Shift+1 … Shift+6", "class of the selected object, and of new ones"],
-  ["X", "skip frames in the YOLO export: first bad frame, then last one (inside a skipped range: undo)"],
-  ["H", "hide / show the selected object"],
-  ["W · E", "click tool · cut-away tool"],
-  ["T · Q", "find all by text · by an example box (Enter runs it, Esc clears it)"],
-  ["V · R · P", "edit outlines · draw a box mask · draw a polygon mask"],
-  ["PageUp / PageDown", "previous / next video in the project"],
-  ["F2 · F3", "show / hide the left · right panel"],
-  ["?", "show / hide this list"],
-];
-
-function HotkeyHelp({ onClose }: { onClose: () => void }) {
-  return <div className="account-screen account-modal hotkey-help" role="dialog" aria-modal="true" aria-labelledby="hotkey-title" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-    <div className="account-card" style={{ width: "min(560px, 94vw)", boxSizing: "border-box", padding: 20 }}>
-      <h2 id="hotkey-title" style={{ marginTop: 0 }}>Mouse and keyboard</h2>
-      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}><tbody>
-        {HOTKEYS.map(([keys, what]) => <tr key={keys} style={{ borderTop: "1px solid #eef1f3" }}>
-          <td style={{ padding: "4px 12px 4px 0", whiteSpace: "nowrap", fontFamily: "monospace", fontWeight: 700 }}>{keys}</td><td style={{ padding: "4px 0" }}>{what}</td></tr>)}
-      </tbody></table>
-      <button className="command" style={{ marginTop: 12 }} onClick={onClose}>Close (Esc)</button>
-    </div>
-  </div>;
-}
-
 function Workspace() {
   const project = useProjectStore((state) => state.project);
-  const [help, setHelp] = useState(false);
+  const [help, setHelp] = useState<HelpTopic>();
   const [sides, setSides] = useState(() => { try { return { left: localStorage.getItem("leftPanel") !== "0", right: localStorage.getItem("rightPanel") === "1" }; } catch { return { left: true, right: false }; } });
   const toggleSide = (side: "left" | "right") => setSides((current) => {
     const next = { ...current, [side]: !current[side] };
@@ -74,15 +34,15 @@ function Workspace() {
   });
 
   useEffect(() => {
-    const toggle = () => setHelp(value => !value);
-    window.addEventListener("hotkey:help", toggle);
-    return () => window.removeEventListener("hotkey:help", toggle);
+    const open = (event: Event) => setHelp((event as CustomEvent<HelpTopic>).detail);
+    window.addEventListener("help:open", open);
+    return () => window.removeEventListener("help:open", open);
   }, []);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (document.querySelector(".hotkey-help")) {
-        if (event.key === "Escape" || event.key === "?") { event.preventDefault(); setHelp(false); }
+      if (document.querySelector(".help-window")) {
+        if (event.key === "Escape" || event.key === "?") { event.preventDefault(); setHelp(undefined); }
         return;
       }
       if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
@@ -158,7 +118,7 @@ function Workspace() {
         fire("hotkey:video", event.key === "PageDown" ? 1 : -1);
       } else if (event.key === "?") {
         event.preventDefault();
-        setHelp(true);
+        openHelp("keys");
       } else if (event.code === "Space") {
         event.preventDefault();
         state.togglePlaying();
@@ -168,9 +128,9 @@ function Workspace() {
       } else if (key === "w") {
         event.preventDefault();
         state.setTool("point");
-      } else if (key === "e") {
+      } else if (key === "l") {
         event.preventDefault();
-        state.setTool("negative");
+        state.toggleTags();
       } else if (key === "v") {
         event.preventDefault();
         state.setTool("view");
@@ -199,7 +159,7 @@ function Workspace() {
         </aside>
       </div>
       <Dock />
-      {help && <HotkeyHelp onClose={() => setHelp(false)} />}
+      {help && <HelpWindow topic={help} onTopic={setHelp} onClose={() => setHelp(undefined)} />}
     </div>
   );
 }

@@ -8,10 +8,11 @@ import { isRunning } from "../store/propagationStore";
 import { useProjectStore } from "../store/projectStore";
 import { countFrames, inRanges, type FrameRange, type Track } from "../store/trackStore";
 import type { TrackedObject } from "../types/annotation";
-import { rgb } from "../utils/color";
+import { lookOf, lookVars } from "../utils/look";
 import { normalizeObject } from "../utils/project";
 import { requestError, say } from "../utils/say";
 import ClassSelect from "./ClassSelect";
+import ObjectMark from "./ObjectMark";
 import type { TimeView } from "./Dock";
 
 interface Props {
@@ -20,7 +21,8 @@ interface Props {
   frameAt: (clientX: number, left: number) => number;
 }
 
-const LANE_HEIGHT = 26;
+const LANE_HEIGHT = 21;  // a row less its border
+const BAR = { top: 4, height: 13 };
 
 function ObjectRow({ object, index, selected, tracked, track, view, width, frameCount, onScrub, frameAt }: Props) {
   const row = useRef<HTMLDivElement>(null);
@@ -28,7 +30,7 @@ function ObjectRow({ object, index, selected, tracked, track, view, width, frame
   const pending = object.objectId < 0;
 
   useEffect(() => { if (selected) row.current?.scrollIntoView({ block: "nearest" }); }, [selected]);
-  useEffect(() => { if (lane.current) draw(lane.current, width, object.color, track, view); }, [width, object.color, track, view]);
+  useEffect(() => { if (lane.current) draw(lane.current, width, lookOf(object.objectId).color, track, view); }, [width, object.objectId, track, view]);
 
   async function patch(change: Record<string, unknown>) {
     const project = useProjectStore.getState().project;
@@ -72,9 +74,9 @@ function ObjectRow({ object, index, selected, tracked, track, view, width, frame
   const done = countFrames(track?.masks) + countFrames(track?.empty) - countFrames(track?.stale);
 
   return (
-    <div ref={row} className={`dock-row ${selected ? "selected" : ""}`}>
+    <div ref={row} className={`dock-row ${selected ? "selected" : ""}`} aria-current={selected || undefined} style={lookVars(object.objectId)}>
       <div className="dock-label" onClick={() => useProjectStore.getState().setSelectedObjectId(object.objectId)}>
-        <span className="swatch" style={{ background: rgb(object.color) }} />
+        <ObjectMark id={object.objectId} />
         <span className="dock-id" title={pending ? undefined : `Type ${object.objectId} to select it`}>{pending ? "…" : `#${object.objectId}`}</span>
         <span className={`dock-dot ${tracked ? "on" : ""}`} title={tracked ? "Tracked: Propagate includes it" : "Not tracked now: select it and click on it in the video to track it again"} />
         <ClassSelect value={object.category} label={`Object ${object.objectId} class`} title="Class on all its frames (Shift+1 … for the selected object)" onPick={(category) => void setObjectClass(object.objectId, category)} />
@@ -93,7 +95,7 @@ function ObjectRow({ object, index, selected, tracked, track, view, width, frame
 
 export default memo(ObjectRow, (before, after) => (["object", "index", "selected", "tracked", "track", "view", "width", "frameCount"] as const).every(key => before[key] === after[key]));
 
-function draw(canvas: HTMLCanvasElement, width: number, color: [number, number, number], track: Track | undefined, view: TimeView) {
+function draw(canvas: HTMLCanvasElement, width: number, color: string, track: Track | undefined, view: TimeView) {
   const ratio = window.devicePixelRatio || 1;
   canvas.width = Math.max(1, Math.round(width * ratio));
   canvas.height = LANE_HEIGHT * ratio;
@@ -109,9 +111,9 @@ function draw(canvas: HTMLCanvasElement, width: number, color: [number, number, 
     }
   };
   paint.fillStyle = "#9aa9b2";
-  bars(track.empty, 12, 2);
-  paint.fillStyle = rgb(color);
-  bars(track.masks, 6, 14);
+  bars(track.empty, BAR.top + BAR.height / 2 - 1, 2);
+  paint.fillStyle = color;
+  bars(track.masks, BAR.top, BAR.height);
   if (track.stale.length) {
     const tile = document.createElement("canvas");
     tile.width = 8; tile.height = 8;
@@ -121,13 +123,14 @@ function draw(canvas: HTMLCanvasElement, width: number, color: [number, number, 
     stripes.moveTo(-2, 10); stripes.lineTo(10, -2); stripes.moveTo(-2, 2); stripes.lineTo(2, -2); stripes.moveTo(6, 10); stripes.lineTo(10, 6);
     stripes.stroke();
     paint.fillStyle = paint.createPattern(tile, "repeat")!;
-    bars(track.stale, 6, 14);
+    bars(track.stale, BAR.top, BAR.height);
   }
+  const middle = BAR.top + BAR.height / 2;
   for (const frame of track.keys) {
     if (frame < view.start || frame > view.end) continue;
     const x = (frame - view.start + 0.5) * perFrame;
     paint.beginPath();
-    paint.moveTo(x, 6); paint.lineTo(x + 6, 13); paint.lineTo(x, 20); paint.lineTo(x - 6, 13); paint.closePath();
+    paint.moveTo(x, middle - 6.5); paint.lineTo(x + 5.5, middle); paint.lineTo(x, middle + 6.5); paint.lineTo(x - 5.5, middle); paint.closePath();
     paint.fillStyle = "#17212b"; paint.fill();
     paint.strokeStyle = "#ffffff"; paint.lineWidth = 1.5; paint.stroke();
   }

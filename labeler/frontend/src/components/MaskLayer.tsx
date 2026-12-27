@@ -4,7 +4,8 @@ import { getFrameAnnotations, peekFrameAnnotations, savePolygonAnnotation } from
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
 import type { FrameAnnotation, MaskPolygon } from "../types/annotation";
-import { rgb } from "../utils/color";
+import { dashArray, lookOf } from "../utils/look";
+import { boundsOf, placeTags, type TagItem } from "../utils/tags";
 
 interface DragState {
   objectId: number;
@@ -37,10 +38,11 @@ interface PointerLike {
 }
 
 const VERTEX_HIT_RADIUS_PX = 8;
+const SMALL_PX = 24;  // objects smaller than this on screen get thinner outlines, so the outline does not cover them
 
 export default function MaskLayer({ containerRef }: { containerRef: RefObject<HTMLDivElement> }) {
   const { project, objects, selectedObjectId, setSelectedObjectId } = useProjectStore();
-  const { frameIndex, overlayVersion, refreshOverlay, tool, zoom, scrubbing } = useAnnotationStore();
+  const { frameIndex, overlayVersion, refreshOverlay, tool, zoom, scrubbing, tags } = useAnnotationStore();
   const [frameAnnotation, setFrameAnnotation] = useState<FrameAnnotation>();
   const [polygonsByObject, setPolygonsByObject] = useState<Record<number, MaskPolygon[]>>({});
   const [drag, setDrag] = useState<DragState>();
@@ -362,6 +364,15 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
     };
   }
 
+  const px = 1 / zoom;  // one screen pixel: the picture is scaled by zoom
+  const visible = Object.values(frameAnnotation.objects).filter(({ objectId }) => objectById.get(objectId)?.visible ?? true);
+  const drawn = [...visible].sort((a, b) => Number(a.objectId === selectedObjectId) - Number(b.objectId === selectedObjectId));  // the selected one on top
+  const items = visible.flatMap(({ objectId, bbox }): TagItem[] => {
+    const box = boundsOf(polygonsByObject[objectId] ?? []) ?? (bbox && bbox[2] > bbox[0] && bbox[3] > bbox[1] ? bbox : undefined);
+    return box ? [{ id: objectId, box, selected: objectId === selectedObjectId }] : [];
+  });
+  const selectedItem = items.find(item => item.selected);
+
   return (
     <>
 	      <svg
@@ -372,17 +383,18 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
 	        onPointerUp={finishDrag}
 	        onPointerCancel={finishDrag}
 	      >
-	        {Object.values(frameAnnotation.objects).map((annotationObject) => {
-	          const object = objectById.get(annotationObject.objectId);
-	          if (object && !object.visible) return null;
-	          const color = object?.color ?? [255, 0, 0];
+	        {drawn.map((annotationObject) => {
+	          const { color, dash } = lookOf(annotationObject.objectId);
 	          const selected = selectedObjectId === annotationObject.objectId;
 	          const locked = Boolean(annotationObject.locked);
 	          const polygons = polygonsByObject[annotationObject.objectId] ?? [];
+	          const bounds = boundsOf(polygons);
+	          const small = bounds && Math.min(bounds[2] - bounds[0], bounds[3] - bounds[1]) * zoom < SMALL_PX;
+	          const line = small ? 0.65 * px : px;
 	          const showMaskFallback = polygons.length === 0 && Boolean(annotationObject.maskUrl);
 	          const maskId = `mask-image-${frameAnnotation.frameIndex}-${annotationObject.objectId}`;
 	          return (
-	            <g key={annotationObject.objectId} className={`mask-object ${selected ? "selected" : ""}`} style={{ color: rgb(color) }}>
+	            <g key={annotationObject.objectId} className={`mask-object ${selected ? "selected" : ""}`} style={{ color }}>
 	              {showMaskFallback && (
 	                <>
 	                  <defs>
@@ -396,7 +408,7 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
 	                    y={0}
 	                    width={project.width}
 	                    height={project.height}
-	                    fill={rgb(color)}
+	                    fill={color}
 	                    mask={`url(#${maskId})`}
 	                    onPointerDown={(event) => {
 	                      if (!canEditMasks || event.altKey) return;
@@ -412,17 +424,22 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
 	                      width={annotationObject.bbox[2] - annotationObject.bbox[0]}
 	                      height={annotationObject.bbox[3] - annotationObject.bbox[1]}
 	                      fill="none"
-	                      stroke={rgb(color)}
+	                      stroke={color}
+	                      strokeWidth={2 * px}
+	                      strokeDasharray={dashArray(dash, px)}
 	                    />
 	                  )}
 	                </>
 	              )}
 	              {polygons.map((polygon, polygonIndex) => (
 	                <g key={`${annotationObject.objectId}-${polygonIndex}`}>
+                  <polygon className="mask-casing" points={polygon.map((point) => point.join(",")).join(" ")} strokeWidth={(selected ? 5.5 : 4) * line} />
                   <polygon
                     points={polygon.map((point) => point.join(",")).join(" ")}
-                    fill={rgb(color)}
-                    stroke={rgb(color)}
+                    fill={color}
+                    stroke={color}
+                    strokeWidth={2.2 * line}
+                    strokeDasharray={dashArray(dash, line)}
                     style={{ pointerEvents: canEditMasks ? "auto" : "none" }}
                     onPointerDown={(event) => {
                       if (!canEditMasks || event.altKey) return;
@@ -478,8 +495,32 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
             </g>
           );
         })}
+        {selectedItem && <SelectionMarks key={selectedItem.id} box={selectedItem.box} px={px} />}
+        {placeTags(items.filter(item => tags || item.selected), px, project.width, project.height).map(({ id, x, y, width, height, selected }) => {
+          const { color, ink } = lookOf(id);
+          return (
+            <g key={id} className="object-tag">
+              <rect x={x} y={y} width={width} height={height} rx={3 * px} fill={selected ? color : "#10171ccc"} stroke={selected ? "#ffffff" : color} strokeWidth={(selected ? 2 : 1) * px} />
+              <text x={x + width / 2} y={y + height / 2} fontSize={(selected ? 13 : 10.5) * px} fill={selected ? ink : color}>#{id}</text>
+            </g>
+          );
+        })}
       </svg>
     </>
+  );
+}
+
+/** Corner marks around the selected object, kept clear of its outline. They close in on it when the selection changes. */
+function SelectionMarks({ box, px }: { box: [number, number, number, number]; px: number }) {
+  const gap = 6 * px;
+  const [left, top, right, bottom] = [box[0] - gap, box[1] - gap, box[2] + gap, box[3] + gap];
+  const arm = Math.min(14 * px, (right - left) / 3, (bottom - top) / 3);
+  const path = `M${left} ${top + arm}V${top}H${left + arm} M${right - arm} ${top}H${right}V${top + arm} M${right} ${bottom - arm}V${bottom}H${right - arm} M${left + arm} ${bottom}H${left}V${bottom - arm}`;
+  return (
+    <g className="selection-marks">
+      <path d={path} stroke="#10171c" strokeWidth={5 * px} />
+      <path d={path} stroke="#ffffff" strokeWidth={2.6 * px} />
+    </g>
   );
 }
 

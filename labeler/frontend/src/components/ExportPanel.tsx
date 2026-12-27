@@ -84,15 +84,7 @@ export default function ExportPanel() {
     <div className="yolo-export">
       <button className="primary" disabled={!project || active} title="All clips marked Done, as one YOLO dataset in a folder on the pod" onClick={() => void submit("yolo", stride)}><Download size={16} /> Export YOLO dataset</button>
       <label>every <input type="number" aria-label="Every Nth frame" min={1} max={1000} value={stride} onChange={event => setStride(Math.min(1000, Math.max(1, Math.round(Number(event.target.value)) || 1)))} /> frames</label>
-      <HelpTip title="YOLO export">
-        <ul>
-          <li>Takes every clip whose status is <b>Done</b>, and puts it in train or val as set in the Videos list. Keep clips of one flight on the same side.</li>
-          <li>Each box is drawn around the mask, without stray specks. A frame with nothing on it gets an empty label file, so a Done clip without objects is all background.</li>
-          <li><b>Left out:</b> skipped frames (X), frames where a mask is out of date, and frames where an object was not tracked on to the end of the clip. The count is shown when it finishes.</li>
-          <li>Before its first mask an object is taken to be out of the picture. If it was visible earlier, propagate it backward.</li>
-          <li>Every export is a new folder; delete old ones on the pod when you no longer need them.</li>
-        </ul>
-      </HelpTip>
+      <HelpTip topic="export" title="YOLO export" />
     </div>
     <div className={`export-select ${project ? "" : "disabled"}`}>
       <Download size={18} />

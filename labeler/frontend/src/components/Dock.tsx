@@ -15,7 +15,7 @@ export interface TimeView { start: number; end: number }  // visible frames, inc
 
 const LABEL_WIDTH = 320;
 const MIN_HEIGHT = 96;
-const ROW_HEIGHT = 26;
+export const ROW_HEIGHT = 22;
 
 export default function Dock() {
   const { project, objects, selectedObjectId, setSelectedObjectId } = useProjectStore();
@@ -164,18 +164,7 @@ export default function Dock() {
           <div className="dock-head-label">
             Objects <span className="dock-count">{objects.length}</span>
             {below > 0 && <button className="dock-more" title="Scroll down to them. Drag the top edge of this bar to see more rows at once." onClick={() => body.current?.scrollBy({ top: body.current.clientHeight - 2 * ROW_HEIGHT, behavior: "smooth" })}>{below} more ↓</button>}
-            <HelpTip title="Objects and their timelines">
-              <ul>
-                <li><b>Solid</b>: the object has a mask. <b>Striped</b>: the mask is out of date because you clicked on an earlier frame since; Propagate redoes it. <b>Thin grey line</b>: SAM looked and did not find it. <b>Blank</b>: not done yet. <b>Diamond</b>: a frame you clicked on or drew.</li>
-                <li>Click a row to select the object and jump to that frame; drag to scrub.</li>
-                <li><b>Ctrl+wheel</b> zooms the timeline, <b>Shift+wheel</b> moves it. Drag the top edge for more rows.</li>
-                <li>A green dot means Propagate includes the object. Every object with masks has one, also after a break or a restart. There is no limit of 16 objects.</li>
-                <li>Unlink leaves an object out of Propagate but keeps its masks; click on it in the video to include it again. The bin deletes it with all its masks.</li>
-                <li>The class applies to all frames of the object. SAM ignores it. <b>Shift+1</b> … sets it for the selected object.</li>
-                <li><b>Lost at an RGB/IR switch</b> (thin grey line): keep the object selected, go to the first frame where you see it again, click it and propagate. It keeps its number, starts afresh from that click, and frames missed just before the click are filled in backwards.</li>
-                <li><b>Red hatching</b>: skipped frames (<b>X</b>). They keep their masks but are left out of the YOLO export.</li>
-              </ul>
-            </HelpTip>
+            <HelpTip topic="timeline" title="objects bar" />
             {zoomed && <button className="dock-reset" title="Show the whole clip" onClick={() => setView({ start: 0, end: last })}>{view.start}–{view.end} ✕</button>}
           </div>
           <Ruler view={view} width={laneWidth} onScrub={scrub} frameIndex={shown} last={last} />

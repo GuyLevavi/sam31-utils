@@ -52,12 +52,12 @@ export function addClick(target: "current" | "new", point: PointPrompt) {
   const frameIndex = useAnnotationStore.getState().frameIndex;
   let objectId = target === "current" ? useProjectStore.getState().selectedObjectId : undefined;
   if (objectId === undefined) {
-    if (point.label !== 1) { say("Select an object first: a negative point cuts away from its mask."); return; }
+    if (point.label !== 1) { say("Select an object first: right click cuts away from its mask."); return; }
     objectId = addTemporaryObject(frameIndex);
   }
   const existing = useClickStore.getState().points[objectId]?.[frameIndex] ?? [];
   if (point.label !== 1 && !existing.length && !inRanges(useTrackStore.getState().tracks[objectId]?.masks, frameIndex)) {
-    say("This object has no mask on this frame to cut from. Click on it (positive point) first.");
+    say("This object has no mask on this frame to cut from. Left click on it first.");
     return;
   }
   usePropagationStore.setState({ message: "" });

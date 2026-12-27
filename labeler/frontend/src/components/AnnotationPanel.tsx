@@ -3,14 +3,13 @@ import { useEffect, useMemo, useState } from "react";
 import { batchDeleteAnnotations, deleteFrameAnnotation, getFrameAnnotations, saveBBoxAnnotation, savePolygonAnnotation, updateFrameAnnotation } from "../api/annotation";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
-import { rgb } from "../utils/color";
+import ObjectMark from "./ObjectMark";
 import type { FrameAnnotation, MaskPolygon } from "../types/annotation";
 
 interface StoredAnnotation {
   frameIndex: number;
   objectId: number;
   category: string;
-  color: [number, number, number];
   bbox: [number, number, number, number];
   locked: boolean;
 }
@@ -32,7 +31,7 @@ export default function AnnotationPanel() {
   const [batchScope, setBatchScope] = useState<"all" | "selected">("all");
   const currentFrameAnnotations = useMemo<StoredAnnotation[]>(() => Object.values(frame?.frameIndex === frameIndex ? frame.objects : {}).map((ann) => {
     const object = objects.find((item) => item.objectId === ann.objectId);
-    return { frameIndex, objectId: ann.objectId, category: object?.category ?? `object ${ann.objectId}`, color: object?.color ?? [255, 0, 0] as [number, number, number], bbox: ann.bbox, locked: ann.locked };
+    return { frameIndex, objectId: ann.objectId, category: object?.category ?? `object ${ann.objectId}`, bbox: ann.bbox, locked: ann.locked };
   }).sort((left, right) => left.objectId - right.objectId), [frame, frameIndex, objects]);
 
   useEffect(() => {
@@ -257,7 +256,7 @@ function upsertObject(rawObject: any) {
           return (
             <div className={`annotation-row ${active ? "selected" : ""}`} key={key}>
               <button className="annotation-main" title="Select annotation" onClick={() => jumpTo(row)}>
-                <span className="swatch" style={{ background: rgb(row.color) }} />
+                <ObjectMark id={row.objectId} />
                 <span className="annotation-label">
                   <strong>#{row.objectId}</strong>
                   <span>{row.category}</span>
