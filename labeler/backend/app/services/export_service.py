@@ -56,7 +56,7 @@ class ExportService:
                         pass
                     stat = (base / 'annotations.sqlite3').stat()
                     revisions.append((video.get('video_id'), stat.st_mtime_ns, stat.st_size))
-                fingerprint = hashlib.sha256(json.dumps([project, revisions, export_format, 3], sort_keys=True).encode()).hexdigest()[:20]
+                fingerprint = hashlib.sha256(json.dumps([project, revisions, export_format, 4], sort_keys=True).encode()).hexdigest()[:20]
                 cache = root / 'exports' / f'{export_format}-{fingerprint}.zip'
                 if cache.exists():
                     self._report(99, 'Reusing existing export')
@@ -178,13 +178,16 @@ class ExportService:
         total = sum(len(frame.get('objects', {})) for frame in data.get('frames', {}).values())
         annotations = []
         video_id = video.get('video_id') or 'legacy'
+        objects = data.get('objects', {})
         low, high = bounds
         for frame_index, frame in data.get('frames', {}).items():
             for object_id, obj in frame.get('objects', {}).items():
                 mask = read_mask_png(root / obj['mask_path'])
+                # bbox is [x1, y1, x2, y2] in pixels; category/source let pipeline/ tools use this as GT
                 annotations.append({'id': len(annotations) + 1, 'video_id': video_id,
                     'frame_index': int(frame_index), 'object_id': int(object_id), 'track_id': obj['track_id'],
-                    'bbox': obj['bbox'], 'area': obj['area'], 'segmentation': encode_rle(mask)})
+                    'category': (objects.get(str(object_id)) or {}).get('category'), 'source': obj.get('source'),
+                    'bbox': obj['bbox'], 'bbox_format': 'xyxy', 'area': obj['area'], 'segmentation': encode_rle(mask)})
                 self._report(low + (high - low) * len(annotations) / total,
                              f'Encoding mask {len(annotations)}/{total}')
         return annotations

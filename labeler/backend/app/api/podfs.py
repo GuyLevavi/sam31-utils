@@ -3,13 +3,26 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from app.api.deps import annotation_store, sam_service, video_service
-from app.services import pod_import
+from app.services import pod_import, run_import
 
 router = APIRouter(tags=["pod-files"])
 
 
 class ImportRequest(BaseModel):
     paths: list[str]
+
+
+class ImportRunRequest(BaseModel):
+    """A pipeline run dir (or its frames.jsonl) on the pod; see app/services/run_import.py."""
+    run: str
+    classes: list[str] | None = None
+    min_score: float = 0.0
+    skip_suspect: bool = True
+    stride: int = 1
+    frame_offset: int = 0
+    start_frame: int | None = None
+    end_frame: int | None = None
+    modalities: list[str] | None = None
 
 
 class VideoStatusRequest(BaseModel):
@@ -49,6 +62,23 @@ def remove_video(project_id: str, video_id: str) -> dict:
         raise HTTPException(404, "Video not found") from exc
     except Exception as exc:  # GPU session busy (propagation running) etc.
         raise HTTPException(409, f"Cannot remove the video now: {exc}") from exc
+
+
+@router.post("/api/projects/{project_id}/import_run")
+def import_pipeline_run(project_id: str, payload: ImportRunRequest, video_id: str | None = Query(default=None)) -> dict:
+    """Load SAM 3.1 pseudo-labels from a pipeline run into the (active) video, for review."""
+    try:
+        run = pod_import.check_allowed(payload.run)
+        opts = run_import.ImportOptions(**payload.model_dump(exclude={"run"}))
+        resolved = video_service.active_video_id(project_id, video_id)
+        result = run_import.import_run(annotation_store.projects_dir, annotation_store, project_id, run, resolved, opts)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"result": result.as_dict()}
 
 
 @router.get("/api/projects/{project_id}/videos/stats")

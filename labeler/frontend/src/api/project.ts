@@ -129,6 +129,15 @@ export async function importFromPod(projectId: string, paths: string[]) {
   return data as { project: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 
+// sam31-utils: load pipeline pseudo-labels (pipeline/sam31_video.py run dir) into the active video
+export interface ImportRunOptions { classes?: string[]; min_score?: number; skip_suspect?: boolean; stride?: number; frame_offset?: number; modalities?: string[] }
+export interface ImportRunResult { frames: number; annotations: number; objects: Record<string, { object_id: number; category: string; frames: number }>; skipped: Record<string, number>; frames_file: string }
+
+export async function importPipelineRun(projectId: string, videoId: string | undefined, run: string, options: ImportRunOptions) {
+  const { data } = await api.post(`/projects/${projectId}/import_run`, { run, ...options }, { params: videoId ? { video_id: videoId } : undefined });
+  return data.result as ImportRunResult;
+}
+
 export async function removeVideo(projectId: string, videoId: string) {
   const { data } = await api.delete(`/projects/${projectId}/videos/${videoId}`);
   return data as { project: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
