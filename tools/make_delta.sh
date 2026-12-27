@@ -17,7 +17,7 @@ for b in "${BASES[@]}"; do
 done
 sort -u -o "$P/changed.txt" "$P/changed.txt"; sort -u -o "$P/deleted.txt" "$P/deleted.txt"
 i=0; for b in "${BASES[@]}"; do i=$((i+1))
-  (cd "$b" && cat "$P/changed.txt" "$P/deleted.txt" | sort -u | while read -r f; do [ -f "$f" ] && sha256sum "$f"; done) > "$P/BASE_$i.sha256"; done
+  (cd "$b" && cat "$P/changed.txt" "$P/deleted.txt" | sort -u | while read -r f; do if [ -f "$f" ]; then sha256sum "$f"; fi; done) > "$P/BASE_$i.sha256"; done
 (cd "$NEW" && xargs -d '\n' sha256sum < "$P/changed.txt") > "$P/NEW.sha256"
 (cd "$NEW" && tar --owner=0 --group=0 -cf "$P/files.tar" -T "$P/changed.txt")
 (cd "$P" && tar --owner=0 --group=0 -czf payload.tgz files.tar changed.txt deleted.txt NEW.sha256 BASE_*.sha256)

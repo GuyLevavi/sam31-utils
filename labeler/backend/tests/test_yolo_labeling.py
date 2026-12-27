@@ -131,6 +131,7 @@ class RestartTests(LostObjectTests):
     class FakeSam:
         def __init__(self): self.calls = []
         def check_video_session(self, *args): pass
+        def tracks_from_masks(self): return False
         def remove_object(self, project, session, object_id): self.calls.append(('remove', object_id))
         def segment_frame(self, **kwargs):
             self.calls.append(('segment', kwargs['object_id'], kwargs['frame_index']))

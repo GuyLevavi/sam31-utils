@@ -2,7 +2,7 @@
 import unittest
 from types import SimpleNamespace
 
-from app.services.propagation_plan import Pass, build_plan
+from app.services.propagation_plan import Pass, build_plan, seed_groups
 from app.services.sam_service import SAMService
 
 
@@ -24,6 +24,16 @@ class PlanTests(unittest.TestCase):
 
     def test_short_holes_do_not_split_a_pass(self):
         self.assertEqual(build_plan({1: {1, 2, 5, 6, 40}}, {1: [0]}, 'forward'), [Pass((1,), 1, 6, 'forward'), Pass((1,), 40, 40, 'forward')])
+
+
+    def test_from_masks_a_pass_starts_after_each_prompted_frame(self):
+        need = {1: {1, 2, 4, 5}}
+        self.assertEqual(build_plan(need, {1: [0, 3]}, 'forward', from_masks=True), [Pass((1,), 1, 2, 'forward'), Pass((1,), 4, 5, 'forward')])
+
+    def test_objects_start_together_where_they_can(self):
+        seeds = {1: {9: 'a9', 8: 'a8', 7: 'a7'}, 2: {9: 'b9', 8: 'b8'}, 3: {2: 'c2'}}
+        self.assertEqual(seed_groups(seeds, 1), [(8, {1: 'a8', 2: 'b8'}), (2, {3: 'c2'})])
+        self.assertEqual(seed_groups({1: {11: 'a', 12: 'b'}}, -1), [(12, {1: 'b'})])
 
 
 class TrimTests(unittest.TestCase):

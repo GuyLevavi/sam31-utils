@@ -52,11 +52,11 @@ def serve(connection, cancel, service):
             was_cancelled = False
             try:
                 operation = request['operation']
-                if operation not in {'start_video_session', 'segment_frame', 'propagate_in_video',
+                if operation not in {'start_video_session', 'segment_frame', 'propagate_in_video', 'track_from_masks',
                                      'remove_object', 'reset_session'}:
                     raise ValueError('Unsupported worker operation')
                 kwargs = request.get('kwargs', {})
-                if operation == 'propagate_in_video':
+                if operation in {'propagate_in_video', 'track_from_masks'}:
                     kwargs.update(on_frame=frame, should_cancel=cancelled)
                 value = getattr(service, operation)(*request.get('args', []), **kwargs)
                 if service.backend_name() == 'mock':

@@ -65,10 +65,10 @@ export default function PropagateBar() {
           <li><b>Forward</b> goes on from each object's first click, <b>Backward</b> fills the frames before its last click, <b>Both ways</b> does the whole range.</li>
           <li><b>Stop (G)</b> keeps everything done so far. Propagate again and it continues where it stopped, so running the whole clip is safe.</li>
           <li><b>Fixing drift:</b> go to the first bad frame and click on the object there (Shift+click to cut away). The masks after it turn striped; Propagate redoes just those, up to the next frame you clicked on.</li>
-          <li>After a break the SAM session may have been released (grey dots). Click each object once, best near where its bar ends, and propagate: it carries on from there.</li>
+          <li>After a break or a restart just propagate: tracking carries on from the saved masks.</li>
           <li>Frames you clicked on, drew by hand or locked are never overwritten.</li>
           <li>Only the objects you clicked on, or found with a text or box prompt, are followed. New objects entering later need their own click.</li>
-          <li><b>Memory:</b> SAM keeps image features per clicked object per frame in RAM, which it needs for only a few recent frames. The app now drops the rest as it goes, along with the full-size masks on the GPU.</li>
+          <li><b>Many objects:</b> objects are tracked together, so 16 cost little more than one. It goes fastest when they were clicked on the same frame.</li>
         </ul>
       </HelpTip>
       {message && <span className="propagate-message" title={message}>{message}</span>}

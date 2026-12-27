@@ -1,6 +1,6 @@
 diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
 --- w1en_snapshot/src/App.tsx	2026-12-27 08:10:09.151817506 +0000
-+++ w1patched/frontend/src/App.tsx	2026-12-27 08:10:45.007024864 +0000
++++ w1patched/frontend/src/App.tsx	2026-12-27 14:32:50.526554600 +0000
 @@ -1,34 +1,163 @@
  import AccountGate from "./components/AccountGate";
  import AnnotationPanel from "./components/AnnotationPanel";
@@ -239,7 +239,7 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
  }
 diff -ruN w1en_snapshot/src/api/annotation.ts w1patched/frontend/src/api/annotation.ts
 --- w1en_snapshot/src/api/annotation.ts	2026-12-27 08:10:09.151844854 +0000
-+++ w1patched/frontend/src/api/annotation.ts	2026-12-27 08:10:45.007075621 +0000
++++ w1patched/frontend/src/api/annotation.ts	2026-12-27 14:32:50.526603844 +0000
 @@ -4,10 +4,12 @@
  const MAX_CACHED_FRAME_ANNOTATIONS = 240;
  const frameAnnotationCache = new Map<string, { annotation: FrameAnnotation; lastUsed: number }>();
@@ -311,7 +311,7 @@ diff -ruN w1en_snapshot/src/api/annotation.ts w1patched/frontend/src/api/annotat
  }
 diff -ruN w1en_snapshot/src/api/export.ts w1patched/frontend/src/api/export.ts
 --- w1en_snapshot/src/api/export.ts	2026-12-27 08:10:09.151867432 +0000
-+++ w1patched/frontend/src/api/export.ts	2026-12-27 08:10:45.007103921 +0000
++++ w1patched/frontend/src/api/export.ts	2026-12-27 14:32:50.526648822 +0000
 @@ -8,12 +8,12 @@
    status: "queued" | "running" | "completed" | "failed" | "cancelled";
    progress: number;
@@ -330,7 +330,7 @@ diff -ruN w1en_snapshot/src/api/export.ts w1patched/frontend/src/api/export.ts
  
 diff -ruN w1en_snapshot/src/api/health.ts w1patched/frontend/src/api/health.ts
 --- w1en_snapshot/src/api/health.ts	2026-12-27 08:10:09.151878684 +0000
-+++ w1patched/frontend/src/api/health.ts	2026-12-27 08:10:45.007130394 +0000
++++ w1patched/frontend/src/api/health.ts	2026-12-27 14:32:50.526675188 +0000
 @@ -8,6 +8,7 @@
      sam_device: string;
      sam_devices: SamDevice[];
@@ -341,20 +341,21 @@ diff -ruN w1en_snapshot/src/api/health.ts w1patched/frontend/src/api/health.ts
  
 diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
 --- w1en_snapshot/src/api/project.ts	2026-12-27 08:10:09.151884333 +0000
-+++ w1patched/frontend/src/api/project.ts	2026-12-27 08:10:45.007138445 +0000
-@@ -65,6 +65,11 @@
++++ w1patched/frontend/src/api/project.ts	2026-12-27 14:32:50.526693045 +0000
+@@ -65,6 +65,12 @@
    return data as { ok: boolean; object_id: number; session_id: string };
  }
  
 +/** Undo the clicks on one frame. The object leaves the SAM session; send its other clicks again to track it. */
 +export async function forgetClicks(projectId: string, objectId: number, frameIndex: number, videoId?: string, sessionId?: string) {
-+  await api.delete(`/projects/${projectId}/objects/${objectId}/clicks/${frameIndex}`, { params: { video_id: videoId, session_id: sessionId } });
++  const { data } = await api.delete<{ from_masks: boolean; tracked: boolean }>(`/projects/${projectId}/objects/${objectId}/clicks/${frameIndex}`, { params: { video_id: videoId, session_id: sessionId } });
++  return data;
 +}
 +
  export async function deleteObject(projectId: string, objectId: number, videoId?: string, sessionId?: string) {
    const params = {
      ...(videoId ? { video_id: videoId } : {}),
-@@ -76,6 +81,8 @@
+@@ -76,6 +82,8 @@
  
  
  export interface ProjectSummary {
@@ -363,7 +364,7 @@ diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
    project_id: string;
    name: string;
    owner_id: string;
-@@ -107,3 +114,50 @@
+@@ -107,3 +115,50 @@
  export async function permanentlyDeleteProject(projectId: string, confirmationName: string) {
    await api.delete(`/projects/${projectId}/permanent`, { data: { confirmation_name: confirmationName } });
  }
@@ -416,7 +417,7 @@ diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
 +}
 diff -ruN w1en_snapshot/src/api/sam.ts w1patched/frontend/src/api/sam.ts
 --- w1en_snapshot/src/api/sam.ts	2026-12-27 08:10:09.151891142 +0000
-+++ w1patched/frontend/src/api/sam.ts	2026-12-27 08:10:45.007154215 +0000
++++ w1patched/frontend/src/api/sam.ts	2026-12-27 14:32:50.526712955 +0000
 @@ -57,89 +57,62 @@
  export async function propagate(
    projectId: string,
@@ -536,7 +537,7 @@ diff -ruN w1en_snapshot/src/api/sam.ts w1patched/frontend/src/api/sam.ts
  interface BackendSwitchResult {
 diff -ruN w1en_snapshot/src/components/AccountGate.tsx w1patched/frontend/src/components/AccountGate.tsx
 --- w1en_snapshot/src/components/AccountGate.tsx	2026-12-27 08:10:09.151911408 +0000
-+++ w1patched/frontend/src/components/AccountGate.tsx	2026-12-27 08:10:45.007199384 +0000
++++ w1patched/frontend/src/components/AccountGate.tsx	2026-12-27 14:32:50.526749677 +0000
 @@ -56,6 +56,12 @@
      <button className="primary" disabled={busy}>{busy ? "Working…" : setup ? "Create admin and log in" : "Log in"}</button>
    </form>;
@@ -552,7 +553,7 @@ diff -ruN w1en_snapshot/src/components/AccountGate.tsx w1patched/frontend/src/co
      <h2>{setup ? "Create the admin account" : "Log in to video labeling"}</h2>
 diff -ruN w1en_snapshot/src/components/AnnotationPanel.tsx w1patched/frontend/src/components/AnnotationPanel.tsx
 --- w1en_snapshot/src/components/AnnotationPanel.tsx	2026-12-27 08:10:09.151930292 +0000
-+++ w1patched/frontend/src/components/AnnotationPanel.tsx	2026-12-27 08:10:45.007226906 +0000
++++ w1patched/frontend/src/components/AnnotationPanel.tsx	2026-12-27 14:32:50.526782378 +0000
 @@ -1,10 +1,10 @@
  import { Lock, Trash2, Unlock } from "lucide-react";
  import { useEffect, useMemo, useState } from "react";
@@ -718,7 +719,7 @@ diff -ruN w1en_snapshot/src/components/AnnotationPanel.tsx w1patched/frontend/sr
            <button disabled={!undoDelete || busyKey !== ""} title="Undo last deleted annotation" onClick={undoLastDelete}>Undo</button>
 diff -ruN w1en_snapshot/src/components/ClassSelect.tsx w1patched/frontend/src/components/ClassSelect.tsx
 --- w1en_snapshot/src/components/ClassSelect.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/ClassSelect.tsx	2026-12-27 08:10:45.007444152 +0000
++++ w1patched/frontend/src/components/ClassSelect.tsx	2026-12-27 14:32:50.527069595 +0000
 @@ -0,0 +1,13 @@
 +import { useClassStore } from "../store/classStore";
 +
@@ -735,7 +736,7 @@ diff -ruN w1en_snapshot/src/components/ClassSelect.tsx w1patched/frontend/src/co
 +}
 diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/components/Dock.tsx
 --- w1en_snapshot/src/components/Dock.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/Dock.tsx	2026-12-27 08:10:45.007258825 +0000
++++ w1patched/frontend/src/components/Dock.tsx	2026-12-27 14:32:50.526848443 +0000
 @@ -0,0 +1,200 @@
 +// label_ui_kit: playback, propagation and one timeline row per object.
 +import { Scissors } from "lucide-react";
@@ -899,8 +900,8 @@ diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/component
 +                <li><b>Solid</b>: the object has a mask. <b>Striped</b>: the mask is out of date because you clicked on an earlier frame since; Propagate redoes it. <b>Thin grey line</b>: SAM looked and did not find it. <b>Blank</b>: not done yet. <b>Diamond</b>: a frame you clicked on or drew.</li>
 +                <li>Click a row to select the object and jump to that frame; drag to scrub.</li>
 +                <li><b>Ctrl+wheel</b> zooms the timeline, <b>Shift+wheel</b> moves it. Drag the top edge for more rows.</li>
-+                <li>A green dot means the object is tracked in this SAM session, so Propagate includes it. To track one again, select it and click on it in the video.</li>
-+                <li>Unlink stops tracking an object but keeps its masks. The bin deletes it with all its masks.</li>
++                <li>A green dot means Propagate includes the object. Every object with masks has one, also after a break or a restart. There is no limit of 16 objects.</li>
++                <li>Unlink leaves an object out of Propagate but keeps its masks; click on it in the video to include it again. The bin deletes it with all its masks.</li>
 +                <li>The class applies to all frames of the object. SAM ignores it. <b>Shift+1</b> … sets it for the selected object.</li>
 +                <li><b>Lost at an RGB/IR switch</b> (thin grey line): keep the object selected, go to the first frame where you see it again, click it and propagate. It keeps its number, starts afresh from that click, and frames missed just before the click are filled in backwards.</li>
 +                <li><b>Red hatching</b>: skipped frames (<b>X</b>). They keep their masks but are left out of the YOLO export.</li>
@@ -939,7 +940,7 @@ diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/component
 +}
 diff -ruN w1en_snapshot/src/components/ExportPanel.tsx w1patched/frontend/src/components/ExportPanel.tsx
 --- w1en_snapshot/src/components/ExportPanel.tsx	2026-12-27 08:10:09.151949393 +0000
-+++ w1patched/frontend/src/components/ExportPanel.tsx	2026-12-27 08:10:45.007271983 +0000
++++ w1patched/frontend/src/components/ExportPanel.tsx	2026-12-27 14:32:50.526864478 +0000
 @@ -3,6 +3,7 @@
  import axios from "axios";
  import { exportProject, getExportJob, type ExportJob } from "../api/export";
@@ -1010,7 +1011,7 @@ diff -ruN w1en_snapshot/src/components/ExportPanel.tsx w1patched/frontend/src/co
      {error && <span className="status-line" role="alert">{error}</span>}
 diff -ruN w1en_snapshot/src/components/HelpTip.tsx w1patched/frontend/src/components/HelpTip.tsx
 --- w1en_snapshot/src/components/HelpTip.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/HelpTip.tsx	2026-12-27 08:10:45.007298257 +0000
++++ w1patched/frontend/src/components/HelpTip.tsx	2026-12-27 14:32:50.526894219 +0000
 @@ -0,0 +1,45 @@
 +// label_ui_kit: small "?" that explains a panel. Opens on hover or focus, stays open on click, Esc closes.
 +import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -1059,7 +1060,7 @@ diff -ruN w1en_snapshot/src/components/HelpTip.tsx w1patched/frontend/src/compon
 +}
 diff -ruN w1en_snapshot/src/components/MaskLayer.tsx w1patched/frontend/src/components/MaskLayer.tsx
 --- w1en_snapshot/src/components/MaskLayer.tsx	2026-12-27 08:10:09.151963819 +0000
-+++ w1patched/frontend/src/components/MaskLayer.tsx	2026-12-27 08:10:45.007307089 +0000
++++ w1patched/frontend/src/components/MaskLayer.tsx	2026-12-27 14:32:50.526907648 +0000
 @@ -1,6 +1,6 @@
  import { useEffect, useMemo, useRef, useState } from "react";
  import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
@@ -1209,7 +1210,7 @@ diff -ruN w1en_snapshot/src/components/ObjectPanel.tsx w1patched/frontend/src/co
 -}
 diff -ruN w1en_snapshot/src/components/ObjectRow.tsx w1patched/frontend/src/components/ObjectRow.tsx
 --- w1en_snapshot/src/components/ObjectRow.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/ObjectRow.tsx	2026-12-27 08:10:45.007326825 +0000
++++ w1patched/frontend/src/components/ObjectRow.tsx	2026-12-27 14:32:50.526928784 +0000
 @@ -0,0 +1,134 @@
 +import { Eye, EyeOff, Link2Off, Trash2 } from "lucide-react";
 +import { memo, useEffect, useRef } from "react";
@@ -1347,7 +1348,7 @@ diff -ruN w1en_snapshot/src/components/ObjectRow.tsx w1patched/frontend/src/comp
 +}
 diff -ruN w1en_snapshot/src/components/Playback.tsx w1patched/frontend/src/components/Playback.tsx
 --- w1en_snapshot/src/components/Playback.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/Playback.tsx	2026-12-27 08:10:45.007342545 +0000
++++ w1patched/frontend/src/components/Playback.tsx	2026-12-27 14:32:50.526944640 +0000
 @@ -0,0 +1,121 @@
 +import { ChevronLeft, ChevronRight, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 +import { useEffect } from "react";
@@ -1472,7 +1473,7 @@ diff -ruN w1en_snapshot/src/components/Playback.tsx w1patched/frontend/src/compo
 +}
 diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/components/PodBrowser.tsx
 --- w1en_snapshot/src/components/PodBrowser.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/PodBrowser.tsx	2026-12-27 08:10:45.007352774 +0000
++++ w1patched/frontend/src/components/PodBrowser.tsx	2026-12-27 14:32:50.526966692 +0000
 @@ -0,0 +1,109 @@
 +// label_ui_kit: pick videos / frame folders that already live on the pod. Nothing is uploaded.
 +import axios from "axios";
@@ -1585,7 +1586,7 @@ diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/com
 +}
 diff -ruN w1en_snapshot/src/components/ProjectManager.tsx w1patched/frontend/src/components/ProjectManager.tsx
 --- w1en_snapshot/src/components/ProjectManager.tsx	2026-12-27 08:10:09.151983125 +0000
-+++ w1patched/frontend/src/components/ProjectManager.tsx	2026-12-27 08:10:45.007373441 +0000
++++ w1patched/frontend/src/components/ProjectManager.tsx	2026-12-27 14:32:50.526981493 +0000
 @@ -113,8 +113,8 @@
        {deleted && <p className="project-manager-hint">Projects in the trash keep their videos, annotations and exports; restore to keep labeling.</p>}
        <div className="project-manager-table" aria-busy={loading}>
@@ -1623,7 +1624,7 @@ diff -ruN w1en_snapshot/src/components/ProjectManager.tsx w1patched/frontend/src
  }
 diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/components/ProjectPanel.tsx
 --- w1en_snapshot/src/components/ProjectPanel.tsx	2026-12-27 08:10:09.151992622 +0000
-+++ w1patched/frontend/src/components/ProjectPanel.tsx	2026-12-27 08:10:45.007391652 +0000
++++ w1patched/frontend/src/components/ProjectPanel.tsx	2026-12-27 14:32:50.526999291 +0000
 @@ -1,11 +1,13 @@
  import axios from "axios";
 -import { normalizeProject, applyProjectPayload, defaultProjectName } from "../utils/project";
@@ -2168,7 +2169,7 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
 -}
 diff -ruN w1en_snapshot/src/components/PropagateBar.tsx w1patched/frontend/src/components/PropagateBar.tsx
 --- w1en_snapshot/src/components/PropagateBar.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/PropagateBar.tsx	2026-12-27 08:10:45.007406619 +0000
++++ w1patched/frontend/src/components/PropagateBar.tsx	2026-12-27 14:32:50.527019983 +0000
 @@ -0,0 +1,77 @@
 +import { Repeat, Square } from "lucide-react";
 +import { useEffect, useRef, useState } from "react";
@@ -2237,10 +2238,10 @@ diff -ruN w1en_snapshot/src/components/PropagateBar.tsx w1patched/frontend/src/c
 +          <li><b>Forward</b> goes on from each object's first click, <b>Backward</b> fills the frames before its last click, <b>Both ways</b> does the whole range.</li>
 +          <li><b>Stop (G)</b> keeps everything done so far. Propagate again and it continues where it stopped, so running the whole clip is safe.</li>
 +          <li><b>Fixing drift:</b> go to the first bad frame and click on the object there (Shift+click to cut away). The masks after it turn striped; Propagate redoes just those, up to the next frame you clicked on.</li>
-+          <li>After a break the SAM session may have been released (grey dots). Click each object once, best near where its bar ends, and propagate: it carries on from there.</li>
++          <li>After a break or a restart just propagate: tracking carries on from the saved masks.</li>
 +          <li>Frames you clicked on, drew by hand or locked are never overwritten.</li>
 +          <li>Only the objects you clicked on, or found with a text or box prompt, are followed. New objects entering later need their own click.</li>
-+          <li><b>Memory:</b> SAM keeps image features per clicked object per frame in RAM, which it needs for only a few recent frames. The app now drops the rest as it goes, along with the full-size masks on the GPU.</li>
++          <li><b>Many objects:</b> objects are tracked together, so 16 cost little more than one. It goes fastest when they were clicked on the same frame.</li>
 +        </ul>
 +      </HelpTip>
 +      {message && <span className="propagate-message" title={message}>{message}</span>}
@@ -2609,7 +2610,7 @@ diff -ruN w1en_snapshot/src/components/ToolPanel.tsx w1patched/frontend/src/comp
 -}
 diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/components/TopControls.tsx
 --- w1en_snapshot/src/components/TopControls.tsx	2026-12-27 08:10:09.152024113 +0000
-+++ w1patched/frontend/src/components/TopControls.tsx	2026-12-27 08:10:45.007417330 +0000
++++ w1patched/frontend/src/components/TopControls.tsx	2026-12-27 14:32:50.527034853 +0000
 @@ -1,17 +1,42 @@
  import { isCurrentProject } from "../utils/project";
 -import { BoxSelect, CircleMinus, CirclePlus, MousePointer2, PencilLine, Play, RectangleHorizontal, RotateCcw, Power } from "lucide-react";
@@ -2757,7 +2758,7 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
 +      <label className="top-field" title="Class given to the next objects you click on. SAM ignores it.">New objects
 +        <ClassSelect value={newClass} label="Class of new objects" onPick={setNewClass} />
 +      </label>
-+      <div className="top-field find" title="Finds every match on this frame and restarts SAM's tracking with them">
++      <div className="top-field find" title="Finds every match on this frame">
 +        <input className="top-text-prompt" aria-label="Text prompt" value={state.textPrompt} onChange={(e) => state.setTextPrompt(e.target.value)} placeholder="Find all by text (T)"
 +          onKeyDown={(e) => {
 +            if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); void findAll(newClass); }
@@ -2769,7 +2770,7 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
 +        <ul>
 +          <li><b>Clicks</b> are for one object at a time, and every click runs at once. Left click adds to the selected object, right click makes a new one, Shift+click cuts away. Click a point again to remove it, Ctrl+Z undoes the last one.</li>
 +          <li>Scroll over the video to switch between objects; Shift+scroll steps frames, Ctrl+scroll zooms, middle-drag moves the picture.</li>
-+          <li><b>Text or a box</b> means "find every one of these" on this frame, and <b>restarts SAM's tracking</b>: earlier objects keep their masks but stop propagating until you click on them again.</li>
++          <li><b>Text or a box</b> means "find every one of these" on this frame. Each match becomes a new object, also one you had already labeled.</li>
 +          <li>Objects found by text get the class picked under <b>New objects</b>, unless the text is itself one of the classes.</li>
 +          <li>So start with text or a box if you want one, propagate, then add single objects by clicking.</li>
 +        </ul>
@@ -2793,7 +2794,7 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
  }
 diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/components/VideoCanvas.tsx
 --- w1en_snapshot/src/components/VideoCanvas.tsx	2026-12-27 08:10:09.152032514 +0000
-+++ w1patched/frontend/src/components/VideoCanvas.tsx	2026-12-27 08:10:45.007430498 +0000
++++ w1patched/frontend/src/components/VideoCanvas.tsx	2026-12-27 14:32:50.527051158 +0000
 @@ -1,11 +1,14 @@
 -import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 -import axios from "axios";
@@ -3351,7 +3352,7 @@ diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/co
        <span className="box-handle top-right" onPointerDown={(event) => onDragStart?.(event, "top-right")} />
 diff -ruN w1en_snapshot/src/store/annotationStore.ts w1patched/frontend/src/store/annotationStore.ts
 --- w1en_snapshot/src/store/annotationStore.ts	2026-12-27 08:10:09.152057259 +0000
-+++ w1patched/frontend/src/store/annotationStore.ts	2026-12-27 08:10:45.007471498 +0000
++++ w1patched/frontend/src/store/annotationStore.ts	2026-12-27 14:32:50.527106869 +0000
 @@ -1,15 +1,8 @@
  import { create } from "zustand";
 -import type { BoxPrompt, PointPrompt } from "../types/annotation";
@@ -3565,7 +3566,7 @@ diff -ruN w1en_snapshot/src/store/annotationStore.ts w1patched/frontend/src/stor
  }
 diff -ruN w1en_snapshot/src/store/classStore.ts w1patched/frontend/src/store/classStore.ts
 --- w1en_snapshot/src/store/classStore.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/store/classStore.ts	2026-12-27 08:10:45.007530252 +0000
++++ w1patched/frontend/src/store/classStore.ts	2026-12-27 14:32:50.527191713 +0000
 @@ -0,0 +1,34 @@
 +// label_ui_kit: the fixed class list (from the server) and the class of the selected or next object.
 +import { create } from "zustand";
@@ -3603,8 +3604,8 @@ diff -ruN w1en_snapshot/src/store/classStore.ts w1patched/frontend/src/store/cla
 +}
 diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/clickStore.ts
 --- w1en_snapshot/src/store/clickStore.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/store/clickStore.ts	2026-12-27 08:10:45.007481123 +0000
-@@ -0,0 +1,252 @@
++++ w1patched/frontend/src/store/clickStore.ts	2026-12-27 14:32:50.527125852 +0000
+@@ -0,0 +1,253 @@
 +// label_ui_kit: click-to-segment. Every click is sent to SAM at once; clicks made while SAM is busy are
 +// shown straight away and sent together. SAM needs all points of an object on a frame each time, so the
 +// full set is kept per object and frame. An object made by a click has a negative id until SAM returns.
@@ -3621,7 +3622,7 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +import { setObjectClass } from "./classStore";
 +import { useProjectStore } from "./projectStore";
 +import { isRunning, usePropagationStore } from "./propagationStore";
-+import { countFrames, loadTracks, useTrackStore } from "./trackStore";
++import { countFrames, hasFrame, loadTracks, useTrackStore } from "./trackStore";
 +
 +type PointSets = Record<number, Record<number, PointPrompt[]>>;  // object -> frame -> points
 +interface Job { objectId: number; frameIndex: number; scope?: string }
@@ -3663,8 +3664,8 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +    objectId = addTemporaryObject(frameIndex);
 +  }
 +  const existing = useClickStore.getState().points[objectId]?.[frameIndex] ?? [];
-+  if (point.label !== 1 && !existing.length && !useAnnotationStore.getState().sessionObjectIds.includes(objectId)) {
-+    say("This object is not tracked right now. Click on it (positive point) first.");
++  if (point.label !== 1 && !existing.length && !hasFrame(useTrackStore.getState().tracks[objectId]?.masks, frameIndex)) {
++    say("This object has no mask on this frame to cut from. Click on it (positive point) first.");
 +    return;
 +  }
 +  usePropagationStore.setState({ message: "" });
@@ -3786,7 +3787,8 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +  store.refreshOverlay();
 +}
 +
-+/** The last click on a frame was removed. SAM cannot forget one frame, so the object is prompted again from its other clicks. */
++/** The last click on a frame was removed. A mask tracked there before the clicks comes back.
++ *  When SAM's session does the tracking it cannot forget one frame, so the object is prompted again from its other clicks. */
 +async function clearFrame(projectId: string, videoId: string | undefined, job: Job) {
 +  if (job.objectId < 0) { dropObject(job.objectId); return; }
 +  const { sessionId, sessionObjectIds } = useAnnotationStore.getState();
@@ -3798,13 +3800,13 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +    say("Click undone; its object was removed.");
 +  } else {
 +    const tracked = sessionId !== undefined && sessionObjectIds.includes(job.objectId);
-+    await forgetClicks(projectId, job.objectId, job.frameIndex, videoId, tracked ? sessionId : undefined);
-+    useAnnotationStore.getState().removeSessionObjectId(job.objectId);
-+    if (tracked) for (const [frame, points] of others) {
++    const left = await forgetClicks(projectId, job.objectId, job.frameIndex, videoId, tracked ? sessionId : undefined);
++    if (!left.tracked) useAnnotationStore.getState().removeSessionObjectId(job.objectId);
++    if (tracked && !left.from_masks) for (const [frame, points] of others) {
 +      await segmentFrame(projectId, { session_id: sessionId, frame_index: Number(frame), object_id: job.objectId, points, retrack: true }, videoId);
 +      useAnnotationStore.getState().addSessionObjectIds([job.objectId]);
 +    }
-+    say(others.length ? "Click removed. Propagate (G) to fill this frame again." : `Click removed. Object #${job.objectId} is no longer tracked; click on it to track it again.`);
++    say(others.length || left.tracked ? "Click removed. Propagate (G) if this frame needs filling again." : `Click removed. Object #${job.objectId} is no longer tracked; click on it to track it again.`);
 +  }
 +  if (isCurrentProject(projectId, videoId)) {
 +    invalidateVideoAnnotations(projectId, videoId);
@@ -3859,7 +3861,7 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +}
 diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/store/propagationStore.ts
 --- w1en_snapshot/src/store/propagationStore.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/store/propagationStore.ts	2026-12-27 08:10:45.007510409 +0000
++++ w1patched/frontend/src/store/propagationStore.ts	2026-12-27 14:32:50.527154365 +0000
 @@ -0,0 +1,96 @@
 +// label_ui_kit: one propagation at a time, run outside React so drawing can never hold up the stream or Stop.
 +import { create } from "zustand";
@@ -3887,7 +3889,7 @@ diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/sto
 +  const project = useProjectStore.getState().project;
 +  const { sessionId } = useAnnotationStore.getState();
 +  if (!project || !sessionId || isRunning()) return;
-+  if (!options.objectIds.length) { set({ message: options.untracked.length ? "Nothing is tracked in this SAM session. Click each object once, near where its bar ends, then propagate." : "Nothing to propagate yet: click on an object first." }); return; }
++  if (!options.objectIds.length) { set({ message: options.untracked.length ? "None of these objects is tracked now. Click each one once, then propagate." : "Nothing to propagate yet: click on an object first." }); return; }
 +  const label = project.videos.find(video => video.videoId === project.activeVideoId)?.name ?? project.name;
 +  const run: Run = { projectId: project.projectId, videoId: project.activeVideoId, sessionId, label, controller: new AbortController() };
 +  set({ run, stopping: false, frame: options.start, done: 0, total: 0, message: "Checking what is missing…" });
@@ -3959,7 +3961,7 @@ diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/sto
 +}
 diff -ruN w1en_snapshot/src/store/skipStore.ts w1patched/frontend/src/store/skipStore.ts
 --- w1en_snapshot/src/store/skipStore.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/store/skipStore.ts	2026-12-27 08:10:45.007543624 +0000
++++ w1patched/frontend/src/store/skipStore.ts	2026-12-27 14:32:50.527202371 +0000
 @@ -0,0 +1,56 @@
 +// label_ui_kit: frame ranges left out of the YOLO export. X starts a range, X again ends it; X inside a range removes it.
 +import { create } from "zustand";
@@ -4019,8 +4021,8 @@ diff -ruN w1en_snapshot/src/store/skipStore.ts w1patched/frontend/src/store/skip
 +}
 diff -ruN w1en_snapshot/src/store/trackStore.ts w1patched/frontend/src/store/trackStore.ts
 --- w1en_snapshot/src/store/trackStore.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/store/trackStore.ts	2026-12-27 08:10:45.007522644 +0000
-@@ -0,0 +1,57 @@
++++ w1patched/frontend/src/store/trackStore.ts	2026-12-27 14:32:50.527174031 +0000
+@@ -0,0 +1,61 @@
 +// label_ui_kit: which frames each object has a mask on, as ranges, plus the clicks saved for it.
 +import { create } from "zustand";
 +import { api } from "../api/client";
@@ -4069,6 +4071,10 @@ diff -ruN w1en_snapshot/src/store/trackStore.ts w1patched/frontend/src/store/tra
 +  return Boolean(ranges?.some(([from, to]) => from <= frame && frame <= to));
 +}
 +
++export function hasFrame(ranges: FrameRange[] | undefined, frame: number): boolean {
++  return (ranges ?? []).some(([from, to]) => from <= frame && frame <= to);
++}
++
 +export function countFrames(ranges: FrameRange[] | undefined): number {
 +  return (ranges ?? []).reduce((sum, [from, to]) => sum + to - from + 1, 0);
 +}
@@ -4080,7 +4086,7 @@ diff -ruN w1en_snapshot/src/store/trackStore.ts w1patched/frontend/src/store/tra
 +}
 diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
 --- w1en_snapshot/src/styles.css	2026-12-27 08:10:09.152072782 +0000
-+++ w1patched/frontend/src/styles.css	2026-12-27 08:10:45.007727554 +0000
++++ w1patched/frontend/src/styles.css	2026-12-27 14:32:50.527370801 +0000
 @@ -41,51 +41,6 @@
    overflow: hidden;
  }
@@ -4668,7 +4674,7 @@ diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
 +@media (max-width: 1150px) { .canvas-hud-keys { display: none; } .top-field.find input { width: 120px; } }
 diff -ruN w1en_snapshot/src/types/project.ts w1patched/frontend/src/types/project.ts
 --- w1en_snapshot/src/types/project.ts	2026-12-27 08:10:09.152112490 +0000
-+++ w1patched/frontend/src/types/project.ts	2026-12-27 08:10:45.007596105 +0000
++++ w1patched/frontend/src/types/project.ts	2026-12-27 14:32:50.527257567 +0000
 @@ -7,6 +7,13 @@
    height: number;
    frameCount: number;
@@ -4685,7 +4691,7 @@ diff -ruN w1en_snapshot/src/types/project.ts w1patched/frontend/src/types/projec
  export interface ProjectInfo {
 diff -ruN w1en_snapshot/src/types/sam.ts w1patched/frontend/src/types/sam.ts
 --- w1en_snapshot/src/types/sam.ts	2026-12-27 08:10:09.152118002 +0000
-+++ w1patched/frontend/src/types/sam.ts	2026-12-27 08:10:45.007603926 +0000
++++ w1patched/frontend/src/types/sam.ts	2026-12-27 14:32:50.527269209 +0000
 @@ -8,4 +8,5 @@
    text?: string;
    box?: BoxPrompt;
@@ -4694,7 +4700,7 @@ diff -ruN w1en_snapshot/src/types/sam.ts w1patched/frontend/src/types/sam.ts
  }
 diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/project.ts
 --- w1en_snapshot/src/utils/project.ts	2026-12-27 08:10:09.152148754 +0000
-+++ w1patched/frontend/src/utils/project.ts	2026-12-27 08:10:45.007690793 +0000
++++ w1patched/frontend/src/utils/project.ts	2026-12-27 14:32:50.527328335 +0000
 @@ -5,6 +5,7 @@
  interface RawVideo {
    video_id?: string; name?: string; relative_path?: string;
@@ -4762,7 +4768,7 @@ diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/projec
  export function defaultProjectName(): string {
 diff -ruN w1en_snapshot/src/utils/samSession.ts w1patched/frontend/src/utils/samSession.ts
 --- w1en_snapshot/src/utils/samSession.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/utils/samSession.ts	2026-12-27 08:10:45.007701309 +0000
++++ w1patched/frontend/src/utils/samSession.ts	2026-12-27 14:32:50.527339364 +0000
 @@ -0,0 +1,68 @@
 +import { getProject } from "../api/project";
 +import { invalidateFrameAnnotations } from "../api/annotation";
@@ -4797,7 +4803,7 @@ diff -ruN w1en_snapshot/src/utils/samSession.ts w1patched/frontend/src/utils/sam
 +
 +let searching = false;
 +
-+/** Text or box prompt: SAM finds every match on this frame and restarts its tracking with them. */
++/** Text or box prompt: SAM finds every match on this frame. */
 +export async function findAll(newClass: string) {
 +  const project = useProjectStore.getState().project;
 +  const { frameIndex, box, textPrompt } = useAnnotationStore.getState();
@@ -4834,7 +4840,7 @@ diff -ruN w1en_snapshot/src/utils/samSession.ts w1patched/frontend/src/utils/sam
 +}
 diff -ruN w1en_snapshot/src/utils/say.ts w1patched/frontend/src/utils/say.ts
 --- w1en_snapshot/src/utils/say.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/utils/say.ts	2026-12-27 08:10:45.007714872 +0000
++++ w1patched/frontend/src/utils/say.ts	2026-12-27 14:32:50.527350701 +0000
 @@ -0,0 +1,10 @@
 +/** Show a short message in the status line (and briefly over the video). */
 +export function say(message: string) {

@@ -19,6 +19,7 @@ class Settings:
     sam_evict_frame_outputs: bool = True
     sam_trim_tracker_memory: bool = True
     sam_offload_state_to_cpu: bool = True
+    sam_track_from_masks: bool = True
     sam_debug_logging: bool = False
     sam_gpu_pool: bool = True
     sam_gpu_devices: str = ''
@@ -55,6 +56,7 @@ def get_settings() -> Settings:
         sam_evict_frame_outputs=os.getenv("SAM_EVICT_FRAME_OUTPUTS", "true").lower() == "true",
         sam_trim_tracker_memory=os.getenv("SAM_TRIM_TRACKER_MEMORY", "true").lower() == "true",
         sam_offload_state_to_cpu=os.getenv("SAM_OFFLOAD_STATE_TO_CPU", "true").lower() == "true",
+        sam_track_from_masks=os.getenv("SAM_TRACK_FROM_MASKS", "true").lower() == "true",
         sam_backend=os.getenv("SAM_BACKEND", "mock"),
         sam_precision=os.getenv("SAM_PRECISION", "bfloat16"),
         sam_device=os.getenv("SAM_DEVICE", os.getenv("SAM_CUDA_DEVICE", "cuda:0")),

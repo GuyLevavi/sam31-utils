@@ -183,7 +183,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
       <label className="top-field" title="Class given to the next objects you click on. SAM ignores it.">New objects
         <ClassSelect value={newClass} label="Class of new objects" onPick={setNewClass} />
       </label>
-      <div className="top-field find" title="Finds every match on this frame and restarts SAM's tracking with them">
+      <div className="top-field find" title="Finds every match on this frame">
         <input className="top-text-prompt" aria-label="Text prompt" value={state.textPrompt} onChange={(e) => state.setTextPrompt(e.target.value)} placeholder="Find all by text (T)"
           onKeyDown={(e) => {
             if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); void findAll(newClass); }
@@ -195,7 +195,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
         <ul>
           <li><b>Clicks</b> are for one object at a time, and every click runs at once. Left click adds to the selected object, right click makes a new one, Shift+click cuts away. Click a point again to remove it, Ctrl+Z undoes the last one.</li>
           <li>Scroll over the video to switch between objects; Shift+scroll steps frames, Ctrl+scroll zooms, middle-drag moves the picture.</li>
-          <li><b>Text or a box</b> means "find every one of these" on this frame, and <b>restarts SAM's tracking</b>: earlier objects keep their masks but stop propagating until you click on them again.</li>
+          <li><b>Text or a box</b> means "find every one of these" on this frame. Each match becomes a new object, also one you had already labeled.</li>
           <li>Objects found by text get the class picked under <b>New objects</b>, unless the text is itself one of the classes.</li>
           <li>So start with text or a box if you want one, propagate, then add single objects by clicking.</li>
         </ul>

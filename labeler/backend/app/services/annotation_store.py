@@ -14,6 +14,7 @@ from app.utils.paths import video_dir
 
 
 EMPTY, STALE, LOST, REFILLED = 1, 2, 3, 4  # track_state values, see annotation_database.py
+LEAD_IN = 6  # frames SAM's mask memory spans
 
 
 def utc_now() -> str:
@@ -179,6 +180,41 @@ class AnnotationStore:
         with self._database(project_id, video_id) as db:
             return {object_id: {f for (f,) in db.execute('SELECT frame FROM track_state WHERE object_id=? AND state=?', (object_id, LOST))}
                     for object_id in object_ids}
+
+    @serialized
+    def anchors(self, project_id: str, video_id: str | None = None) -> dict[int, list[int]]:
+        """Per object that can be tracked from its saved masks: the frames set by hand (clicked, drawn, detected), else its first mask."""
+        with self._database(project_id, video_id) as db:
+            keys: dict[int, list[int]] = {}
+            for object_id, frame in db.execute('SELECT k.object_id,k.frame FROM keyframes k JOIN frames f ON f.frame=k.frame AND f.object_id=k.object_id ORDER BY k.frame'):
+                keys.setdefault(object_id, []).append(frame)
+            first = db.execute(f'''SELECT f.object_id,MIN(f.frame) FROM frames f LEFT JOIN track_state t ON t.object_id=f.object_id AND t.frame=f.frame
+                WHERE t.state IS NULL OR t.state NOT IN ({STALE},{LOST}) GROUP BY f.object_id''').fetchall()
+            known = {object_id for (object_id,) in db.execute('SELECT id FROM objects')}
+        return {object_id: keys.get(object_id, [frame]) for object_id, frame in first if object_id in known}
+
+    @serialized
+    def seed_masks(self, project_id: str, object_ids: list[int], start: int, step: int, video_id: str | None = None) -> dict[int, dict[int, str]]:
+        """Masks a pass starting at `start` can begin from, per object: frame -> file. The nearest up-to-date one behind it and
+        up to LEAD_IN frames further back, so that SAM sees the object move first, but never past a mask set by hand."""
+        root = self.project_dir(project_id)
+        out: dict[int, dict[int, str]] = {}
+        with self._database(project_id, video_id) as db:
+            for object_id in object_ids:
+                hand = {f for (f,) in db.execute('SELECT frame FROM keyframes WHERE object_id=?', (object_id,))}
+                rows = db.execute(f'''SELECT f.frame,f.data FROM frames f LEFT JOIN track_state t ON t.object_id=f.object_id AND t.frame=f.frame
+                    WHERE f.object_id=? AND (f.frame-?)*?<0 AND (t.state IS NULL OR t.state NOT IN ({STALE},{LOST}))
+                    ORDER BY f.frame*? DESC LIMIT ?''', (object_id, start, step, step, LEAD_IN + 1)).fetchall()
+                seeds: dict[int, str] = {}
+                for frame, data in rows:
+                    if seeds and abs(frame - next(iter(seeds))) > LEAD_IN:
+                        break
+                    seeds[frame] = str(root / json.loads(data)['mask_path'])
+                    if frame in hand:
+                        break
+                if seeds:
+                    out[object_id] = seeds
+        return out
 
     @serialized
     def is_lost(self, project_id: str, object_id: int, frame_index: int, video_id: str | None = None) -> bool:

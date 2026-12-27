@@ -46,6 +46,10 @@ export function inRanges(ranges: FrameRange[] | undefined, frame: number): boole
   return Boolean(ranges?.some(([from, to]) => from <= frame && frame <= to));
 }
 
+export function hasFrame(ranges: FrameRange[] | undefined, frame: number): boolean {
+  return (ranges ?? []).some(([from, to]) => from <= frame && frame <= to);
+}
+
 export function countFrames(ranges: FrameRange[] | undefined): number {
   return (ranges ?? []).reduce((sum, [from, to]) => sum + to - from + 1, 0);
 }

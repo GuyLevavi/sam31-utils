@@ -160,8 +160,8 @@ export default function Dock() {
                 <li><b>Solid</b>: the object has a mask. <b>Striped</b>: the mask is out of date because you clicked on an earlier frame since; Propagate redoes it. <b>Thin grey line</b>: SAM looked and did not find it. <b>Blank</b>: not done yet. <b>Diamond</b>: a frame you clicked on or drew.</li>
                 <li>Click a row to select the object and jump to that frame; drag to scrub.</li>
                 <li><b>Ctrl+wheel</b> zooms the timeline, <b>Shift+wheel</b> moves it. Drag the top edge for more rows.</li>
-                <li>A green dot means the object is tracked in this SAM session, so Propagate includes it. To track one again, select it and click on it in the video.</li>
-                <li>Unlink stops tracking an object but keeps its masks. The bin deletes it with all its masks.</li>
+                <li>A green dot means Propagate includes the object. Every object with masks has one, also after a break or a restart. There is no limit of 16 objects.</li>
+                <li>Unlink leaves an object out of Propagate but keeps its masks; click on it in the video to include it again. The bin deletes it with all its masks.</li>
                 <li>The class applies to all frames of the object. SAM ignores it. <b>Shift+1</b> … sets it for the selected object.</li>
                 <li><b>Lost at an RGB/IR switch</b> (thin grey line): keep the object selected, go to the first frame where you see it again, click it and propagate. It keeps its number, starts afresh from that click, and frames missed just before the click are filled in backwards.</li>
                 <li><b>Red hatching</b>: skipped frames (<b>X</b>). They keep their masks but are left out of the YOLO export.</li>

@@ -2,7 +2,7 @@ import shutil
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.api.sam import forget_prompts
+from app.api.sam import forget_prompts, still_tracked, undo_correction
 from app.api.deps import account_store, annotation_store, sam_service, settings, video_service, export_jobs
 from app.schemas.annotation import ObjectUpdate, TrackedObjectCreate
 from app.schemas.project import ProjectCreate, ProjectRename, ProjectTransfer, ProjectPermanentDelete
@@ -183,12 +183,16 @@ def remove_object_from_session(
 
 @router.delete("/{project_id}/objects/{object_id}/clicks/{frame_index}")
 def forget_click(project_id: str, object_id: int, frame_index: int, video_id: str | None = Query(default=None), session_id: str | None = Query(default=None)) -> dict:
-    """label_ui_kit: undo the clicks on one frame. SAM cannot forget a single frame, so the object leaves the session;
-    the page then sends its other clicks again (retrack)."""
-    if session_id:
+    """label_ui_kit: undo the clicks on one frame. Without tracking from masks SAM cannot forget a single frame, so the
+    object leaves the session and the page sends its other clicks again (retrack)."""
+    resolved_video_id = video_service.active_video_id(project_id, video_id)
+    from_masks = sam_service.tracks_from_masks()
+    if session_id and not from_masks:
         remove_object_from_session(project_id, object_id, session_id, video_id)
-    annotation_store.forget_click(project_id, object_id, frame_index, video_service.active_video_id(project_id, video_id))
-    return {"ok": True}
+    annotation_store.forget_click(project_id, object_id, frame_index, resolved_video_id)
+    if from_masks:
+        undo_correction(project_id, resolved_video_id, object_id, frame_index)
+    return {"ok": True, "from_masks": from_masks, "tracked": still_tracked(project_id, session_id, resolved_video_id, object_id)}
 
 
 @router.delete("/{project_id}/objects/{object_id}")

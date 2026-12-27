@@ -371,6 +371,13 @@ class SAMPool(SAMService):
             return self._rpc(lease, 'propagate_in_video', project_id, lease.native_id, object_ids,
                              start_frame, end_frame, direction, video_id, on_frame=on_frame, should_cancel=should_cancel)
 
+    def track_from_masks(self, project_id, session_id, groups, start, end, on_frame=None, should_cancel=None):
+        if not self._pooled():
+            return super().track_from_masks(project_id, session_id, groups, start, end, on_frame, should_cancel)
+        with self._operation(project_id, session_id) as lease:
+            return self._rpc(lease, 'track_from_masks', project_id, lease.native_id, groups, start, end,
+                             on_frame=on_frame, should_cancel=should_cancel)
+
     def remove_object(self, project_id, session_id, object_id):
         if not self._pooled():
             return super().remove_object(project_id, session_id, object_id)

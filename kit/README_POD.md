@@ -55,23 +55,33 @@ black marks = frames you clicked on. Drag the top edge to give it more room; `F2
 
 **Propagate (`G`, again to stop)** only tracks what is missing or striped:
 - A new object is tracked on its own; the others are not run again. After Stop it continues where it stopped.
-- Click on a bad frame and the masks after it turn striped; Propagate redoes those, up to the next frame you clicked on.
+- Click on a bad frame to correct its mask: left click adds, Shift+click cuts away, also as the first click there. The masks
+  after it turn striped; Propagate redoes those, up to the next frame you clicked on. `Ctrl+Z` brings the old mask back.
 - **Lost object** (for example after an RGB/IR switch): go to a frame where you see it, keep it selected and left click it.
   It keeps its number, its tracker starts again from that click, and Propagate fills forward and also back to where it was
   lost. A click on an object that still has a mask corrects the mask as before.
 - Frames you clicked on, drew or locked are never overwritten. A mask you delete counts as missing and is filled again.
 - **Redo** tracks the range again even where masks exist. `Shift+G` runs the selected object only.
-- After a session is released (10 idle minutes, restart) dots turn grey: click each object once near where its bar ends.
+- After a break or restart just propagate: every object with masks carries on from them. **Unlink** leaves one out.
 
 **Skip frames (`X`):** press it on the first bad frame and again on the last one (`Esc` cancels); on a skipped frame it
 removes that range. Masks stay and tracking still runs through; only the YOLO export leaves these frames out.
 
-**Text / box** (`T` / `Q`) finds *every* match on this frame and **restarts SAM tracking**: earlier objects keep their
-masks but stop propagating until you click on them again. So use text first, propagate, then add single objects by click.
+**Text / box** (`T` / `Q`) finds *every* match on this frame. Each becomes a new object, also one you had already labeled.
 
-**Memory:** SAM keeps image features for every clicked object on every propagated frame in RAM (by calculation about
-10 GB per object per 900 frames). v8 drops what tracking no longer reads (`SAM_TRIM_TRACKER_MEMORY=false` turns it off) and, as
-since v7, the full-size masks on the GPU (`SAM_EVICT_FRAME_OUTPUTS`).
+**Many objects and memory (v10):** propagation starts from the saved masks and follows all objects together, so there is no
+limit of 16 and 16 objects cost little more than one. It goes fastest when the objects were clicked on the same frame. SAM
+keeps only the last 16 frames, so memory does not grow with the length of the clip. `SAM_TRACK_FROM_MASKS=false` goes back to
+SAM's own session tracking (at most 16 objects, all lost when the session ends).
+
+**As a Run:ai training job (full GPU, no VS Code):** stop the labeler in the workspace, then submit a job with the same image
+and volumes and this command (`<kit>` as an absolute path):
+```bash
+bash <kit>/scripts/start_job.sh
+```
+It checks the mounts, runs the labeler until you delete the job, starts it again if it crashes, and logs GPU and RAM use once
+a minute to `run/` in the data folder. From your PC: `runai training standard port-forward <job> --port 8010:8010`. Ask for a
+non-preemptible job if you can, or the cluster may stop it while you label.
 
 **No frame copies (torchcodec):** with torchcodec in the SAM venv, frames are decoded from the source video when needed,
 so keep the file in place. Otherwise videos are converted to JPEG frames (`LABEL_UI_FRAME_SOURCE=jpeg` forces that).

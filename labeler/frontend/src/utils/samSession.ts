@@ -31,7 +31,7 @@ export function ensureSession(projectId: string, videoId?: string): Promise<stri
 
 let searching = false;
 
-/** Text or box prompt: SAM finds every match on this frame and restarts its tracking with them. */
+/** Text or box prompt: SAM finds every match on this frame. */
 export async function findAll(newClass: string) {
   const project = useProjectStore.getState().project;
   const { frameIndex, box, textPrompt } = useAnnotationStore.getState();
