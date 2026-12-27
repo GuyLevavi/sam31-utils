@@ -8,6 +8,7 @@ import re
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.classes import yolo_classes
 from app.api import annotations, auth, exports, podfs, projects, sam, videos
 from app.api.deps import sam_service, account_store, video_service, export_jobs
 from app.config import get_settings
@@ -92,6 +93,7 @@ def health() -> dict:
         "sam_device": sam_service.device_name(),
         "sam_devices": sam_service.available_devices(),
         "sam_fallback_error": sam_service.fallback_error(),
+        "classes": yolo_classes(),
     }
 
 

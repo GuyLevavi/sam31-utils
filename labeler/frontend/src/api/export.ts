@@ -8,12 +8,12 @@ export interface ExportJob {
   status: "queued" | "running" | "completed" | "failed" | "cancelled";
   progress: number;
   stage: string;
-  download_url?: string | null; pod_path?: string | null;
+  download_url?: string | null; pod_path?: string | null; summary?: string | null;
   error?: string | null;
 }
 
-export async function exportProject(projectId: string, format: string, videoId?: string) {
-  const { data } = await api.post<ExportJob>(`/projects/${projectId}/export`, { format, video_id: videoId });
+export async function exportProject(projectId: string, format: string, videoId?: string, stride?: number) {
+  const { data } = await api.post<ExportJob>(`/projects/${projectId}/export`, { format, video_id: videoId, stride });
   return data;
 }
 

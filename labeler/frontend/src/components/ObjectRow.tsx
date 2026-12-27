@@ -1,8 +1,9 @@
 import { Eye, EyeOff, Link2Off, Trash2 } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { deleteObject, removeObjectFromSession, updateObject } from "../api/project";
 import { useAnnotationStore } from "../store/annotationStore";
+import { setObjectClass } from "../store/classStore";
 import { isRunning } from "../store/propagationStore";
 import { useProjectStore } from "../store/projectStore";
 import { countFrames, inRanges, type FrameRange, type Track } from "../store/trackStore";
@@ -10,6 +11,7 @@ import type { TrackedObject } from "../types/annotation";
 import { rgb } from "../utils/color";
 import { normalizeObject } from "../utils/project";
 import { requestError, say } from "../utils/say";
+import ClassSelect from "./ClassSelect";
 import type { TimeView } from "./Dock";
 
 interface Props {
@@ -21,12 +23,10 @@ interface Props {
 const LANE_HEIGHT = 26;
 
 function ObjectRow({ object, index, selected, tracked, track, view, width, frameCount, onScrub, frameAt }: Props) {
-  const [name, setName] = useState(object.category);
   const row = useRef<HTMLDivElement>(null);
   const lane = useRef<HTMLCanvasElement>(null);
   const pending = object.objectId < 0;
 
-  useEffect(() => setName(object.category), [object.category]);
   useEffect(() => { if (selected) row.current?.scrollIntoView({ block: "nearest" }); }, [selected]);
   useEffect(() => { if (lane.current) draw(lane.current, width, object.color, track, view); }, [width, object.color, track, view]);
 
@@ -68,7 +68,6 @@ function ObjectRow({ object, index, selected, tracked, track, view, width, frame
     } catch (error) { say(requestError(error)); }
   }
 
-  const commit = () => { const value = name.trim(); if (value && value !== object.category) void patch({ category: value }); else setName(object.category); };
   const describe = (frame: number) => `Frame ${frame}: ${inRanges(track?.stale, frame) ? "out of date" : track?.keys.includes(frame) ? "clicked or drawn here" : inRanges(track?.masks, frame) ? "has a mask" : inRanges(track?.empty, frame) ? "not found by SAM" : "not done yet"}`;
   const done = countFrames(track?.masks) + countFrames(track?.empty) - countFrames(track?.stale);
 
@@ -78,8 +77,7 @@ function ObjectRow({ object, index, selected, tracked, track, view, width, frame
         <span className="swatch" style={{ background: rgb(object.color) }} />
         <span className="dock-id" title={index < 9 ? `Key ${index + 1} selects it` : undefined}>{pending ? "…" : `#${object.objectId}`}</span>
         <span className={`dock-dot ${tracked ? "on" : ""}`} title={tracked ? "Tracked: Propagate includes it" : "Not tracked now: select it and click on it in the video to track it again"} />
-        <input aria-label={`Object ${object.objectId} class`} value={name} disabled={pending} onChange={(event) => setName(event.target.value)} onBlur={commit}
-          onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") { setName(object.category); event.currentTarget.blur(); } }} />
+        <ClassSelect value={object.category} label={`Object ${object.objectId} class`} title="Class on all its frames (Shift+1 … for the selected object)" onPick={(category) => void setObjectClass(object.objectId, category)} />
         <span className="dock-done" title={`${done} of ${frameCount} frames are up to date`}>{Math.floor((done / Math.max(1, frameCount)) * 100)}%</span>
         <button title="Show or hide (H)" disabled={pending} onClick={(event) => { event.stopPropagation(); void patch({ visible: !object.visible }); }}>{object.visible ? <Eye size={14} /> : <EyeOff size={14} />}</button>
         <button title="Stop tracking it (masks are kept)" disabled={!tracked} onClick={(event) => { event.stopPropagation(); void unlink(); }}><Link2Off size={14} /></button>

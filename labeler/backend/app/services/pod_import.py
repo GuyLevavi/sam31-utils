@@ -337,6 +337,7 @@ def remove_video(service, sam_service, project_id: str, video_id: str) -> dict:
 
 
 LABEL_STATUSES = ("todo", "in_progress", "done")
+SPLITS = ("train", "val")
 
 
 def video_stats(service, annotation_store, project_id: str) -> dict:
@@ -355,6 +356,7 @@ def video_stats(service, annotation_store, project_id: str) -> dict:
         if status not in LABEL_STATUSES:
             status = "in_progress" if counts["annotated_frames"] else "todo"
         stats[video_id] = {**counts, "frame_count": video.get("frame_count") or 0, "label_status": status,
+                           "split": video.get("split") if video.get("split") in SPLITS else "train",
                            "label_status_manual": video.get("label_status") in LABEL_STATUSES}
     return stats
 
@@ -371,5 +373,19 @@ def set_label_status(service, project_id: str, video_id: str, status: str | None
             video.pop("label_status", None)
         else:
             video["label_status"] = status
+        service.save_project(project_id, project)
+    return video
+
+
+def set_split(service, project_id: str, video_id: str, split: str | None) -> dict:
+    """Which half of the YOLO dataset the clip belongs to."""
+    if split not in SPLITS:
+        raise ValueError(f"split must be one of {SPLITS}")
+    with _lock:
+        project = service.load_project(project_id)
+        video = next((v for v in project.get("videos", []) if v.get("video_id") == video_id), None)
+        if video is None:
+            raise KeyError(video_id)
+        video["split"] = split
         service.save_project(project_id, project)
     return video

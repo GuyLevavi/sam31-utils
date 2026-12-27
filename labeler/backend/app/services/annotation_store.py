@@ -13,7 +13,8 @@ from app.utils.project_registry import project_root
 from app.utils.paths import video_dir
 
 
-EMPTY, STALE = 1, 2  # track_state values
+EMPTY, STALE, LOST, REFILLED = 1, 2, 3, 4  # track_state values, see annotation_database.py
+LEAD_IN = 6  # frames SAM's mask memory spans
 
 
 def utc_now() -> str:
@@ -145,7 +146,8 @@ class AnnotationStore:
             out = {object_id: {'masks': [], 'empty': [], 'stale': [], 'keys': [], 'points': {}} for (object_id,) in db.execute('SELECT id FROM objects')}
             for name, query in (('masks', 'SELECT object_id,frame FROM frames'), ('keys', 'SELECT object_id,frame FROM keyframes'),
                                 ('empty', f'SELECT object_id,frame FROM track_state WHERE state={EMPTY}'),
-                                ('stale', f'SELECT object_id,frame FROM track_state WHERE state={STALE}')):
+                                ('stale', f'''SELECT t.object_id,t.frame FROM track_state t WHERE t.state={STALE} OR (t.state={LOST}
+                                    AND EXISTS (SELECT 1 FROM frames f WHERE f.object_id=t.object_id AND f.frame=t.frame))''')):
                 for object_id, frame in db.execute(query):
                     if object_id in out:
                         out[object_id][name].append(frame)
@@ -168,9 +170,80 @@ class AnnotationStore:
                     done |= {f for (f,) in db.execute('SELECT frame FROM frames WHERE object_id=?', (object_id,))}
                     state = dict(db.execute('SELECT frame,state FROM track_state WHERE object_id=?', (object_id,)).fetchall())
                     done |= {f for f, value in state.items() if value == EMPTY}
-                    done -= {f for f, value in state.items() if value == STALE}
+                    done -= {f for f, value in state.items() if value in (STALE, LOST)}
                 need[object_id] = {f for f in range(start, end + 1) if f not in done}
         return need
+
+    @serialized
+    def frames_to_refill(self, project_id: str, object_ids: list[int], video_id: str | None = None) -> dict[int, set[int]]:
+        """Frames where SAM had lost the object before it was clicked again: they are tracked back from that click."""
+        with self._database(project_id, video_id) as db:
+            return {object_id: {f for (f,) in db.execute('SELECT frame FROM track_state WHERE object_id=? AND state=?', (object_id, LOST))}
+                    for object_id in object_ids}
+
+    @serialized
+    def anchors(self, project_id: str, video_id: str | None = None) -> dict[int, list[int]]:
+        """Per object that can be tracked from its saved masks: the frames set by hand (clicked, drawn, detected), else its first mask."""
+        with self._database(project_id, video_id) as db:
+            keys: dict[int, list[int]] = {}
+            for object_id, frame in db.execute('SELECT k.object_id,k.frame FROM keyframes k JOIN frames f ON f.frame=k.frame AND f.object_id=k.object_id ORDER BY k.frame'):
+                keys.setdefault(object_id, []).append(frame)
+            first = db.execute(f'''SELECT f.object_id,MIN(f.frame) FROM frames f LEFT JOIN track_state t ON t.object_id=f.object_id AND t.frame=f.frame
+                WHERE t.state IS NULL OR t.state NOT IN ({STALE},{LOST}) GROUP BY f.object_id''').fetchall()
+            known = {object_id for (object_id,) in db.execute('SELECT id FROM objects')}
+        return {object_id: keys.get(object_id, [frame]) for object_id, frame in first if object_id in known}
+
+    @serialized
+    def seed_masks(self, project_id: str, object_ids: list[int], start: int, step: int, video_id: str | None = None) -> dict[int, dict[int, str]]:
+        """Masks a pass starting at `start` can begin from, per object: frame -> file. The nearest up-to-date one behind it and
+        up to LEAD_IN frames further back, so that SAM sees the object move first, but never past a mask set by hand."""
+        root = self.project_dir(project_id)
+        out: dict[int, dict[int, str]] = {}
+        with self._database(project_id, video_id) as db:
+            for object_id in object_ids:
+                hand = {f for (f,) in db.execute('SELECT frame FROM keyframes WHERE object_id=?', (object_id,))}
+                rows = db.execute(f'''SELECT f.frame,f.data FROM frames f LEFT JOIN track_state t ON t.object_id=f.object_id AND t.frame=f.frame
+                    WHERE f.object_id=? AND (f.frame-?)*?<0 AND (t.state IS NULL OR t.state NOT IN ({STALE},{LOST}))
+                    ORDER BY f.frame*? DESC LIMIT ?''', (object_id, start, step, step, LEAD_IN + 1)).fetchall()
+                seeds: dict[int, str] = {}
+                for frame, data in rows:
+                    if seeds and abs(frame - next(iter(seeds))) > LEAD_IN:
+                        break
+                    seeds[frame] = str(root / json.loads(data)['mask_path'])
+                    if frame in hand:
+                        break
+                if seeds:
+                    out[object_id] = seeds
+        return out
+
+    @serialized
+    def is_lost(self, project_id: str, object_id: int, frame_index: int, video_id: str | None = None) -> bool:
+        """SAM tracked the object through this frame and did not find it."""
+        with self._database(project_id, video_id) as db:
+            row = db.execute('SELECT state FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index)).fetchone()
+            has_mask = db.execute('SELECT 1 FROM frames WHERE object_id=? AND frame=?', (object_id, frame_index)).fetchone()
+        return bool(row and row[0] in (EMPTY, LOST) and not has_mask)
+
+    @serialized
+    def skip_ranges(self, project_id: str, video_id: str | None = None) -> list[list[int]]:
+        """Frame ranges (inclusive) left out of the YOLO export. Their masks are kept."""
+        with self._database(project_id, video_id) as db:
+            row = db.execute("SELECT data FROM metadata WHERE key='skip_ranges'").fetchone()
+        return json.loads(row[0]) if row else []
+
+    @serialized
+    def set_skip_ranges(self, project_id: str, ranges: list[tuple[int, int]], frame_count: int, video_id: str | None = None) -> list[list[int]]:
+        merged: list[list[int]] = []
+        for low, high in sorted((max(0, min(pair)), min(frame_count - 1, max(pair))) for pair in ranges):
+            if low > high:
+                continue
+            if merged and low <= merged[-1][1] + 1:
+                merged[-1][1] = max(merged[-1][1], high)
+            else:
+                merged.append([low, high])
+        with self._database(project_id, video_id) as db:
+            db.execute("INSERT OR REPLACE INTO metadata VALUES ('skip_ranges',?)", (database.dump(merged),))
+        return merged
 
     @staticmethod
     def _protected(db, object_id: int) -> set[int]:
@@ -184,11 +257,23 @@ class AnnotationStore:
             db.execute('BEGIN IMMEDIATE')
             db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index))
             protected = self._protected(db, object_id)
+            self._mark_lost_before(db, object_id, frame_index, protected)
             for low, high in self._tracked_from(db, object_id, frame_index):
-                db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND state=?', (object_id, low, high, EMPTY))
+                db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND state<>?', (object_id, low, high, STALE))
                 rows = [(object_id, f, STALE, frame_index) for (f,) in db.execute(
                     'SELECT frame FROM frames WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high)) if f not in protected]
                 db.executemany('INSERT OR IGNORE INTO track_state VALUES (?,?,?,?)', rows)
+
+    @staticmethod
+    def _mark_lost_before(db, object_id: int, frame_index: int, protected: set[int]) -> None:
+        """SAM lost the object some frames before this click (an RGB/IR switch, say): have those tracked back from it."""
+        state = {f: (value, origin) for f, value, origin in db.execute(
+            'SELECT frame,state,origin FROM track_state WHERE object_id=? AND frame<?', (object_id, frame_index))}
+        lost, frame = [], frame_index - 1
+        while frame not in protected and frame in state and (state[frame][0] in (EMPTY, LOST) or state[frame] == (REFILLED, frame_index)):
+            lost.append((object_id, frame, LOST, frame_index))
+            frame -= 1
+        db.executemany('INSERT OR REPLACE INTO track_state VALUES (?,?,?,?)', lost)
 
     @staticmethod
     def _tracked_from(db, object_id: int, frame_index: int) -> list[tuple[int, int]]:
@@ -217,6 +302,10 @@ class AnnotationStore:
                           if f not in stale and f not in protected]
                 db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND (origin=? OR state=?)', (object_id, low, high, frame_index, EMPTY))
                 db.executemany('INSERT OR REPLACE INTO track_state VALUES (?,?,?,NULL)', [(object_id, f, STALE) for f in redone])
+            # what was tracked back from this click goes with it: still lost where nothing was found, out of date where it was
+            db.execute('''UPDATE track_state SET origin=NULL, state=CASE WHEN EXISTS (SELECT 1 FROM frames f WHERE f.object_id=track_state.object_id
+                AND f.frame=track_state.frame) THEN ? ELSE ? END WHERE object_id=? AND origin=? AND state IN (?,?)''',
+                       (STALE, EMPTY, object_id, frame_index, LOST, REFILLED))
             for table in ('frames', 'keyframes', 'track_state'):
                 db.execute(f'DELETE FROM {table} WHERE object_id=? AND frame=?', (object_id, frame_index))
             for prompt_id, text in db.execute('SELECT id,data FROM prompts').fetchall():
@@ -238,7 +327,8 @@ class AnnotationStore:
                 object_id = int(annotation['object_id'])
                 if object_id in known:
                     db.execute('INSERT OR REPLACE INTO frames VALUES (?,?,?)', (frame_index, object_id, database.dump({**annotation, 'locked': False})))
-                    db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index))
+                    db.execute('DELETE FROM track_state WHERE object_id=? AND frame=? AND state<>?', (object_id, frame_index, LOST))
+                    db.execute('UPDATE track_state SET state=? WHERE object_id=? AND frame=?', (REFILLED, object_id, frame_index))
             for object_id in absent:
                 if object_id not in known:
                     continue

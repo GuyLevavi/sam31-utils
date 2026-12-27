@@ -4,16 +4,17 @@
 import { create } from "zustand";
 import { invalidateFrameAnnotations, invalidateVideoAnnotations } from "../api/annotation";
 import { deleteObject, forgetClicks } from "../api/project";
-import { segmentFrame } from "../api/sam";
+import { getVideoSession, segmentFrame } from "../api/sam";
 import type { PointPrompt, TrackedObject } from "../types/annotation";
 import type { ProjectInfo } from "../types/project";
 import { isCurrentProject, normalizeObject } from "../utils/project";
 import { ensureSession } from "../utils/samSession";
 import { requestError, say } from "../utils/say";
 import { useAnnotationStore } from "./annotationStore";
+import { setObjectClass } from "./classStore";
 import { useProjectStore } from "./projectStore";
 import { isRunning, usePropagationStore } from "./propagationStore";
-import { countFrames, loadTracks, useTrackStore } from "./trackStore";
+import { countFrames, hasFrame, loadTracks, useTrackStore } from "./trackStore";
 
 type PointSets = Record<number, Record<number, PointPrompt[]>>;  // object -> frame -> points
 interface Job { objectId: number; frameIndex: number; scope?: string }
@@ -55,8 +56,8 @@ export function addClick(target: "current" | "new", point: PointPrompt) {
     objectId = addTemporaryObject(frameIndex);
   }
   const existing = useClickStore.getState().points[objectId]?.[frameIndex] ?? [];
-  if (point.label !== 1 && !existing.length && !useAnnotationStore.getState().sessionObjectIds.includes(objectId)) {
-    say("This object is not tracked right now. Click on it (positive point) first.");
+  if (point.label !== 1 && !existing.length && !hasFrame(useTrackStore.getState().tracks[objectId]?.masks, frameIndex)) {
+    say("This object has no mask on this frame to cut from. Click on it (positive point) first.");
     return;
   }
   usePropagationStore.setState({ message: "" });
@@ -98,7 +99,7 @@ function addTemporaryObject(frameIndex: number): number {
   const id = nextTemporary;
   nextTemporary -= 1;
   const store = useProjectStore.getState();
-  const object: TrackedObject = { objectId: id, trackId: id, category: useClickStore.getState().newClass.trim() || "new object", color: [255, 190, 11], visible: true, locked: false, createdFrame: frameIndex };
+  const object: TrackedObject = { objectId: id, trackId: id, category: useClickStore.getState().newClass || NEW_OBJECT, color: [255, 190, 11], visible: true, locked: false, createdFrame: frameIndex };
   useProjectStore.setState({ objects: [...store.objects, object], selectedObjectId: id });
   return id;
 }
@@ -136,6 +137,7 @@ async function pump() {
         if (!isCurrentProject(project.projectId, project.activeVideoId)) continue;
         revert(job);
         say(requestError(error));
+        await syncSessionObjects(project.projectId, project.activeVideoId);
       }
     }
   } finally {
@@ -146,16 +148,30 @@ async function pump() {
   window.dispatchEvent(new Event("video-stats-changed"));
 }
 
+/** A failed click can leave the object out of the SAM session (it was being restarted): show what is really tracked. */
+async function syncSessionObjects(projectId: string, videoId?: string) {
+  try {
+    const { session } = await getVideoSession(projectId, videoId);
+    const store = useAnnotationStore.getState();
+    if (!session || session.session_id !== store.sessionId || !isCurrentProject(projectId, videoId)) return;
+    store.resetSessionObjects();
+    store.addSessionObjectIds(session.object_ids);
+  } catch { /* the session poll catches up */ }
+}
+
 async function segment(projectId: string, videoId: string | undefined, job: Job, points: PointPrompt[]) {
   const sessionId = await ensureSession(projectId, videoId);
   const isNew = job.objectId < 0;
+  const sentClass = isNew ? chosenClass(job.objectId) : undefined;
   const response = await segmentFrame(projectId, { session_id: sessionId, frame_index: job.frameIndex, points,
-    object_id: isNew ? undefined : job.objectId, category: isNew ? useClickStore.getState().newClass.trim() || undefined : undefined }, videoId);
+    object_id: isNew ? undefined : job.objectId, category: sentClass }, videoId);
   if (!isCurrentProject(projectId, videoId)) return;
   const [key, result] = Object.entries<any>(response.objects)[0]; // eslint-disable-line @typescript-eslint/no-explicit-any
   const objectId = Number(key);
+  const lateClass = isNew ? chosenClass(job.objectId) : undefined;  // picked while SAM was working
   if (isNew) adopt(job.objectId, objectId);
   upsertObject(normalizeObject(result.object), isNew ? job.objectId : objectId);
+  if (lateClass && lateClass !== sentClass) await setObjectClass(objectId, lateClass);
   confirmed = withPoints(confirmed, objectId, job.frameIndex, points);
   const store = useAnnotationStore.getState();
   store.addSessionObjectIds([objectId]);
@@ -163,7 +179,8 @@ async function segment(projectId: string, videoId: string | undefined, job: Job,
   store.refreshOverlay();
 }
 
-/** The last click on a frame was removed. SAM cannot forget one frame, so the object is prompted again from its other clicks. */
+/** The last click on a frame was removed. A mask tracked there before the clicks comes back.
+ *  When SAM's session does the tracking it cannot forget one frame, so the object is prompted again from its other clicks. */
 async function clearFrame(projectId: string, videoId: string | undefined, job: Job) {
   if (job.objectId < 0) { dropObject(job.objectId); return; }
   const { sessionId, sessionObjectIds } = useAnnotationStore.getState();
@@ -175,18 +192,26 @@ async function clearFrame(projectId: string, videoId: string | undefined, job: J
     say("Click undone; its object was removed.");
   } else {
     const tracked = sessionId !== undefined && sessionObjectIds.includes(job.objectId);
-    await forgetClicks(projectId, job.objectId, job.frameIndex, videoId, tracked ? sessionId : undefined);
-    useAnnotationStore.getState().removeSessionObjectId(job.objectId);
-    if (tracked) for (const [frame, points] of others) {
+    const left = await forgetClicks(projectId, job.objectId, job.frameIndex, videoId, tracked ? sessionId : undefined);
+    if (!left.tracked) useAnnotationStore.getState().removeSessionObjectId(job.objectId);
+    if (tracked && !left.from_masks) for (const [frame, points] of others) {
       await segmentFrame(projectId, { session_id: sessionId, frame_index: Number(frame), object_id: job.objectId, points, retrack: true }, videoId);
       useAnnotationStore.getState().addSessionObjectIds([job.objectId]);
     }
-    say(others.length ? "Click removed. Propagate (G) to fill this frame again." : `Click removed. Object #${job.objectId} is no longer tracked; click on it to track it again.`);
+    say(others.length || left.tracked ? "Click removed. Propagate (G) if this frame needs filling again." : `Click removed. Object #${job.objectId} is no longer tracked; click on it to track it again.`);
   }
   if (isCurrentProject(projectId, videoId)) {
     invalidateVideoAnnotations(projectId, videoId);
     useAnnotationStore.getState().refreshOverlay();
   }
+}
+
+const NEW_OBJECT = "new object";
+
+/** Class picked for an object SAM has not returned yet. */
+function chosenClass(objectId: number): string | undefined {
+  const category = useProjectStore.getState().objects.find(item => item.objectId === objectId)?.category;
+  return category === NEW_OBJECT ? undefined : category;
 }
 
 function adopt(temporary: number, objectId: number) {

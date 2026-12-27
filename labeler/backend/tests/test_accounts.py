@@ -433,7 +433,7 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(self.worker.post(root + '/sam/session/reset', params={'video_id': 'video-a'}, json={'session_id': first}).status_code, 200)
         reset = self.worker.get(root + '/sam/session', params={'video_id': 'video-a'}).json()['session']
-        self.assertEqual(reset, {'session_id': first, 'object_ids': []})
+        self.assertEqual(reset, {'session_id': first, 'object_ids': [1]})  # tracking continues from the saved masks
         second = self.worker.post(root + '/sam/session', params={'video_id': 'video-b'}).json()['session_id']
         self.assertNotEqual(first, second)
         self.assertNotIn(first, sam_service._sessions)
@@ -448,8 +448,8 @@ class AccountTests(unittest.TestCase):
         from concurrent.futures import ThreadPoolExecutor
         project_id, root = self.make_session_project('Propagation navigation test')
         session = self.worker.post(root + '/sam/session', params={'video_id': 'video-a'}).json()['session_id']
-        from app.api.sam import _remember_prompt
-        _remember_prompt(session, [1], 0, False)
+        self.assertEqual(self.worker.post(root + '/sam/segment', params={'video_id': 'video-a'}, json={
+            'session_id': session, 'frame_index': 0, 'box': [2, 2, 10, 10]}).status_code, 200)
         started = threading.Event()
         def slow(*args, should_cancel=None, **kwargs):
             with sam_service._inference_lock:
@@ -458,10 +458,10 @@ class AccountTests(unittest.TestCase):
                 while time.monotonic() < deadline and not should_cancel():
                     threading.Event().wait(.01)
             return []
-        with patch.object(sam_service, 'propagate_in_video', side_effect=slow):
+        with patch.object(sam_service, 'track_from_masks', side_effect=slow):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 result = pool.submit(self.worker.post, root + '/sam/propagate', params={'video_id': 'video-a'}, json={
-                    'session_id': session, 'object_ids': [1], 'start_frame': 0, 'end_frame': 0, 'direction': 'forward'})
+                    'session_id': session, 'object_ids': [1], 'start_frame': 0, 'end_frame': 1, 'direction': 'forward'})
                 self.assertTrue(started.wait(3))
                 self.assertEqual(self.worker.post(root + '/videos/video-b/activate').status_code, 200)
                 self.assertIsNone(self.worker.get(root + '/sam/session', params={'video_id': 'video-b'}).json()['session'])

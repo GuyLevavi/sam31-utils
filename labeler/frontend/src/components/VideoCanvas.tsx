@@ -310,6 +310,7 @@ export default function VideoCanvas() {
   }
 
   const tracks = useTrackStore((store) => store.tracks);
+  const skipped = useTrackStore((store) => inRanges(store.skip, frameIndex));
 
   if (!project || project.frameCount === 0) {
     return <main className="canvas-empty">Create or open a project, then click Add from pod.</main>;
@@ -319,7 +320,7 @@ export default function VideoCanvas() {
   const state = selectedObject === undefined ? "" : selectedObject.objectId < 0 ? "asking SAM…"
     : inRanges(track?.stale, frameIndex) ? "out of date here: propagate"
     : inRanges(track?.masks, frameIndex) ? "on this frame"
-    : inRanges(track?.empty, frameIndex) ? "not found here" : "no mask here yet";
+    : inRanges(track?.empty, frameIndex) ? (pointing ? "not found here: click it to track it from this frame" : "not found here") : "no mask here yet";
 
   return (
     <main className="canvas-wrap" onContextMenu={(event) => event.preventDefault()}>
@@ -382,8 +383,9 @@ export default function VideoCanvas() {
       </div>
       <div className="canvas-hud">
         {selectedObject
-          ? <><span className="swatch" style={{ background: rgb(selectedObject.color) }} /><strong>{selectedObject.objectId > 0 ? `#${selectedObject.objectId} ` : ""}{selectedObject.category}</strong><span className="canvas-hud-state">{state}{sessionId && selectedObject.objectId > 0 && !sessionObjectIds.includes(selectedObject.objectId) ? " · not tracked, click it to track again" : ""}</span></>
+          ? <><span className="swatch" style={{ background: rgb(selectedObject.color) }} /><strong>{selectedObject.objectId > 0 ? `#${selectedObject.objectId} ` : ""}{selectedObject.category.replace(/_/g, " ")}</strong><span className="canvas-hud-state">{state}{sessionId && selectedObject.objectId > 0 && !sessionObjectIds.includes(selectedObject.objectId) ? " · not tracked, click it to track again" : ""}</span></>
           : <strong>No object selected</strong>}
+        {skipped && <span className="canvas-hud-skip">skipped in the export</span>}
         {pointing && <span className="canvas-hud-keys">left click: {tool === "negative" ? "cut from" : selectedObject ? "add to" : "new object"}{selectedObject ? " this object" : ""} · right click: new object · wheel: switch object</span>}
         {tool === "box" && <span className="canvas-hud-keys">draw a box around one example, then Enter finds every match</span>}
       </div>

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { exportProject, getExportJob, type ExportJob } from "../api/export";
 import { useProjectStore } from "../store/projectStore";
+import HelpTip from "./HelpTip";
 
 const terminal = (job: ExportJob) => ["completed", "failed", "cancelled"].includes(job.status);
 
@@ -21,6 +22,7 @@ export default function ExportPanel() {
   const [job, setJob] = useState<ExportJob | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [stride, setStride] = useState(5);
 
   useEffect(() => {
     setJob(null);
@@ -59,13 +61,13 @@ export default function ExportPanel() {
     return () => { stopped = true; controller.abort(); window.clearTimeout(timer); };
   }, [project?.projectId, jobId, key]);
 
-  async function submit(format: string) {
+  async function submit(format: string, stride?: number) {
     if (!project || !key || submitting) return;
     const submittedKey = key;
     setSubmitting(true);
     setError("");
     try {
-      const created = await exportProject(project.projectId, format, project.activeVideoId);
+      const created = await exportProject(project.projectId, format, project.activeVideoId, stride);
       localStorage.setItem(submittedKey, created.job_id);
       if (currentKey.current !== submittedKey) return;
       setJob(created);
@@ -79,10 +81,23 @@ export default function ExportPanel() {
 
   const active = submitting || Boolean(jobId && (!job || !terminal(job)));
   return <div className="export-panel">
+    <div className="yolo-export">
+      <button className="primary" disabled={!project || active} title="All clips marked Done, as one YOLO dataset in a folder on the pod" onClick={() => void submit("yolo", stride)}><Download size={16} /> Export YOLO dataset</button>
+      <label>every <input type="number" aria-label="Every Nth frame" min={1} max={1000} value={stride} onChange={event => setStride(Math.min(1000, Math.max(1, Math.round(Number(event.target.value)) || 1)))} /> frames</label>
+      <HelpTip title="YOLO export">
+        <ul>
+          <li>Takes every clip whose status is <b>Done</b>, and puts it in train or val as set in the Videos list. Keep clips of one flight on the same side.</li>
+          <li>Each box is drawn around the mask, without stray specks. A frame with nothing on it gets an empty label file, so a Done clip without objects is all background.</li>
+          <li><b>Left out:</b> skipped frames (X), frames where a mask is out of date, and frames where an object was not tracked on to the end of the clip. The count is shown when it finishes.</li>
+          <li>Before its first mask an object is taken to be out of the picture. If it was visible earlier, propagate it backward.</li>
+          <li>Every export is a new folder; delete old ones on the pod when you no longer need them.</li>
+        </ul>
+      </HelpTip>
+    </div>
     <div className={`export-select ${project ? "" : "disabled"}`}>
       <Download size={18} />
       <select disabled={!project || active} value="" onChange={event => { if (event.target.value) void submit(event.target.value); }}>
-        <option value="">{active ? "Exporting…" : "Export annotations"}</option>
+        <option value="">{active ? "Exporting…" : "Other formats"}</option>
         <option value="project_json">Project JSON</option>
         <option value="mask_png">Mask PNG</option>
         <option value="coco_video_json">COCO JSON</option>
@@ -95,6 +110,7 @@ export default function ExportPanel() {
       <progress aria-label="Export progress" value={job.progress} max={100} />
       {job.status === "queued" && <span className="status-line">Job queued; you can keep labeling.</span>}
       {job.status === "completed" && job.download_url && <a className="command" href={job.download_url.replace(/^\/+/, "")} download><Download size={16} />Download export</a>}
+      {job.status === "completed" && job.summary && <span className="status-line">{job.summary}</span>}
       {job.status === "completed" && job.pod_path && <span className="status-line" title={job.pod_path}>Saved on pod: <code style={{ wordBreak: "break-all", userSelect: "all" }}>{job.pod_path}</code></span>}
       {job.error && <span className="status-line" role="alert">{job.error}</span>}
     </div>}

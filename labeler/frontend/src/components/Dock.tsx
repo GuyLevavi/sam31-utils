@@ -1,9 +1,11 @@
 // label_ui_kit: playback, propagation and one timeline row per object.
+import { Scissors } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
-import { loadTracks, useTrackStore } from "../store/trackStore";
+import { pendingStart, toggleSkip, useSkipStore } from "../store/skipStore";
+import { inRanges, loadTracks, useTrackStore } from "../store/trackStore";
 import HelpTip from "./HelpTip";
 import ObjectRow from "./ObjectRow";
 import PropagateBar from "./PropagateBar";
@@ -21,6 +23,8 @@ export default function Dock() {
   const sessionObjectIds = useAnnotationStore((state) => state.sessionObjectIds);
   const sessionId = useAnnotationStore((state) => state.sessionId);
   const tracks = useTrackStore((state) => state.tracks);
+  const skip = useTrackStore((state) => state.skip);
+  const skipStart = useSkipStore(pendingStart);
   const last = Math.max(0, (project?.frameCount ?? 1) - 1);
   const [view, setView] = useState<TimeView>({ start: 0, end: last });
   const [height, setHeight] = useState(() => { try { return Number(localStorage.getItem("dockHeight")) || 230; } catch { return 230; } });
@@ -141,6 +145,10 @@ export default function Dock() {
       <div className="dock-resize" title="Drag to resize" onPointerDown={resize} />
       <div className="dock-bar">
         <Playback />
+        <button className={`command skip-button ${skipStart !== undefined ? "active" : ""}`} onClick={toggleSkip}
+          title="Leave a range of bad frames out of the YOLO export (X). Masks are kept and propagation still runs through it.">
+          <Scissors size={14} /> {skipStart !== undefined ? `Skip ${Math.min(skipStart, frameIndex)}–${Math.max(skipStart, frameIndex)}` : inRanges(skip, frameIndex) ? "Unskip" : "Skip from here"}
+        </button>
         <PropagateBar />
       </div>
       <div className="dock-body" ref={body}>
@@ -152,9 +160,11 @@ export default function Dock() {
                 <li><b>Solid</b>: the object has a mask. <b>Striped</b>: the mask is out of date because you clicked on an earlier frame since; Propagate redoes it. <b>Thin grey line</b>: SAM looked and did not find it. <b>Blank</b>: not done yet. <b>Diamond</b>: a frame you clicked on or drew.</li>
                 <li>Click a row to select the object and jump to that frame; drag to scrub.</li>
                 <li><b>Ctrl+wheel</b> zooms the timeline, <b>Shift+wheel</b> moves it. Drag the top edge for more rows.</li>
-                <li>A green dot means the object is tracked in this SAM session, so Propagate includes it. To track one again, select it and click on it in the video.</li>
-                <li>Unlink stops tracking an object but keeps its masks. The bin deletes it with all its masks.</li>
-                <li>The name is the class used in exports. SAM ignores it.</li>
+                <li>A green dot means Propagate includes the object. Every object with masks has one, also after a break or a restart. There is no limit of 16 objects.</li>
+                <li>Unlink leaves an object out of Propagate but keeps its masks; click on it in the video to include it again. The bin deletes it with all its masks.</li>
+                <li>The class applies to all frames of the object. SAM ignores it. <b>Shift+1</b> … sets it for the selected object.</li>
+                <li><b>Lost at an RGB/IR switch</b> (thin grey line): keep the object selected, go to the first frame where you see it again, click it and propagate. It keeps its number, starts afresh from that click, and frames missed just before the click are filled in backwards.</li>
+                <li><b>Red hatching</b>: skipped frames (<b>X</b>). They keep their masks but are left out of the YOLO export.</li>
               </ul>
             </HelpTip>
             {zoomed && <button className="dock-reset" title="Show the whole clip" onClick={() => setView({ start: 0, end: last })}>{view.start}–{view.end} ✕</button>}
@@ -166,6 +176,11 @@ export default function Dock() {
           <ObjectRow key={object.objectId} object={object} index={index} selected={object.objectId === selectedObjectId} tracked={tracked.has(object.objectId)}
             track={tracks[object.objectId]} view={view} width={laneWidth} frameCount={project.frameCount} onScrub={scrub} frameAt={frameAt} />
         ))}
+        {[...skip, ...(skipStart !== undefined ? [[Math.min(skipStart, shown), Math.max(skipStart, shown)] as const] : [])].map(([from, to]) => {
+          const left = Math.max(0, ((from - view.start) / span) * laneWidth);
+          const right = Math.min(laneWidth, ((to + 1 - view.start) / span) * laneWidth);
+          return right > left && <div key={`${from}-${to}`} className="dock-skip" style={{ left: LABEL_WIDTH + left, width: right - left, height: 24 + Math.max(1, objects.length) * 26 }} />;
+        })}
         {playhead >= 0 && playhead <= laneWidth && <div className="dock-playhead" style={{ left: LABEL_WIDTH + playhead, height: 24 + Math.max(1, objects.length) * 26 }}>{scrubFrame !== undefined && <span>{scrubFrame}</span>}</div>}
       </div>
     </footer>

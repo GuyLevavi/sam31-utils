@@ -17,6 +17,7 @@ from app.config import Settings
 from app.services.annotation_store import AnnotationStore
 from app.services.frame_loader import LazyFrameLoader, VideoFrameLoader, lazy_frame_source
 from app.services.video_source import has_frame_images
+from app.services.sam_tracker import MultiplexTracker
 from app.services.sam_state import preserve_prompt_cache, align_multiplex_devices, tolerate_uncached_frames
 from app.utils.mask import area_from_mask, bbox_from_mask, read_mask_png
 
@@ -153,6 +154,11 @@ class SAMService:
     def is_multiplex_supported(self) -> bool:
         return self._active_backend == "sam3_multiplex_video"
 
+    def tracks_from_masks(self) -> bool:
+        """label_ui_kit: clicks and propagation work from the saved masks (services/sam_tracker.py), not from what SAM's session
+        remembers. SAM_TRACK_FROM_MASKS=false goes back to the session, with its limit of 16 objects."""
+        return self.config.sam_track_from_masks and self._active_backend in {'mock', 'sam3_multiplex_video'}
+
     def find_video_session(self, project_id: str, frames_dir: str) -> dict | None:
         for session_id, session in list(self._sessions.items()):
             if session['project_id'] == project_id and session['frames_dir'] == frames_dir:
@@ -196,15 +202,22 @@ class SAMService:
         category: str | None = None,
         id_base: int | None = None,
         image_size: list[int] | None = None,
+        prior: np.ndarray | None = None,
     ) -> list[dict]:
         self._check_project_session(project_id, session_id)
         self._frame_size = tuple(image_size) if image_size else None  # (height, width) when no JPEG on disk
         if self._active_backend != 'mock':
             if not session_id:
                 raise RuntimeError('Start a video session before segmenting')
+            if points and object_id is not None and self.tracks_from_masks():
+                with self._inference_context():
+                    mask = self._mask_tracker(session_id).segment(frame_index, points, prior)
+                return [self._result_from_mask(frame_index, object_id, mask, self._source_name())] if mask.any() else []
             results = self._real_segment(frame_index, image_path, session_id, object_id, text, box, points or [], id_base)
+            if self.tracks_from_masks():
+                self.reset_session(project_id, session_id)  # the masks are all we need of what it found
         else:
-            results = self._mock_segment(project_id, frame_index, image_path, object_id, text, box, points or [], mask, category)
+            results = self._mock_segment(project_id, frame_index, image_path, object_id, text, box, points or [], mask, category, prior)
         if session_id:
             record = self._sessions[session_id]
             previous = [] if any(result.get('session_reset') for result in results) else record.get('object_ids', [])
@@ -289,6 +302,43 @@ class SAMService:
                 on_frame({"frame_index": frame_index, "objects": []})  # progress only
         return frames
 
+    def _mask_tracker(self, session_id: str) -> MultiplexTracker:
+        record = self._sessions[session_id]
+        if 'mask_tracker' not in record:
+            record['mask_tracker'] = MultiplexTracker(self._model.model, self._model._all_inference_states[session_id]['state'])
+        return record['mask_tracker']
+
+    @exclusive_inference
+    def track_from_masks(
+        self,
+        project_id: str,
+        session_id: str,
+        groups: list[tuple[int, dict[int, str]]],
+        start: int,
+        end: int,
+        on_frame: Callable[[dict], None] | None = None,
+        should_cancel: Callable[[], bool] | None = None,
+    ) -> None:
+        """label_ui_kit: propagate from saved masks. groups: (seed frame, object id -> mask file); start > end goes backwards."""
+        self._check_project_session(project_id, session_id)
+        if not self.tracks_from_masks():
+            raise RuntimeError(self._fallback_error or 'Tracking from saved masks needs the SAM 3.1 multiplex model.')
+        seeds = [(frame, {int(o): read_mask_png(Path(path)) for o, path in masks.items()}) for frame, masks in groups]
+        if self._active_backend == 'mock':
+            held = {o: mask for _, masks in seeds for o, mask in masks.items()}
+            step = 1 if end >= start else -1
+            tracked = ((frame, held) for frame in range(start, end + step, step))
+            context = nullcontext()
+        else:
+            tracked = self._mask_tracker(session_id).track(seeds, start, end)
+            context = self._inference_context()
+        with context:
+            for frame, masks in tracked:
+                if should_cancel and should_cancel():
+                    return
+                if masks is not None and on_frame:
+                    on_frame({'frame_index': frame, 'objects': [self._result_from_mask(frame, o, mask, self._source_name()) for o, mask in masks.items()]})
+
     @exclusive_inference
     def remove_object(self, project_id: str, session_id: str, object_id: int) -> None:
         self._check_project_session(project_id, session_id)
@@ -323,6 +373,7 @@ class SAMService:
         self._sessions[session_id]['object_ids'] = []
         self._sessions[session_id].pop('app_of', None)
         self._sessions[session_id].pop('sam_of', None)
+        self._sessions[session_id].pop('mask_tracker', None)
 
     def close_project_sessions(self, project_id: str) -> None:
         if not any(session['project_id'] == project_id for session in self._sessions.values()):
@@ -521,7 +572,7 @@ class SAMService:
         if object_id is not None and len(results) == 1:
             results[0]["object_id"] = object_id
             results[0]["track_id"] = object_id
-        if concept:
+        if concept and not self.tracks_from_masks():
             for result in results:
                 result["session_reset"] = True
         return results
@@ -785,12 +836,12 @@ class SAMService:
             obj_ids=[int(object_id) for object_id in object_ids],
         )
 
-    def _mock_segment(self, project_id: str, frame_index: int, image_path: str, object_id: int | None, text: str | None, box: list[float] | None, points: list[dict], mask: np.ndarray | None, category: str | None) -> list[dict]:
+    def _mock_segment(self, project_id: str, frame_index: int, image_path: str, object_id: int | None, text: str | None, box: list[float] | None, points: list[dict], mask: np.ndarray | None, category: str | None, prior: np.ndarray | None = None) -> list[dict]:
         height, width = self._image_shape(image_path)
         tracked = self.store.ensure_object(project_id, object_id, category, frame_index)
         object_id = int(tracked["object_id"])
         if mask is None:
-            mask = np.zeros((height, width), dtype=bool)
+            mask = np.zeros((height, width), dtype=bool) if prior is None else prior.copy()
             if box:
                 x1, y1, x2, y2 = [int(round(v)) for v in box]
                 x1, x2 = sorted((max(0, x1), min(width, x2)))
@@ -1058,6 +1109,8 @@ class SAMService:
         }.items():
             if hasattr(model, name):
                 setattr(model, name, value)
+        if self.config.sam_track_from_masks:
+            model.max_num_objects = 128  # the model's own default; the predictor's 16 also cuts what a text prompt finds
         print(
             "SAM3.1 multiplex interactive tracking config: "
             f"uncached_frame_guard={guarded}, "

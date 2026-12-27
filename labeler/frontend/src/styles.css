@@ -1275,6 +1275,20 @@ button:disabled,
 .tool-group button.active { background: #0f766e; color: #fff; }
 .top-field { align-items: center; color: #5d6e78; display: flex; flex: none; font-size: 12px; gap: 5px; }
 .top-field input { border: 1px solid #cbd5d9; border-radius: 6px; color: #17212b; height: 26px; min-width: 0; padding: 0 7px; width: 110px; }
+.class-select { background: #fff; border: 1px solid #cbd5d9; border-radius: 6px; color: #17212b; height: 26px; max-width: 150px; padding: 0 4px; }
+.class-select.unset { background: #fef3c7; color: #92400e; }
+.dock-label .class-select { background: transparent; border-color: transparent; border-radius: 4px; flex: 1; font-size: 12px; height: 21px; max-width: none; min-width: 0; padding: 0; }
+.dock-label .class-select:hover { border-color: #d6dde0; }
+.dock-label .class-select.unset { background: #fef3c7; }
+.split-select { border: 0; border-radius: 5px; bottom: 6px; font-size: 11px; font-weight: 600; height: 20px; left: 135px; padding: 0 2px; position: absolute; width: 56px; }
+.split-select.train { background: #f1f5f9; color: #475569; }
+.split-select.val { background: #ede9fe; color: #6d28d9; }
+.yolo-export { align-items: center; display: flex; flex-wrap: wrap; font-size: 12px; gap: 8px; margin-bottom: 8px; }
+.yolo-export input { border: 1px solid #cbd5d9; border-radius: 5px; height: 24px; padding: 0 5px; width: 52px; }
+.skip-button { flex: none; font-size: 12px; gap: 6px; min-height: 26px; padding: 0 9px; white-space: nowrap; }
+.skip-button.active { background: #fee2e2; border-color: #dc2626; color: #991b1b; }
+.dock-skip { background: repeating-linear-gradient(135deg, rgba(220, 38, 38, .38) 0 3px, rgba(220, 38, 38, .1) 3px 8px); pointer-events: none; position: absolute; top: 0; z-index: 4; }
+.canvas-hud-skip { background: #b91c1c; border-radius: 4px; padding: 1px 6px; }
 .top-field.find { gap: 0; }
 .top-field.find input { width: 170px; }
 .top-message { color: #0f655f; flex: 1; font-size: 12px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

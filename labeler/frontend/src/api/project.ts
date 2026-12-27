@@ -67,7 +67,8 @@ export async function removeObjectFromSession(projectId: string, objectId: numbe
 
 /** Undo the clicks on one frame. The object leaves the SAM session; send its other clicks again to track it. */
 export async function forgetClicks(projectId: string, objectId: number, frameIndex: number, videoId?: string, sessionId?: string) {
-  await api.delete(`/projects/${projectId}/objects/${objectId}/clicks/${frameIndex}`, { params: { video_id: videoId, session_id: sessionId } });
+  const { data } = await api.delete<{ from_masks: boolean; tracked: boolean }>(`/projects/${projectId}/objects/${objectId}/clicks/${frameIndex}`, { params: { video_id: videoId, session_id: sessionId } });
+  return data;
 }
 
 export async function deleteObject(projectId: string, objectId: number, videoId?: string, sessionId?: string) {
@@ -144,10 +145,16 @@ export async function removeVideo(projectId: string, videoId: string) {
 }
 
 export type LabelStatus = "todo" | "in_progress" | "done";
-export interface VideoStats { annotated_frames: number; objects: number; frame_count: number; label_status: LabelStatus; label_status_manual: boolean }
+export interface VideoStats { annotated_frames: number; objects: number; frame_count: number; label_status: LabelStatus; label_status_manual: boolean; split: Split }
+export type Split = "train" | "val";
 
 export async function getVideoStats(projectId: string) {
   const { data } = await api.get(`/projects/${projectId}/videos/stats`);
+  return (data as { videos: Record<string, VideoStats> }).videos;
+}
+
+export async function setVideoSplit(projectId: string, videoId: string, split: Split) {
+  const { data } = await api.patch(`/projects/${projectId}/videos/${videoId}`, { split });
   return (data as { videos: Record<string, VideoStats> }).videos;
 }
 

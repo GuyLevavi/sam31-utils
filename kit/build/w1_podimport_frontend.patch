@@ -1,6 +1,245 @@
+diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
+--- w1en_snapshot/src/App.tsx	2026-12-27 08:10:09.151817506 +0000
++++ w1patched/frontend/src/App.tsx	2026-12-27 14:32:50.526554600 +0000
+@@ -1,34 +1,163 @@
+ import AccountGate from "./components/AccountGate";
+ import AnnotationPanel from "./components/AnnotationPanel";
+-import { useEffect } from "react";
+-import ObjectPanel from "./components/ObjectPanel";
++import { useEffect, useState } from "react";
++import Dock from "./components/Dock";
++import ExportPanel from "./components/ExportPanel";
+ import ProjectPanel from "./components/ProjectPanel";
+-import PromptPanel from "./components/PromptPanel";
+-import Timeline from "./components/Timeline";
+-import ToolPanel from "./components/ToolPanel";
+ import TopControls from "./components/TopControls";
+-import VideoCanvas from "./components/VideoCanvas";
++import VideoCanvas, { cycleObject } from "./components/VideoCanvas";
+ import { useAnnotationStore } from "./store/annotationStore";
++import { pickClass } from "./store/classStore";
++import { undoClick } from "./store/clickStore";
++import { cancelSkip, toggleSkip } from "./store/skipStore";
+ import { useProjectStore } from "./store/projectStore";
++import { useTrackStore } from "./store/trackStore";
++import { updateObject } from "./api/project";
++import { say } from "./utils/say";
+ 
+ export default function App() {
+   return <AccountGate><Workspace /></AccountGate>;
+ }
+ 
++const fire = (name: string, detail?: unknown) => window.dispatchEvent(new CustomEvent(name, { detail }));
++
++const HOTKEYS: Array<[string, string]> = [
++  ["Left click", "add a point to the selected object (makes one if none is selected)"],
++  ["Right click", "new object"],
++  ["Shift+click", "cut away from the selected object"],
++  ["Click a point", "remove it"],
++  ["Ctrl+Z", "undo the last click (or the last outline edit in V, polygon point in P)"],
++  ["Scroll", "previous / next object (also Tab, Shift+Tab, 1 … 9)"],
++  ["Shift+scroll", "previous / next frame"],
++  ["Ctrl+scroll · 0", "zoom at the cursor · fit to window"],
++  ["Middle-drag", "move the picture (also Alt+drag)"],
++  ["G · Shift+G", "propagate everything tracked · only the selected object (again: stop)"],
++  ["A / ←  ·  D / →", "previous / next frame (with Shift: 10 frames)"],
++  ["Space", "play / pause"],
++  ["[  /  ]", "previous / next frame you clicked on, for the selected object"],
++  ["Home / End", "first / last frame"],
++  ["N", "deselect, so the next left click makes a new object"],
++  ["Shift+1 … Shift+6", "class of the selected object, and of new ones"],
++  ["X", "skip frames in the YOLO export: first bad frame, then last one (inside a skipped range: undo)"],
++  ["H", "hide / show the selected object"],
++  ["W · E", "click tool · cut-away tool"],
++  ["T · Q", "find all by text · by an example box (Enter runs it, Esc clears it)"],
++  ["V · R · P", "edit outlines · draw a box mask · draw a polygon mask"],
++  ["PageUp / PageDown", "previous / next video in the project"],
++  ["F2 · F3", "show / hide the left · right panel"],
++  ["?", "show / hide this list"],
++];
++
++function HotkeyHelp({ onClose }: { onClose: () => void }) {
++  return <div className="account-screen account-modal hotkey-help" role="dialog" aria-modal="true" aria-labelledby="hotkey-title" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
++    <div className="account-card" style={{ width: "min(560px, 94vw)", boxSizing: "border-box", padding: 20 }}>
++      <h2 id="hotkey-title" style={{ marginTop: 0 }}>Mouse and keyboard</h2>
++      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}><tbody>
++        {HOTKEYS.map(([keys, what]) => <tr key={keys} style={{ borderTop: "1px solid #eef1f3" }}>
++          <td style={{ padding: "4px 12px 4px 0", whiteSpace: "nowrap", fontFamily: "monospace", fontWeight: 700 }}>{keys}</td><td style={{ padding: "4px 0" }}>{what}</td></tr>)}
++      </tbody></table>
++      <button className="command" style={{ marginTop: 12 }} onClick={onClose}>Close (Esc)</button>
++    </div>
++  </div>;
++}
++
+ function Workspace() {
+   const project = useProjectStore((state) => state.project);
++  const [help, setHelp] = useState(false);
++  const [sides, setSides] = useState(() => { try { return { left: localStorage.getItem("leftPanel") !== "0", right: localStorage.getItem("rightPanel") === "1" }; } catch { return { left: true, right: false }; } });
++  const toggleSide = (side: "left" | "right") => setSides((current) => {
++    const next = { ...current, [side]: !current[side] };
++    try { localStorage.setItem(`${side}Panel`, next[side] ? "1" : "0"); } catch { /* private mode */ }
++    return next;
++  });
++
++  useEffect(() => {
++    const toggle = () => setHelp(value => !value);
++    window.addEventListener("hotkey:help", toggle);
++    return () => window.removeEventListener("hotkey:help", toggle);
++  }, []);
+ 
+   useEffect(() => {
+     function onKeyDown(event: KeyboardEvent) {
++      if (document.querySelector(".hotkey-help")) {
++        if (event.key === "Escape" || event.key === "?") { event.preventDefault(); setHelp(false); }
++        return;
++      }
+       if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
++      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
++        const tool = useAnnotationStore.getState().tool;  // the outline and polygon tools undo their own steps
++        if (tool !== "view" && tool !== "manual-polygon" && !event.defaultPrevented && undoClick()) event.preventDefault();
++        return;
++      }
++      if (event.ctrlKey || event.metaKey || event.altKey) return;
+       const key = event.key.toLowerCase();
+       const state = useAnnotationStore.getState();
+-      if (key === "a") {
++      const last = Math.max(0, (project?.frameCount ?? 1) - 1);
++      const step = event.shiftKey ? 10 : 1;
++      if (key === "a" || event.key === "ArrowLeft") {
++        event.preventDefault();
++        state.setFrameIndex(Math.max(0, state.frameIndex - step));
++      } else if (key === "d" || event.key === "ArrowRight") {
++        event.preventDefault();
++        state.setFrameIndex(Math.min(last, state.frameIndex + step));
++      } else if (event.key === "Home") {
++        event.preventDefault();
++        state.setFrameIndex(0);
++      } else if (event.key === "End") {
++        event.preventDefault();
++        state.setFrameIndex(last);
++      } else if (event.key === "[" || event.key === "]") {
++        event.preventDefault();
++        const selected = useProjectStore.getState().selectedObjectId;
++        const frames = selected === undefined ? state.annotatedFrames : useTrackStore.getState().tracks[selected]?.keys ?? [];
++        const target = event.key === "["
++          ? [...frames].reverse().find(frame => frame < state.frameIndex)
++          : frames.find(frame => frame > state.frameIndex);
++        if (target !== undefined) state.setFrameIndex(Math.min(last, target));
++      } else if (event.key === "Enter") {
++        if (event.target instanceof HTMLButtonElement) return;
+         event.preventDefault();
+-        state.setFrameIndex(Math.max(0, state.frameIndex - 1));
+-      } else if (key === "d") {
++        fire("hotkey:segment");
++      } else if (event.key === "Tab") {
+         event.preventDefault();
+-        state.setFrameIndex(Math.min((project?.frameCount ?? 1) - 1, state.frameIndex + 1));
++        cycleObject(event.shiftKey ? -1 : 1);
++      } else if (event.key === "0") {
++        event.preventDefault();
++        state.setFit();
++      } else if (event.key === "F2" || event.key === "F3") {
++        event.preventDefault();
++        toggleSide(event.key === "F2" ? "left" : "right");
++      } else if (key === "g") {
++        event.preventDefault();
++        if (!event.repeat) fire("hotkey:propagate", event.shiftKey);
++      } else if (key === "n") {
++        event.preventDefault();
++        useProjectStore.getState().setSelectedObjectId(undefined);
++      } else if (event.shiftKey && /^Digit[1-9]$/.test(event.code)) {  // the character depends on the keyboard layout
++        event.preventDefault();
++        pickClass(Number(event.code.slice(5)) - 1);
++      } else if (key === "x") {
++        event.preventDefault();
++        if (!event.repeat) toggleSkip();
++      } else if (/^[1-9]$/.test(event.key)) {
++        const object = useProjectStore.getState().objects[Number(event.key) - 1];
++        if (object) { event.preventDefault(); useProjectStore.getState().setSelectedObjectId(object.objectId); }
++      } else if (key === "h") {
++        event.preventDefault();
++        void toggleVisible();
++      } else if (key === "t") {
++        event.preventDefault();
++        document.querySelector<HTMLInputElement>(".top-text-prompt")?.focus();
++      } else if (event.key === "Escape") {
++        if (state.tool === "manual-polygon" || state.tool === "manual-bbox") return;  // canvas clears the draft
++        event.preventDefault();
++        if (!cancelSkip()) state.clearPrompts();
++      } else if (event.key === "PageUp" || event.key === "PageDown") {
++        event.preventDefault();
++        fire("hotkey:video", event.key === "PageDown" ? 1 : -1);
++      } else if (event.key === "?") {
++        event.preventDefault();
++        setHelp(true);
+       } else if (event.code === "Space") {
+         event.preventDefault();
+         state.togglePlaying();
+@@ -37,10 +166,10 @@
+         state.setTool("box");
+       } else if (key === "w") {
+         event.preventDefault();
+-        state.setTool("point-positive");
++        state.setTool("point");
+       } else if (key === "e") {
+         event.preventDefault();
+-        state.setTool("point-negative");
++        state.setTool("negative");
+       } else if (key === "v") {
+         event.preventDefault();
+         state.setTool("view");
+@@ -58,24 +187,36 @@
+ 
+   return (
+     <div className="app-shell">
+-      <TopControls />
+-      <aside className="sidebar left">
+-        <ProjectPanel />
+-        <ObjectPanel />
+-      </aside>
+-      <VideoCanvas />
+-      <aside className="sidebar right">
+-        <AnnotationPanel />
+-        <ToolPanel />
+-        <PromptPanel />
+-      </aside>
+-      <Timeline />
++      <TopControls left={sides.left} right={sides.right} toggle={toggleSide} />
++      <div className="workspace">
++        {/* kept mounted while hidden: it follows imports and the PageUp/PageDown keys */}
++        <aside className="sidebar left" hidden={!sides.left}><ProjectPanel /></aside>
++        <VideoCanvas />
++        <aside className="sidebar right" hidden={!sides.right}>
++          <AnnotationPanel />
++          <section className="panel"><div className="panel-title">Export</div><ExportPanel /></section>
++        </aside>
++      </div>
++      <Dock />
++      {help && <HotkeyHelp onClose={() => setHelp(false)} />}
+     </div>
+   );
+ }
+ 
++async function toggleVisible() {
++  const { project, objects, selectedObjectId } = useProjectStore.getState();
++  const object = objects.find((item) => item.objectId === selectedObjectId);
++  if (!project || !object || object.objectId < 0) return;
++  try {
++    await updateObject(project.projectId, object.objectId, { visible: !object.visible }, project.activeVideoId);
++    useProjectStore.setState((state) => ({ objects: state.objects.map((item) => item.objectId === object.objectId ? { ...item, visible: !object.visible } : item) }));
++  } catch { say("Could not change the visibility."); }
++}
++
+ function isEditableTarget(target: EventTarget | null) {
+   if (!(target instanceof HTMLElement)) return false;
+   const tagName = target.tagName.toLowerCase();
++  // sliders, checkboxes and buttons keep focus after a click; they must not swallow the hotkeys
++  if (target instanceof HTMLInputElement && ["range", "checkbox", "radio", "button", "submit"].includes(target.type)) return false;
+   return tagName === "input" || tagName === "textarea" || tagName === "select" || target.isContentEditable;
+ }
 diff -ruN w1en_snapshot/src/api/annotation.ts w1patched/frontend/src/api/annotation.ts
---- w1en_snapshot/src/api/annotation.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/api/annotation.ts	2026-12-24 14:18:42.812142519 +0200
+--- w1en_snapshot/src/api/annotation.ts	2026-12-27 08:10:09.151844854 +0000
++++ w1patched/frontend/src/api/annotation.ts	2026-12-27 14:32:50.526603844 +0000
 @@ -4,10 +4,12 @@
  const MAX_CACHED_FRAME_ANNOTATIONS = 240;
  const frameAnnotationCache = new Map<string, { annotation: FrameAnnotation; lastUsed: number }>();
@@ -71,33 +310,52 @@ diff -ruN w1en_snapshot/src/api/annotation.ts w1patched/frontend/src/api/annotat
    allowOverwrite?: boolean;
  }
 diff -ruN w1en_snapshot/src/api/export.ts w1patched/frontend/src/api/export.ts
---- w1en_snapshot/src/api/export.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/api/export.ts	2026-12-20 14:23:13.789378453 +0200
-@@ -8,7 +8,7 @@
+--- w1en_snapshot/src/api/export.ts	2026-12-27 08:10:09.151867432 +0000
++++ w1patched/frontend/src/api/export.ts	2026-12-27 14:32:50.526648822 +0000
+@@ -8,12 +8,12 @@
    status: "queued" | "running" | "completed" | "failed" | "cancelled";
    progress: number;
    stage: string;
 -  download_url?: string | null;
-+  download_url?: string | null; pod_path?: string | null;
++  download_url?: string | null; pod_path?: string | null; summary?: string | null;
    error?: string | null;
  }
  
+-export async function exportProject(projectId: string, format: string, videoId?: string) {
+-  const { data } = await api.post<ExportJob>(`/projects/${projectId}/export`, { format, video_id: videoId });
++export async function exportProject(projectId: string, format: string, videoId?: string, stride?: number) {
++  const { data } = await api.post<ExportJob>(`/projects/${projectId}/export`, { format, video_id: videoId, stride });
+   return data;
+ }
+ 
+diff -ruN w1en_snapshot/src/api/health.ts w1patched/frontend/src/api/health.ts
+--- w1en_snapshot/src/api/health.ts	2026-12-27 08:10:09.151878684 +0000
++++ w1patched/frontend/src/api/health.ts	2026-12-27 14:32:50.526675188 +0000
+@@ -8,6 +8,7 @@
+     sam_device: string;
+     sam_devices: SamDevice[];
+     sam_fallback_error?: string | null;
++    classes: string[];
+   };
+ }
+ 
 diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
---- w1en_snapshot/src/api/project.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/api/project.ts	2026-12-24 14:22:46.675028626 +0200
-@@ -65,6 +65,11 @@
+--- w1en_snapshot/src/api/project.ts	2026-12-27 08:10:09.151884333 +0000
++++ w1patched/frontend/src/api/project.ts	2026-12-27 14:32:50.526693045 +0000
+@@ -65,6 +65,12 @@
    return data as { ok: boolean; object_id: number; session_id: string };
  }
  
 +/** Undo the clicks on one frame. The object leaves the SAM session; send its other clicks again to track it. */
 +export async function forgetClicks(projectId: string, objectId: number, frameIndex: number, videoId?: string, sessionId?: string) {
-+  await api.delete(`/projects/${projectId}/objects/${objectId}/clicks/${frameIndex}`, { params: { video_id: videoId, session_id: sessionId } });
++  const { data } = await api.delete<{ from_masks: boolean; tracked: boolean }>(`/projects/${projectId}/objects/${objectId}/clicks/${frameIndex}`, { params: { video_id: videoId, session_id: sessionId } });
++  return data;
 +}
 +
  export async function deleteObject(projectId: string, objectId: number, videoId?: string, sessionId?: string) {
    const params = {
      ...(videoId ? { video_id: videoId } : {}),
-@@ -76,6 +81,8 @@
+@@ -76,6 +82,8 @@
  
  
  export interface ProjectSummary {
@@ -106,7 +364,7 @@ diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
    project_id: string;
    name: string;
    owner_id: string;
-@@ -107,3 +114,35 @@
+@@ -107,3 +115,50 @@
  export async function permanentlyDeleteProject(projectId: string, confirmationName: string) {
    await api.delete(`/projects/${projectId}/permanent`, { data: { confirmation_name: confirmationName } });
  }
@@ -125,16 +383,31 @@ diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
 +  return data as { project: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
 +}
 +
++// sam31-utils: load pipeline pseudo-labels (pipeline/sam31_video.py run dir) into the active video
++export interface ImportRunOptions { classes?: string[]; min_score?: number; skip_suspect?: boolean; stride?: number; frame_offset?: number; modalities?: string[] }
++export interface ImportRunResult { frames: number; annotations: number; objects: Record<string, { object_id: number; category: string; frames: number }>; skipped: Record<string, number>; frames_file: string }
++
++export async function importPipelineRun(projectId: string, videoId: string | undefined, run: string, options: ImportRunOptions) {
++  const { data } = await api.post(`/projects/${projectId}/import_run`, { run, ...options }, { params: videoId ? { video_id: videoId } : undefined });
++  return data.result as ImportRunResult;
++}
++
 +export async function removeVideo(projectId: string, videoId: string) {
 +  const { data } = await api.delete(`/projects/${projectId}/videos/${videoId}`);
 +  return data as { project: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
 +}
 +
 +export type LabelStatus = "todo" | "in_progress" | "done";
-+export interface VideoStats { annotated_frames: number; objects: number; frame_count: number; label_status: LabelStatus; label_status_manual: boolean }
++export interface VideoStats { annotated_frames: number; objects: number; frame_count: number; label_status: LabelStatus; label_status_manual: boolean; split: Split }
++export type Split = "train" | "val";
 +
 +export async function getVideoStats(projectId: string) {
 +  const { data } = await api.get(`/projects/${projectId}/videos/stats`);
++  return (data as { videos: Record<string, VideoStats> }).videos;
++}
++
++export async function setVideoSplit(projectId: string, videoId: string, split: Split) {
++  const { data } = await api.patch(`/projects/${projectId}/videos/${videoId}`, { split });
 +  return (data as { videos: Record<string, VideoStats> }).videos;
 +}
 +
@@ -143,8 +416,8 @@ diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
 +  return (data as { videos: Record<string, VideoStats> }).videos;
 +}
 diff -ruN w1en_snapshot/src/api/sam.ts w1patched/frontend/src/api/sam.ts
---- w1en_snapshot/src/api/sam.ts	2026-12-20 11:10:04.028093942 +0200
-+++ w1patched/frontend/src/api/sam.ts	2026-12-24 14:15:17.274042425 +0200
+--- w1en_snapshot/src/api/sam.ts	2026-12-27 08:10:09.151891142 +0000
++++ w1patched/frontend/src/api/sam.ts	2026-12-27 14:32:50.526712955 +0000
 @@ -57,89 +57,62 @@
  export async function propagate(
    projectId: string,
@@ -262,238 +535,9 @@ diff -ruN w1en_snapshot/src/api/sam.ts w1patched/frontend/src/api/sam.ts
    | { type: "error"; detail: string };
  
  interface BackendSwitchResult {
-diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
---- w1en_snapshot/src/App.tsx	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/App.tsx	2026-12-24 14:18:42.812647305 +0200
-@@ -1,34 +1,153 @@
- import AccountGate from "./components/AccountGate";
- import AnnotationPanel from "./components/AnnotationPanel";
--import { useEffect } from "react";
--import ObjectPanel from "./components/ObjectPanel";
-+import { useEffect, useState } from "react";
-+import Dock from "./components/Dock";
-+import ExportPanel from "./components/ExportPanel";
- import ProjectPanel from "./components/ProjectPanel";
--import PromptPanel from "./components/PromptPanel";
--import Timeline from "./components/Timeline";
--import ToolPanel from "./components/ToolPanel";
- import TopControls from "./components/TopControls";
--import VideoCanvas from "./components/VideoCanvas";
-+import VideoCanvas, { cycleObject } from "./components/VideoCanvas";
- import { useAnnotationStore } from "./store/annotationStore";
-+import { undoClick } from "./store/clickStore";
- import { useProjectStore } from "./store/projectStore";
-+import { useTrackStore } from "./store/trackStore";
-+import { updateObject } from "./api/project";
-+import { say } from "./utils/say";
- 
- export default function App() {
-   return <AccountGate><Workspace /></AccountGate>;
- }
- 
-+const fire = (name: string, detail?: unknown) => window.dispatchEvent(new CustomEvent(name, { detail }));
-+
-+const HOTKEYS: Array<[string, string]> = [
-+  ["Left click", "add a point to the selected object (makes one if none is selected)"],
-+  ["Right click", "new object"],
-+  ["Shift+click", "cut away from the selected object"],
-+  ["Click a point", "remove it"],
-+  ["Ctrl+Z", "undo the last click (or the last outline edit in V, polygon point in P)"],
-+  ["Scroll", "previous / next object (also Tab, Shift+Tab, 1 … 9)"],
-+  ["Shift+scroll", "previous / next frame"],
-+  ["Ctrl+scroll · 0", "zoom at the cursor · fit to window"],
-+  ["Middle-drag", "move the picture (also Alt+drag)"],
-+  ["G · Shift+G", "propagate everything tracked · only the selected object (again: stop)"],
-+  ["A / ←  ·  D / →", "previous / next frame (with Shift: 10 frames)"],
-+  ["Space", "play / pause"],
-+  ["[  /  ]", "previous / next frame you clicked on, for the selected object"],
-+  ["Home / End", "first / last frame"],
-+  ["N", "deselect, so the next left click makes a new object"],
-+  ["H", "hide / show the selected object"],
-+  ["W · E", "click tool · cut-away tool"],
-+  ["T · Q", "find all by text · by an example box (Enter runs it, Esc clears it)"],
-+  ["V · R · P", "edit outlines · draw a box mask · draw a polygon mask"],
-+  ["PageUp / PageDown", "previous / next video in the project"],
-+  ["F2 · F3", "show / hide the left · right panel"],
-+  ["?", "show / hide this list"],
-+];
-+
-+function HotkeyHelp({ onClose }: { onClose: () => void }) {
-+  return <div className="account-screen account-modal hotkey-help" role="dialog" aria-modal="true" aria-labelledby="hotkey-title" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-+    <div className="account-card" style={{ width: "min(560px, 94vw)", boxSizing: "border-box", padding: 20 }}>
-+      <h2 id="hotkey-title" style={{ marginTop: 0 }}>Mouse and keyboard</h2>
-+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}><tbody>
-+        {HOTKEYS.map(([keys, what]) => <tr key={keys} style={{ borderTop: "1px solid #eef1f3" }}>
-+          <td style={{ padding: "4px 12px 4px 0", whiteSpace: "nowrap", fontFamily: "monospace", fontWeight: 700 }}>{keys}</td><td style={{ padding: "4px 0" }}>{what}</td></tr>)}
-+      </tbody></table>
-+      <button className="command" style={{ marginTop: 12 }} onClick={onClose}>Close (Esc)</button>
-+    </div>
-+  </div>;
-+}
-+
- function Workspace() {
-   const project = useProjectStore((state) => state.project);
-+  const [help, setHelp] = useState(false);
-+  const [sides, setSides] = useState(() => { try { return { left: localStorage.getItem("leftPanel") !== "0", right: localStorage.getItem("rightPanel") === "1" }; } catch { return { left: true, right: false }; } });
-+  const toggleSide = (side: "left" | "right") => setSides((current) => {
-+    const next = { ...current, [side]: !current[side] };
-+    try { localStorage.setItem(`${side}Panel`, next[side] ? "1" : "0"); } catch { /* private mode */ }
-+    return next;
-+  });
-+
-+  useEffect(() => {
-+    const toggle = () => setHelp(value => !value);
-+    window.addEventListener("hotkey:help", toggle);
-+    return () => window.removeEventListener("hotkey:help", toggle);
-+  }, []);
- 
-   useEffect(() => {
-     function onKeyDown(event: KeyboardEvent) {
-+      if (document.querySelector(".hotkey-help")) {
-+        if (event.key === "Escape" || event.key === "?") { event.preventDefault(); setHelp(false); }
-+        return;
-+      }
-       if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
-+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-+        const tool = useAnnotationStore.getState().tool;  // the outline and polygon tools undo their own steps
-+        if (tool !== "view" && tool !== "manual-polygon" && !event.defaultPrevented && undoClick()) event.preventDefault();
-+        return;
-+      }
-+      if (event.ctrlKey || event.metaKey || event.altKey) return;
-       const key = event.key.toLowerCase();
-       const state = useAnnotationStore.getState();
--      if (key === "a") {
-+      const last = Math.max(0, (project?.frameCount ?? 1) - 1);
-+      const step = event.shiftKey ? 10 : 1;
-+      if (key === "a" || event.key === "ArrowLeft") {
-+        event.preventDefault();
-+        state.setFrameIndex(Math.max(0, state.frameIndex - step));
-+      } else if (key === "d" || event.key === "ArrowRight") {
-+        event.preventDefault();
-+        state.setFrameIndex(Math.min(last, state.frameIndex + step));
-+      } else if (event.key === "Home") {
-+        event.preventDefault();
-+        state.setFrameIndex(0);
-+      } else if (event.key === "End") {
-+        event.preventDefault();
-+        state.setFrameIndex(last);
-+      } else if (event.key === "[" || event.key === "]") {
-         event.preventDefault();
--        state.setFrameIndex(Math.max(0, state.frameIndex - 1));
--      } else if (key === "d") {
-+        const selected = useProjectStore.getState().selectedObjectId;
-+        const frames = selected === undefined ? state.annotatedFrames : useTrackStore.getState().tracks[selected]?.keys ?? [];
-+        const target = event.key === "["
-+          ? [...frames].reverse().find(frame => frame < state.frameIndex)
-+          : frames.find(frame => frame > state.frameIndex);
-+        if (target !== undefined) state.setFrameIndex(Math.min(last, target));
-+      } else if (event.key === "Enter") {
-+        if (event.target instanceof HTMLButtonElement) return;
-         event.preventDefault();
--        state.setFrameIndex(Math.min((project?.frameCount ?? 1) - 1, state.frameIndex + 1));
-+        fire("hotkey:segment");
-+      } else if (event.key === "Tab") {
-+        event.preventDefault();
-+        cycleObject(event.shiftKey ? -1 : 1);
-+      } else if (event.key === "0") {
-+        event.preventDefault();
-+        state.setFit();
-+      } else if (event.key === "F2" || event.key === "F3") {
-+        event.preventDefault();
-+        toggleSide(event.key === "F2" ? "left" : "right");
-+      } else if (key === "g") {
-+        event.preventDefault();
-+        if (!event.repeat) fire("hotkey:propagate", event.shiftKey);
-+      } else if (key === "n") {
-+        event.preventDefault();
-+        useProjectStore.getState().setSelectedObjectId(undefined);
-+      } else if (/^[1-9]$/.test(event.key)) {
-+        const object = useProjectStore.getState().objects[Number(event.key) - 1];
-+        if (object) { event.preventDefault(); useProjectStore.getState().setSelectedObjectId(object.objectId); }
-+      } else if (key === "h") {
-+        event.preventDefault();
-+        void toggleVisible();
-+      } else if (key === "t") {
-+        event.preventDefault();
-+        document.querySelector<HTMLInputElement>(".top-text-prompt")?.focus();
-+      } else if (event.key === "Escape") {
-+        if (state.tool === "manual-polygon" || state.tool === "manual-bbox") return;  // canvas clears the draft
-+        event.preventDefault();
-+        state.clearPrompts();
-+      } else if (event.key === "PageUp" || event.key === "PageDown") {
-+        event.preventDefault();
-+        fire("hotkey:video", event.key === "PageDown" ? 1 : -1);
-+      } else if (event.key === "?") {
-+        event.preventDefault();
-+        setHelp(true);
-       } else if (event.code === "Space") {
-         event.preventDefault();
-         state.togglePlaying();
-@@ -37,10 +156,10 @@
-         state.setTool("box");
-       } else if (key === "w") {
-         event.preventDefault();
--        state.setTool("point-positive");
-+        state.setTool("point");
-       } else if (key === "e") {
-         event.preventDefault();
--        state.setTool("point-negative");
-+        state.setTool("negative");
-       } else if (key === "v") {
-         event.preventDefault();
-         state.setTool("view");
-@@ -58,24 +177,36 @@
- 
-   return (
-     <div className="app-shell">
--      <TopControls />
--      <aside className="sidebar left">
--        <ProjectPanel />
--        <ObjectPanel />
--      </aside>
--      <VideoCanvas />
--      <aside className="sidebar right">
--        <AnnotationPanel />
--        <ToolPanel />
--        <PromptPanel />
--      </aside>
--      <Timeline />
-+      <TopControls left={sides.left} right={sides.right} toggle={toggleSide} />
-+      <div className="workspace">
-+        {/* kept mounted while hidden: it follows imports and the PageUp/PageDown keys */}
-+        <aside className="sidebar left" hidden={!sides.left}><ProjectPanel /></aside>
-+        <VideoCanvas />
-+        <aside className="sidebar right" hidden={!sides.right}>
-+          <AnnotationPanel />
-+          <section className="panel"><div className="panel-title">Export</div><ExportPanel /></section>
-+        </aside>
-+      </div>
-+      <Dock />
-+      {help && <HotkeyHelp onClose={() => setHelp(false)} />}
-     </div>
-   );
- }
- 
-+async function toggleVisible() {
-+  const { project, objects, selectedObjectId } = useProjectStore.getState();
-+  const object = objects.find((item) => item.objectId === selectedObjectId);
-+  if (!project || !object || object.objectId < 0) return;
-+  try {
-+    await updateObject(project.projectId, object.objectId, { visible: !object.visible }, project.activeVideoId);
-+    useProjectStore.setState((state) => ({ objects: state.objects.map((item) => item.objectId === object.objectId ? { ...item, visible: !object.visible } : item) }));
-+  } catch { say("Could not change the visibility."); }
-+}
-+
- function isEditableTarget(target: EventTarget | null) {
-   if (!(target instanceof HTMLElement)) return false;
-   const tagName = target.tagName.toLowerCase();
-+  // sliders, checkboxes and buttons keep focus after a click; they must not swallow the hotkeys
-+  if (target instanceof HTMLInputElement && ["range", "checkbox", "radio", "button", "submit"].includes(target.type)) return false;
-   return tagName === "input" || tagName === "textarea" || tagName === "select" || target.isContentEditable;
- }
 diff -ruN w1en_snapshot/src/components/AccountGate.tsx w1patched/frontend/src/components/AccountGate.tsx
---- w1en_snapshot/src/components/AccountGate.tsx	2026-12-20 13:42:29.927304798 +0200
-+++ w1patched/frontend/src/components/AccountGate.tsx	2026-12-20 21:46:18.157439490 +0200
+--- w1en_snapshot/src/components/AccountGate.tsx	2026-12-27 08:10:09.151911408 +0000
++++ w1patched/frontend/src/components/AccountGate.tsx	2026-12-27 14:32:50.526749677 +0000
 @@ -56,6 +56,12 @@
      <button className="primary" disabled={busy}>{busy ? "Working…" : setup ? "Create admin and log in" : "Log in"}</button>
    </form>;
@@ -508,8 +552,8 @@ diff -ruN w1en_snapshot/src/components/AccountGate.tsx w1patched/frontend/src/co
    if (!user) return <div className="account-screen"><section className="panel account-card">
      <h2>{setup ? "Create the admin account" : "Log in to video labeling"}</h2>
 diff -ruN w1en_snapshot/src/components/AnnotationPanel.tsx w1patched/frontend/src/components/AnnotationPanel.tsx
---- w1en_snapshot/src/components/AnnotationPanel.tsx	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/components/AnnotationPanel.tsx	2026-12-24 14:18:42.812033413 +0200
+--- w1en_snapshot/src/components/AnnotationPanel.tsx	2026-12-27 08:10:09.151930292 +0000
++++ w1patched/frontend/src/components/AnnotationPanel.tsx	2026-12-27 14:32:50.526782378 +0000
 @@ -1,10 +1,10 @@
  import { Lock, Trash2, Unlock } from "lucide-react";
  import { useEffect, useMemo, useState } from "react";
@@ -673,16 +717,35 @@ diff -ruN w1en_snapshot/src/components/AnnotationPanel.tsx w1patched/frontend/sr
          <span className="annotation-title-actions">
            {project && <span className="annotation-count-inline">{currentFrameAnnotations.length}</span>}
            <button disabled={!undoDelete || busyKey !== ""} title="Undo last deleted annotation" onClick={undoLastDelete}>Undo</button>
+diff -ruN w1en_snapshot/src/components/ClassSelect.tsx w1patched/frontend/src/components/ClassSelect.tsx
+--- w1en_snapshot/src/components/ClassSelect.tsx	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/components/ClassSelect.tsx	2026-12-27 14:32:50.527069595 +0000
+@@ -0,0 +1,13 @@
++import { useClassStore } from "../store/classStore";
++
++/** Picks one of the fixed classes. A name that is not in the list shows as unset: it cannot be exported. */
++export default function ClassSelect({ value, label, title, onPick }: { value: string; label: string; title?: string; onPick: (category: string) => void }) {
++  const classes = useClassStore((state) => state.classes);
++  const known = classes.includes(value);
++  return (
++    <select className={`class-select ${known ? "" : "unset"}`} aria-label={label} title={title} value={known ? value : ""} onChange={(event) => { onPick(event.target.value); event.target.blur(); }}>
++      {!known && <option value="" disabled>{value && !/^(new object|object \d+)$/.test(value) ? `${value} → class?` : "class?"}</option>}
++      {classes.map((name, index) => <option key={name} value={name}>{name.replace(/_/g, " ")}{index < 9 ? `  (⇧${index + 1})` : ""}</option>)}
++    </select>
++  );
++}
 diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/components/Dock.tsx
---- w1en_snapshot/src/components/Dock.tsx	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/components/Dock.tsx	2026-12-24 14:18:42.811778656 +0200
-@@ -0,0 +1,185 @@
+--- w1en_snapshot/src/components/Dock.tsx	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/components/Dock.tsx	2026-12-27 14:32:50.526848443 +0000
+@@ -0,0 +1,200 @@
 +// label_ui_kit: playback, propagation and one timeline row per object.
++import { Scissors } from "lucide-react";
 +import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 +import type { PointerEvent as ReactPointerEvent } from "react";
 +import { useAnnotationStore } from "../store/annotationStore";
 +import { useProjectStore } from "../store/projectStore";
-+import { loadTracks, useTrackStore } from "../store/trackStore";
++import { pendingStart, toggleSkip, useSkipStore } from "../store/skipStore";
++import { inRanges, loadTracks, useTrackStore } from "../store/trackStore";
 +import HelpTip from "./HelpTip";
 +import ObjectRow from "./ObjectRow";
 +import PropagateBar from "./PropagateBar";
@@ -700,6 +763,8 @@ diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/component
 +  const sessionObjectIds = useAnnotationStore((state) => state.sessionObjectIds);
 +  const sessionId = useAnnotationStore((state) => state.sessionId);
 +  const tracks = useTrackStore((state) => state.tracks);
++  const skip = useTrackStore((state) => state.skip);
++  const skipStart = useSkipStore(pendingStart);
 +  const last = Math.max(0, (project?.frameCount ?? 1) - 1);
 +  const [view, setView] = useState<TimeView>({ start: 0, end: last });
 +  const [height, setHeight] = useState(() => { try { return Number(localStorage.getItem("dockHeight")) || 230; } catch { return 230; } });
@@ -820,6 +885,10 @@ diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/component
 +      <div className="dock-resize" title="Drag to resize" onPointerDown={resize} />
 +      <div className="dock-bar">
 +        <Playback />
++        <button className={`command skip-button ${skipStart !== undefined ? "active" : ""}`} onClick={toggleSkip}
++          title="Leave a range of bad frames out of the YOLO export (X). Masks are kept and propagation still runs through it.">
++          <Scissors size={14} /> {skipStart !== undefined ? `Skip ${Math.min(skipStart, frameIndex)}–${Math.max(skipStart, frameIndex)}` : inRanges(skip, frameIndex) ? "Unskip" : "Skip from here"}
++        </button>
 +        <PropagateBar />
 +      </div>
 +      <div className="dock-body" ref={body}>
@@ -831,9 +900,11 @@ diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/component
 +                <li><b>Solid</b>: the object has a mask. <b>Striped</b>: the mask is out of date because you clicked on an earlier frame since; Propagate redoes it. <b>Thin grey line</b>: SAM looked and did not find it. <b>Blank</b>: not done yet. <b>Diamond</b>: a frame you clicked on or drew.</li>
 +                <li>Click a row to select the object and jump to that frame; drag to scrub.</li>
 +                <li><b>Ctrl+wheel</b> zooms the timeline, <b>Shift+wheel</b> moves it. Drag the top edge for more rows.</li>
-+                <li>A green dot means the object is tracked in this SAM session, so Propagate includes it. To track one again, select it and click on it in the video.</li>
-+                <li>Unlink stops tracking an object but keeps its masks. The bin deletes it with all its masks.</li>
-+                <li>The name is the class used in exports. SAM ignores it.</li>
++                <li>A green dot means Propagate includes the object. Every object with masks has one, also after a break or a restart. There is no limit of 16 objects.</li>
++                <li>Unlink leaves an object out of Propagate but keeps its masks; click on it in the video to include it again. The bin deletes it with all its masks.</li>
++                <li>The class applies to all frames of the object. SAM ignores it. <b>Shift+1</b> … sets it for the selected object.</li>
++                <li><b>Lost at an RGB/IR switch</b> (thin grey line): keep the object selected, go to the first frame where you see it again, click it and propagate. It keeps its number, starts afresh from that click, and frames missed just before the click are filled in backwards.</li>
++                <li><b>Red hatching</b>: skipped frames (<b>X</b>). They keep their masks but are left out of the YOLO export.</li>
 +              </ul>
 +            </HelpTip>
 +            {zoomed && <button className="dock-reset" title="Show the whole clip" onClick={() => setView({ start: 0, end: last })}>{view.start}–{view.end} ✕</button>}
@@ -845,6 +916,11 @@ diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/component
 +          <ObjectRow key={object.objectId} object={object} index={index} selected={object.objectId === selectedObjectId} tracked={tracked.has(object.objectId)}
 +            track={tracks[object.objectId]} view={view} width={laneWidth} frameCount={project.frameCount} onScrub={scrub} frameAt={frameAt} />
 +        ))}
++        {[...skip, ...(skipStart !== undefined ? [[Math.min(skipStart, shown), Math.max(skipStart, shown)] as const] : [])].map(([from, to]) => {
++          const left = Math.max(0, ((from - view.start) / span) * laneWidth);
++          const right = Math.min(laneWidth, ((to + 1 - view.start) / span) * laneWidth);
++          return right > left && <div key={`${from}-${to}`} className="dock-skip" style={{ left: LABEL_WIDTH + left, width: right - left, height: 24 + Math.max(1, objects.length) * 26 }} />;
++        })}
 +        {playhead >= 0 && playhead <= laneWidth && <div className="dock-playhead" style={{ left: LABEL_WIDTH + playhead, height: 24 + Math.max(1, objects.length) * 26 }}>{scrubFrame !== undefined && <span>{scrubFrame}</span>}</div>}
 +      </div>
 +    </footer>
@@ -863,21 +939,79 @@ diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/component
 +  );
 +}
 diff -ruN w1en_snapshot/src/components/ExportPanel.tsx w1patched/frontend/src/components/ExportPanel.tsx
---- w1en_snapshot/src/components/ExportPanel.tsx	2026-12-20 13:42:29.932362973 +0200
-+++ w1patched/frontend/src/components/ExportPanel.tsx	2026-12-20 14:23:24.183448877 +0200
-@@ -94,7 +94,8 @@
+--- w1en_snapshot/src/components/ExportPanel.tsx	2026-12-27 08:10:09.151949393 +0000
++++ w1patched/frontend/src/components/ExportPanel.tsx	2026-12-27 14:32:50.526864478 +0000
+@@ -3,6 +3,7 @@
+ import axios from "axios";
+ import { exportProject, getExportJob, type ExportJob } from "../api/export";
+ import { useProjectStore } from "../store/projectStore";
++import HelpTip from "./HelpTip";
+ 
+ const terminal = (job: ExportJob) => ["completed", "failed", "cancelled"].includes(job.status);
+ 
+@@ -21,6 +22,7 @@
+   const [job, setJob] = useState<ExportJob | null>(null);
+   const [submitting, setSubmitting] = useState(false);
+   const [error, setError] = useState("");
++  const [stride, setStride] = useState(5);
+ 
+   useEffect(() => {
+     setJob(null);
+@@ -59,13 +61,13 @@
+     return () => { stopped = true; controller.abort(); window.clearTimeout(timer); };
+   }, [project?.projectId, jobId, key]);
+ 
+-  async function submit(format: string) {
++  async function submit(format: string, stride?: number) {
+     if (!project || !key || submitting) return;
+     const submittedKey = key;
+     setSubmitting(true);
+     setError("");
+     try {
+-      const created = await exportProject(project.projectId, format, project.activeVideoId);
++      const created = await exportProject(project.projectId, format, project.activeVideoId, stride);
+       localStorage.setItem(submittedKey, created.job_id);
+       if (currentKey.current !== submittedKey) return;
+       setJob(created);
+@@ -79,10 +81,23 @@
+ 
+   const active = submitting || Boolean(jobId && (!job || !terminal(job)));
+   return <div className="export-panel">
++    <div className="yolo-export">
++      <button className="primary" disabled={!project || active} title="All clips marked Done, as one YOLO dataset in a folder on the pod" onClick={() => void submit("yolo", stride)}><Download size={16} /> Export YOLO dataset</button>
++      <label>every <input type="number" aria-label="Every Nth frame" min={1} max={1000} value={stride} onChange={event => setStride(Math.min(1000, Math.max(1, Math.round(Number(event.target.value)) || 1)))} /> frames</label>
++      <HelpTip title="YOLO export">
++        <ul>
++          <li>Takes every clip whose status is <b>Done</b>, and puts it in train or val as set in the Videos list. Keep clips of one flight on the same side.</li>
++          <li>Each box is drawn around the mask, without stray specks. A frame with nothing on it gets an empty label file, so a Done clip without objects is all background.</li>
++          <li><b>Left out:</b> skipped frames (X), frames where a mask is out of date, and frames where an object was not tracked on to the end of the clip. The count is shown when it finishes.</li>
++          <li>Before its first mask an object is taken to be out of the picture. If it was visible earlier, propagate it backward.</li>
++          <li>Every export is a new folder; delete old ones on the pod when you no longer need them.</li>
++        </ul>
++      </HelpTip>
++    </div>
+     <div className={`export-select ${project ? "" : "disabled"}`}>
+       <Download size={18} />
+       <select disabled={!project || active} value="" onChange={event => { if (event.target.value) void submit(event.target.value); }}>
+-        <option value="">{active ? "Exporting…" : "Export annotations"}</option>
++        <option value="">{active ? "Exporting…" : "Other formats"}</option>
+         <option value="project_json">Project JSON</option>
+         <option value="mask_png">Mask PNG</option>
+         <option value="coco_video_json">COCO JSON</option>
+@@ -94,7 +109,9 @@
        <div className="propagation-progress-head"><span>{job.stage}</span><span>{Math.floor(job.progress)}%</span></div>
        <progress aria-label="Export progress" value={job.progress} max={100} />
        {job.status === "queued" && <span className="status-line">Job queued; you can keep labeling.</span>}
 -      {job.status === "completed" && job.download_url && <a className="command" href={job.download_url} download><Download size={16} />Download export</a>}
 +      {job.status === "completed" && job.download_url && <a className="command" href={job.download_url.replace(/^\/+/, "")} download><Download size={16} />Download export</a>}
++      {job.status === "completed" && job.summary && <span className="status-line">{job.summary}</span>}
 +      {job.status === "completed" && job.pod_path && <span className="status-line" title={job.pod_path}>Saved on pod: <code style={{ wordBreak: "break-all", userSelect: "all" }}>{job.pod_path}</code></span>}
        {job.error && <span className="status-line" role="alert">{job.error}</span>}
      </div>}
      {error && <span className="status-line" role="alert">{error}</span>}
 diff -ruN w1en_snapshot/src/components/HelpTip.tsx w1patched/frontend/src/components/HelpTip.tsx
---- w1en_snapshot/src/components/HelpTip.tsx	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/components/HelpTip.tsx	2026-12-20 23:36:57.287245992 +0200
+--- w1en_snapshot/src/components/HelpTip.tsx	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/components/HelpTip.tsx	2026-12-27 14:32:50.526894219 +0000
 @@ -0,0 +1,45 @@
 +// label_ui_kit: small "?" that explains a panel. Opens on hover or focus, stays open on click, Esc closes.
 +import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -925,8 +1059,8 @@ diff -ruN w1en_snapshot/src/components/HelpTip.tsx w1patched/frontend/src/compon
 +  </span>;
 +}
 diff -ruN w1en_snapshot/src/components/MaskLayer.tsx w1patched/frontend/src/components/MaskLayer.tsx
---- w1en_snapshot/src/components/MaskLayer.tsx	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/components/MaskLayer.tsx	2026-12-20 16:53:19.448188290 +0200
+--- w1en_snapshot/src/components/MaskLayer.tsx	2026-12-27 08:10:09.151963819 +0000
++++ w1patched/frontend/src/components/MaskLayer.tsx	2026-12-27 14:32:50.526907648 +0000
 @@ -1,6 +1,6 @@
  import { useEffect, useMemo, useRef, useState } from "react";
  import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
@@ -971,8 +1105,8 @@ diff -ruN w1en_snapshot/src/components/MaskLayer.tsx w1patched/frontend/src/comp
        .catch((error) => {
          if (!cancelled) setMessage(error instanceof Error ? error.message : "Failed to load frame masks.");
 diff -ruN w1en_snapshot/src/components/ObjectPanel.tsx w1patched/frontend/src/components/ObjectPanel.tsx
---- w1en_snapshot/src/components/ObjectPanel.tsx	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/components/ObjectPanel.tsx	1970-01-01 02:00:00.000000000 +0200
+--- w1en_snapshot/src/components/ObjectPanel.tsx	2026-12-27 08:10:09.151975382 +0000
++++ w1patched/frontend/src/components/ObjectPanel.tsx	1970-01-01 00:00:00.000000000 +0000
 @@ -1,100 +0,0 @@
 -import { Eye, EyeOff, Link2Off, Trash2 } from "lucide-react";
 -import { createObject, deleteObject, removeObjectFromSession, updateObject } from "../api/project";
@@ -1075,14 +1209,15 @@ diff -ruN w1en_snapshot/src/components/ObjectPanel.tsx w1patched/frontend/src/co
 -  );
 -}
 diff -ruN w1en_snapshot/src/components/ObjectRow.tsx w1patched/frontend/src/components/ObjectRow.tsx
---- w1en_snapshot/src/components/ObjectRow.tsx	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/components/ObjectRow.tsx	2026-12-24 14:17:20.664044361 +0200
-@@ -0,0 +1,136 @@
+--- w1en_snapshot/src/components/ObjectRow.tsx	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/components/ObjectRow.tsx	2026-12-27 14:32:50.526928784 +0000
+@@ -0,0 +1,134 @@
 +import { Eye, EyeOff, Link2Off, Trash2 } from "lucide-react";
-+import { memo, useEffect, useRef, useState } from "react";
++import { memo, useEffect, useRef } from "react";
 +import type { PointerEvent as ReactPointerEvent } from "react";
 +import { deleteObject, removeObjectFromSession, updateObject } from "../api/project";
 +import { useAnnotationStore } from "../store/annotationStore";
++import { setObjectClass } from "../store/classStore";
 +import { isRunning } from "../store/propagationStore";
 +import { useProjectStore } from "../store/projectStore";
 +import { countFrames, inRanges, type FrameRange, type Track } from "../store/trackStore";
@@ -1090,6 +1225,7 @@ diff -ruN w1en_snapshot/src/components/ObjectRow.tsx w1patched/frontend/src/comp
 +import { rgb } from "../utils/color";
 +import { normalizeObject } from "../utils/project";
 +import { requestError, say } from "../utils/say";
++import ClassSelect from "./ClassSelect";
 +import type { TimeView } from "./Dock";
 +
 +interface Props {
@@ -1101,12 +1237,10 @@ diff -ruN w1en_snapshot/src/components/ObjectRow.tsx w1patched/frontend/src/comp
 +const LANE_HEIGHT = 26;
 +
 +function ObjectRow({ object, index, selected, tracked, track, view, width, frameCount, onScrub, frameAt }: Props) {
-+  const [name, setName] = useState(object.category);
 +  const row = useRef<HTMLDivElement>(null);
 +  const lane = useRef<HTMLCanvasElement>(null);
 +  const pending = object.objectId < 0;
 +
-+  useEffect(() => setName(object.category), [object.category]);
 +  useEffect(() => { if (selected) row.current?.scrollIntoView({ block: "nearest" }); }, [selected]);
 +  useEffect(() => { if (lane.current) draw(lane.current, width, object.color, track, view); }, [width, object.color, track, view]);
 +
@@ -1148,7 +1282,6 @@ diff -ruN w1en_snapshot/src/components/ObjectRow.tsx w1patched/frontend/src/comp
 +    } catch (error) { say(requestError(error)); }
 +  }
 +
-+  const commit = () => { const value = name.trim(); if (value && value !== object.category) void patch({ category: value }); else setName(object.category); };
 +  const describe = (frame: number) => `Frame ${frame}: ${inRanges(track?.stale, frame) ? "out of date" : track?.keys.includes(frame) ? "clicked or drawn here" : inRanges(track?.masks, frame) ? "has a mask" : inRanges(track?.empty, frame) ? "not found by SAM" : "not done yet"}`;
 +  const done = countFrames(track?.masks) + countFrames(track?.empty) - countFrames(track?.stale);
 +
@@ -1158,8 +1291,7 @@ diff -ruN w1en_snapshot/src/components/ObjectRow.tsx w1patched/frontend/src/comp
 +        <span className="swatch" style={{ background: rgb(object.color) }} />
 +        <span className="dock-id" title={index < 9 ? `Key ${index + 1} selects it` : undefined}>{pending ? "…" : `#${object.objectId}`}</span>
 +        <span className={`dock-dot ${tracked ? "on" : ""}`} title={tracked ? "Tracked: Propagate includes it" : "Not tracked now: select it and click on it in the video to track it again"} />
-+        <input aria-label={`Object ${object.objectId} class`} value={name} disabled={pending} onChange={(event) => setName(event.target.value)} onBlur={commit}
-+          onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") { setName(object.category); event.currentTarget.blur(); } }} />
++        <ClassSelect value={object.category} label={`Object ${object.objectId} class`} title="Class on all its frames (Shift+1 … for the selected object)" onPick={(category) => void setObjectClass(object.objectId, category)} />
 +        <span className="dock-done" title={`${done} of ${frameCount} frames are up to date`}>{Math.floor((done / Math.max(1, frameCount)) * 100)}%</span>
 +        <button title="Show or hide (H)" disabled={pending} onClick={(event) => { event.stopPropagation(); void patch({ visible: !object.visible }); }}>{object.visible ? <Eye size={14} /> : <EyeOff size={14} />}</button>
 +        <button title="Stop tracking it (masks are kept)" disabled={!tracked} onClick={(event) => { event.stopPropagation(); void unlink(); }}><Link2Off size={14} /></button>
@@ -1215,8 +1347,8 @@ diff -ruN w1en_snapshot/src/components/ObjectRow.tsx w1patched/frontend/src/comp
 +  }
 +}
 diff -ruN w1en_snapshot/src/components/Playback.tsx w1patched/frontend/src/components/Playback.tsx
---- w1en_snapshot/src/components/Playback.tsx	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/components/Playback.tsx	2026-12-24 14:17:20.682557027 +0200
+--- w1en_snapshot/src/components/Playback.tsx	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/components/Playback.tsx	2026-12-27 14:32:50.526944640 +0000
 @@ -0,0 +1,121 @@
 +import { ChevronLeft, ChevronRight, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 +import { useEffect } from "react";
@@ -1340,13 +1472,13 @@ diff -ruN w1en_snapshot/src/components/Playback.tsx w1patched/frontend/src/compo
 +  }
 +}
 diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/components/PodBrowser.tsx
---- w1en_snapshot/src/components/PodBrowser.tsx	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/components/PodBrowser.tsx	2026-12-22 16:43:39.395319638 +0200
-@@ -0,0 +1,96 @@
+--- w1en_snapshot/src/components/PodBrowser.tsx	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/components/PodBrowser.tsx	2026-12-27 14:32:50.526966692 +0000
+@@ -0,0 +1,109 @@
 +// label_ui_kit: pick videos / frame folders that already live on the pod. Nothing is uploaded.
 +import axios from "axios";
 +import { ArrowUp, Film, Folder, FolderOpen, Images, RefreshCw } from "lucide-react";
-+import { useEffect, useState } from "react";
++import { useEffect, useState, type ReactNode } from "react";
 +import { listPodDir, type PodListing } from "../api/project";
 +
 +function errorText(error: unknown) {
@@ -1359,7 +1491,19 @@ diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/com
 +  return bytes > 1 << 30 ? `${(bytes / (1 << 30)).toFixed(1)} GB` : `${(bytes / (1 << 20)).toFixed(1)} MB`;
 +}
 +
-+export default function PodBrowser({ onClose, onImport }: { onClose: () => void; onImport: (paths: string[]) => Promise<void> }) {
++interface PodBrowserProps {
++  onClose: () => void;
++  onImport: (paths: string[]) => Promise<void>;
++  title?: string;           // defaults: the "Add videos" dialog
++  hint?: string;
++  actionLabel?: string;     // button text; the count of ticked items is appended
++  single?: boolean;         // allow one ticked item only
++  children?: ReactNode;     // extra options shown above the buttons
++}
++
++export default function PodBrowser({ onClose, onImport, title = "Add videos from the pod",
++  hint = "Files stay on the pod; only the frames you look at are sent to your browser. Tick video files, or a folder of frames.",
++  actionLabel = "Add", single = false, children }: PodBrowserProps) {
 +  const [listing, setListing] = useState<PodListing | null>(null);
 +  const [path, setPath] = useState<string>(() => localStorage.getItem("podBrowserPath") ?? "");
 +  const [typed, setTyped] = useState(path);
@@ -1383,7 +1527,7 @@ diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/com
 +
 +  useEffect(() => { void load(path); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 +
-+  const toggle = (item: string) => setSelected(value => value.includes(item) ? value.filter(v => v !== item) : [...value, item]);
++  const toggle = (item: string) => setSelected(value => value.includes(item) ? value.filter(v => v !== item) : (single ? [item] : [...value, item]));
 +
 +  async function submit() {
 +    if (!selected.length || busy) return;
@@ -1402,10 +1546,10 @@ diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/com
 +  const videos = listing?.entries.filter(e => e.kind === "video") ?? [];
 +  return <div className="account-screen account-modal" role="dialog" aria-modal="true" aria-labelledby="pod-browser-title" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
 +    <div className="account-card" style={{ width: "min(760px, 94vw)", boxSizing: "border-box", padding: 20, display: "grid", gap: 12 }}>
-+      <h2 id="pod-browser-title">Add videos from the pod</h2>
-+      <p style={{ margin: 0 }}>Files stay on the pod; only the frames you look at are sent to your browser. Tick video files, or a folder of frames.</p>
-+      {listing?.decoder?.mode === "video" && <div className="inline-note info">Videos are read directly from the file (torchcodec {listing.decoder.version}); no frames are copied. Keep the source file in place while you label it.</div>}
-+      {listing?.decoder?.mode === "jpeg" && <div className="inline-note">Videos will be converted to JPEG frames on the pod's disk (about 0.2–0.4 MB per 1080p frame): {listing.decoder.reason}.</div>}
++      <h2 id="pod-browser-title">{title}</h2>
++      <p style={{ margin: 0 }}>{hint}</p>
++      {!single && listing?.decoder?.mode === "video" && <div className="inline-note info">Videos are read directly from the file (torchcodec {listing.decoder.version}); no frames are copied. Keep the source file in place while you label it.</div>}
++      {!single && listing?.decoder?.mode === "jpeg" && <div className="inline-note">Videos will be converted to JPEG frames on the pod's disk (about 0.2–0.4 MB per 1080p frame): {listing.decoder.reason}.</div>}
 +      <form style={{ display: "flex", gap: 8 }} onSubmit={e => { e.preventDefault(); void load(typed.trim()); }}>
 +        <button type="button" className="command" title="Up" disabled={!listing?.parent} onClick={() => listing?.parent && void load(listing.parent)}><ArrowUp size={16} /></button>
 +        <input className="text-input" style={{ flex: 1, fontFamily: "monospace" }} value={typed} placeholder="/path/on/pod" onChange={e => setTyped(e.target.value)} aria-label="Pod path" />
@@ -1429,10 +1573,11 @@ diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/com
 +                <Film size={16} /><span style={{ flex: 1 }}>{entry.name}</span><span style={{ color: "#64748b" }}>{size(entry.size)}</span></label>}
 +        </div>)}
 +      </div>
++      {children}
 +      {error && <span className="status-line" role="alert" style={{ color: "#b42318" }}>{error}</span>}
 +      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-+        <button className="primary" disabled={!selected.length || busy} onClick={() => void submit()}>{busy ? "Adding…" : `Add ${selected.length || ""} to project`}</button>
-+        {videos.length > 1 && <button className="command" onClick={() => setSelected(value => Array.from(new Set([...value, ...videos.map(v => v.path)])))}>Select all videos here</button>}
++        <button className="primary" disabled={!selected.length || busy} onClick={() => void submit()}>{busy ? "Working…" : single ? actionLabel : `${actionLabel} ${selected.length || ""} to project`}</button>
++        {!single && videos.length > 1 && <button className="command" onClick={() => setSelected(value => Array.from(new Set([...value, ...videos.map(v => v.path)])))}>Select all videos here</button>}
 +        <button className="command" onClick={onClose}>Cancel</button>
 +        {selected.length > 0 && <span style={{ color: "#64748b", fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }} title={selected.join("\n")}>{selected.map(s => s.split("/").pop()).join(", ")}</span>}
 +      </div>
@@ -1440,8 +1585,8 @@ diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/com
 +  </div>;
 +}
 diff -ruN w1en_snapshot/src/components/ProjectManager.tsx w1patched/frontend/src/components/ProjectManager.tsx
---- w1en_snapshot/src/components/ProjectManager.tsx	2026-12-20 13:42:29.929182186 +0200
-+++ w1patched/frontend/src/components/ProjectManager.tsx	2026-12-20 21:46:03.809041594 +0200
+--- w1en_snapshot/src/components/ProjectManager.tsx	2026-12-27 08:10:09.151983125 +0000
++++ w1patched/frontend/src/components/ProjectManager.tsx	2026-12-27 14:32:50.526981493 +0000
 @@ -113,8 +113,8 @@
        {deleted && <p className="project-manager-hint">Projects in the trash keep their videos, annotations and exports; restore to keep labeling.</p>}
        <div className="project-manager-table" aria-busy={loading}>
@@ -1478,16 +1623,16 @@ diff -ruN w1en_snapshot/src/components/ProjectManager.tsx w1patched/frontend/src
 +  return date.toLocaleString(undefined, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
  }
 diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/components/ProjectPanel.tsx
---- w1en_snapshot/src/components/ProjectPanel.tsx	2026-12-20 13:42:29.928431699 +0200
-+++ w1patched/frontend/src/components/ProjectPanel.tsx	2026-12-24 14:25:01.763144561 +0200
+--- w1en_snapshot/src/components/ProjectPanel.tsx	2026-12-27 08:10:09.151992622 +0000
++++ w1patched/frontend/src/components/ProjectPanel.tsx	2026-12-27 14:32:50.526999291 +0000
 @@ -1,11 +1,13 @@
  import axios from "axios";
 -import { normalizeProject, applyProjectPayload, defaultProjectName } from "../utils/project";
 -import { FolderPlus, Search, Upload } from "lucide-react";
 -import { activateVideo, createProject, getProject, listProjects, uploadVideo, uploadVideoFolder, type ProjectSummary } from "../api/project";
 +import { normalizeProject, applyProjectPayload, defaultProjectName, clearWorkspace } from "../utils/project";
-+import { FolderOpen, FolderPlus, HardDrive, Search, Trash2 } from "lucide-react";
-+import { activateVideo, createProject, getProject, getVideoStats, importFromPod, listProjects, removeVideo, setVideoStatus, type LabelStatus, type ProjectSummary, type VideoStats } from "../api/project";
++import { FolderOpen, FolderPlus, HardDrive, Search, Sparkles, Trash2 } from "lucide-react";
++import { activateVideo, createProject, getProject, getVideoStats, importFromPod, importPipelineRun, listProjects, removeVideo, setVideoSplit, setVideoStatus, type LabelStatus, type Split, type ProjectSummary, type VideoStats } from "../api/project";
 +import PodBrowser from "./PodBrowser";
 +import HelpTip from "./HelpTip";
  import { useProjectStore } from "../store/projectStore";
@@ -1498,12 +1643,18 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
  
  
  export default function ProjectPanel() {
-@@ -23,7 +25,61 @@
+@@ -23,7 +25,83 @@
    const [creating, setCreating] = useState(false);
    const [createMessage, setCreateMessage] = useState("");
    const [videoFilter, setVideoFilter] = useState("");
 -  const [uploadProgress, setUploadProgress] = useState<{ completed: number; total: number } | null>(null);
 +  const [podOpen, setPodOpen] = useState(false);
++  const [runOpen, setRunOpen] = useState(false);
++  const [runMinScore, setRunMinScore] = useState("0.5");
++  const [runClasses, setRunClasses] = useState("");
++  const [runStride, setRunStride] = useState("1");
++  const [runOffset, setRunOffset] = useState("0");
++  const [runKeepSuspect, setRunKeepSuspect] = useState(false);
 +  const [stats, setStats] = useState<Record<string, VideoStats>>({});
 +
 +  // per-video progress (labelled frames, objects, status); refreshed after segment / propagate / delete
@@ -1528,6 +1679,11 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
 +    if (!project) return;
 +    try { setStats(await setVideoStatus(project.projectId, videoId, status)); window.dispatchEvent(new Event("projects-changed")); }
 +    catch (error) { window.alert(axios.isAxiosError(error) && typeof error.response?.data?.detail === "string" ? error.response.data.detail : "Could not change the status."); }
++  }
++  async function onSplit(videoId: string, split: Split) {
++    if (!project) return;
++    try { setStats(await setVideoSplit(project.projectId, videoId, split)); }
++    catch (error) { window.alert(axios.isAxiosError(error) && typeof error.response?.data?.detail === "string" ? error.response.data.detail : "Could not change train/val."); }
 +  }
 +  const importing = (project?.videos ?? []).some(video => video.importState === "queued" || video.importState === "processing");
 +
@@ -1558,10 +1714,21 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
 +    if (current && current.projectId === fresh.projectId) setProject({ ...current, videos: fresh.videos });
 +    else setProject(fresh);
 +  }
++
++  // Pseudo-labels from a pipeline run (pipeline/sam31_video.py) become ordinary objects to review and fix.
++  async function onImportRun(paths: string[]) {
++    if (!project || !paths.length) return;
++    const projectId = project.projectId, videoId = project.activeVideoId;
++    const result = await importPipelineRun(projectId, videoId, paths[0], {
++      min_score: Number(runMinScore) || 0, stride: Math.max(1, Number(runStride) || 1), frame_offset: Number(runOffset) || 0,
++      skip_suspect: !runKeepSuspect, classes: runClasses.trim() ? runClasses.split(",").map(c => c.trim()).filter(Boolean) : undefined });
++    if (useProjectStore.getState().project?.projectId === projectId) applyProjectPayload(await getProject(projectId, videoId));
++    setCreateMessage(`Imported ${result.annotations} pseudo-labels on ${result.frames} frames (${Object.keys(result.objects).length} objects)`);
++  }
  
    const filteredVideos = useMemo(() => {
      const videos = project?.videos ?? [];
-@@ -36,7 +92,7 @@
+@@ -36,7 +114,7 @@
    useEffect(() => {
      let active = true;
      const timer = window.setTimeout(() => {
@@ -1570,7 +1737,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
          if (active) { setProjects(data.projects); setProjectTotal(data.total); }
        }).catch(() => { if (active) setCreateMessage("Failed to load project list"); });
      }, 200);
-@@ -55,6 +111,40 @@
+@@ -55,6 +133,40 @@
      applyProjectPayload(data);
    }
  
@@ -1611,7 +1778,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
    async function openVideo(videoId: string) {
      if (!project || !videoId) return;
      const data = await activateVideo(project.projectId, videoId);
-@@ -90,46 +180,25 @@
+@@ -90,46 +202,26 @@
      }
    }
  
@@ -1658,6 +1825,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
 +      <div className="panel-title">Project<HelpTip title="Projects and videos">
 +        <ul>
 +          <li><b>Status</b>: <i>To do</i> (no labels) and <i>In progress</i> (some frames labelled) are set automatically. <i>Done</i> is yours to set from the dropdown; <i>Auto</i> goes back to automatic.</li>
++          <li><b>train / val</b> decides where a Done clip goes in the YOLO export.</li>
 +          <li><b>Add from pod</b> uses files already on the pod; nothing is uploaded. With torchcodec a video is only scanned (a second or two) and its frames are decoded when you look at them, so <b>keep the source file where it is</b> while labelling. Without torchcodec the clip is converted to JPEG frames in the background (the Add dialog says which).</li>
 +          <li>The first view of a far-away frame can take up to a second or two (the decoder starts from the previous keyframe); stepping and playback are read ahead.</li>
 +          <li><b>Removing a clip</b> moves its masks, labels and exports into the project's <code>removed_videos</code> folder (recoverable by hand) and deletes any JPEG frames made for it. The original video file is never touched.</li>
@@ -1675,7 +1843,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
        <button className="command" disabled={creating} onClick={() => {
          if (!showCreate) {
            const name = defaultProjectName();
-@@ -141,6 +210,7 @@
+@@ -141,6 +233,7 @@
        }} title="Create project">
          <FolderPlus size={18} /> New
        </button>
@@ -1683,7 +1851,7 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
        {showCreate && (
          <div className="create-project-panel">
            <label>
-@@ -178,51 +248,23 @@
+@@ -178,51 +271,37 @@
            {createMessage && <span className="status-line">{createMessage}</span>}
          </div>
        )}
@@ -1727,9 +1895,11 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
 +        <button className="command" disabled={!project} title={project ? "Add videos or frame folders that are on the pod" : "Open or create a project first"} onClick={() => setPodOpen(true)} style={{ gridColumn: "1 / -1" }}>
 +          <HardDrive size={18} /> Add from pod
 +        </button>
++        <button className="command" disabled={!project?.activeVideoId} title={project?.activeVideoId ? "Load SAM 3.1 pseudo-labels from a pipeline run folder into this video" : "Open a video first"} onClick={() => setRunOpen(true)} style={{ gridColumn: "1 / -1" }}>
++          <Sparkles size={18} /> Import pseudo-labels
++        </button>
        </div>
-+      {podOpen && <PodBrowser onClose={() => setPodOpen(false)} onImport={onImportFromPod} />}
-       {createMessage && !showCreate && <span className="status-line">{createMessage}</span>}
+-      {createMessage && !showCreate && <span className="status-line">{createMessage}</span>}
 -      {uploadProgress && (
 -        <div className="upload-progress">
 -          <div className="upload-progress-head">
@@ -1743,13 +1913,25 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
 -        <div className="meta project-meta">
 -          <strong>{project.name}</strong>
 -          {project.videos.length === 0 && <span>No videos uploaded</span>}
--        </div>
++      {podOpen && <PodBrowser onClose={() => setPodOpen(false)} onImport={onImportFromPod} />}
++      {runOpen && <PodBrowser single title="Import pseudo-labels" actionLabel="Import into this video"
++        hint="Tick a pipeline run folder (holds frames.jsonl from sam31_video.py). Its tracks become objects in the open video, named by class; review and fix them like propagated masks."
++        onClose={() => setRunOpen(false)} onImport={onImportRun}>
++        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
++          <label>Min score<input className="text-input" value={runMinScore} onChange={e => setRunMinScore(e.target.value)} /></label>
++          <label>Classes<input className="text-input" placeholder="all" value={runClasses} onChange={e => setRunClasses(e.target.value)} /></label>
++          <label>Every n-th frame<input className="text-input" value={runStride} onChange={e => setRunStride(e.target.value)} /></label>
++          <label title="labeler frame = run frame - offset (when this video is a clip of the run's video)">Frame offset<input className="text-input" value={runOffset} onChange={e => setRunOffset(e.target.value)} /></label>
+         </div>
 -      )}
++        <label style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 400 }}><input type="checkbox" checked={runKeepSuspect} onChange={e => setRunKeepSuspect(e.target.checked)} /> Also import boxes flagged as suspect (jump guard)</label>
++      </PodBrowser>}
++      {createMessage && !showCreate && <span className="status-line">{createMessage}</span>}
 +      {project && project.videos.length === 0 && <span className="empty-prompts">No videos yet: click Add from pod</span>}
        {project && project.videos.length > 0 && (
          <div className="video-picker">
            <div className="video-picker-title">
-@@ -240,19 +282,42 @@
+@@ -240,19 +319,46 @@
                const active = video.videoId === project.activeVideoId;
                const label = videoDisplayLabel(video);
                return (
@@ -1770,8 +1952,8 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
                    <span className="video-path">{video.relativePath ?? video.videoId}</span>
 -                  <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps</span>
 +                  {(!video.importState || video.importState === "ready") && <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps · {video.width}×{video.height}</span>}
-+                  {(!video.importState || video.importState === "ready") && video.videoId && stats[video.videoId] && <span className="video-meta" style={{ minHeight: 20, lineHeight: "20px", paddingLeft: 126, marginRight: -24 }}>
-+                    <span title={`${stats[video.videoId].annotated_frames} of ${stats[video.videoId].frame_count || video.frameCount} frames labelled`}>{stats[video.videoId].annotated_frames} fr · {stats[video.videoId].objects} obj</span>
++                  {(!video.importState || video.importState === "ready") && video.videoId && stats[video.videoId] && <span className="video-meta" style={{ paddingBottom: 23 }}>
++                    <span title={`${stats[video.videoId].annotated_frames} of ${stats[video.videoId].frame_count || video.frameCount} frames labelled`}>{stats[video.videoId].annotated_frames} labelled · {stats[video.videoId].objects} objects</span>
 +                  </span>}
 +                  {(video.importState === "queued" || video.importState === "processing") && <span className="video-meta">
 +                    Preparing on pod… {video.importDone ?? 0}{video.importTotal ? ` / ${video.importTotal}` : ""} frames
@@ -1779,23 +1961,27 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
 +                  </span>}
 +                  {video.importState === "failed" && <span className="video-meta" style={{ color: "#b42318" }}>Failed: {video.importError}</span>}
 +                  {video.importNote && video.importState !== "failed" && <span className="video-meta" title={video.importNote}>JPEG frames (no torchcodec)</span>}
-                 </button>
++                </button>
 +                {video.videoId && stats[video.videoId] && <select aria-label={`Status of ${video.name}`} title="Label status (Done is set by you; the others follow the labels)"
 +                  value={stats[video.videoId].label_status_manual ? stats[video.videoId].label_status : ""}
 +                  onChange={(event) => video.videoId && void onStatus(video.videoId, (event.target.value || null) as LabelStatus | null)}
 +                  style={{ position: "absolute", bottom: 6, left: 7, width: 122, height: 20, fontSize: 11, fontWeight: 600, border: 0, borderRadius: 5, padding: "0 2px", ...STATUS_LOOK[stats[video.videoId].label_status] }}>
 +                  <option value="">{stats[video.videoId].label_status_manual ? "Auto" : `${STATUS_NAME[stats[video.videoId].label_status]} (auto)`}</option><option value="todo">To do</option><option value="in_progress">In progress</option><option value="done">Done</option>
 +                </select>}
++                {video.videoId && stats[video.videoId] && <select className={`split-select ${stats[video.videoId].split}`} aria-label={`Dataset half of ${video.name}`} title="Train or val in the YOLO export. Keep clips of one flight on the same side."
++                  value={stats[video.videoId].split} onChange={(event) => video.videoId && void onSplit(video.videoId, event.target.value as Split)}>
++                  <option value="train">train</option><option value="val">val</option>
++                </select>}
 +                <button type="button" className="video-remove" title="Remove from project (the pod file is not touched)" aria-label={`Remove ${video.name}`}
 +                  onClick={() => video.videoId && void onRemoveVideo(video.videoId, video.name)}
 +                  style={{ position: "absolute", top: 4, right: 4, border: "none", background: "transparent", color: "#64748b", cursor: "pointer", padding: 4, borderRadius: 5, lineHeight: 0 }}>
 +                  <Trash2 size={15} />
-+                </button>
+                 </button>
 +                </div>
                );
              })}
              {filteredVideos.length === 0 && <span className="empty-prompts">No matching videos</span>}
-@@ -291,6 +356,10 @@
+@@ -291,6 +397,10 @@
    return [video.name, video.relativePath, video.videoId].filter(Boolean).join(" ");
  }
  
@@ -1807,8 +1993,8 @@ diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/c
    if (!value) return null;
    return (
 diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/components/PromptPanel.tsx
---- w1en_snapshot/src/components/PromptPanel.tsx	2026-12-20 13:42:29.931073648 +0200
-+++ w1patched/frontend/src/components/PromptPanel.tsx	1970-01-01 02:00:00.000000000 +0200
+--- w1en_snapshot/src/components/PromptPanel.tsx	2026-12-27 08:10:09.152002493 +0000
++++ w1patched/frontend/src/components/PromptPanel.tsx	1970-01-01 00:00:00.000000000 +0000
 @@ -1,171 +0,0 @@
 -import { isCurrentProject } from "../utils/project";
 -import { Repeat, Square } from "lucide-react";
@@ -1982,8 +2168,8 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
 -  return error instanceof DOMException && error.name === "AbortError";
 -}
 diff -ruN w1en_snapshot/src/components/PropagateBar.tsx w1patched/frontend/src/components/PropagateBar.tsx
---- w1en_snapshot/src/components/PropagateBar.tsx	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/components/PropagateBar.tsx	2026-12-24 14:22:46.675580154 +0200
+--- w1en_snapshot/src/components/PropagateBar.tsx	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/components/PropagateBar.tsx	2026-12-27 14:32:50.527019983 +0000
 @@ -0,0 +1,77 @@
 +import { Repeat, Square } from "lucide-react";
 +import { useEffect, useRef, useState } from "react";
@@ -2052,10 +2238,10 @@ diff -ruN w1en_snapshot/src/components/PropagateBar.tsx w1patched/frontend/src/c
 +          <li><b>Forward</b> goes on from each object's first click, <b>Backward</b> fills the frames before its last click, <b>Both ways</b> does the whole range.</li>
 +          <li><b>Stop (G)</b> keeps everything done so far. Propagate again and it continues where it stopped, so running the whole clip is safe.</li>
 +          <li><b>Fixing drift:</b> go to the first bad frame and click on the object there (Shift+click to cut away). The masks after it turn striped; Propagate redoes just those, up to the next frame you clicked on.</li>
-+          <li>After a break the SAM session may have been released (grey dots). Click each object once, best near where its bar ends, and propagate: it carries on from there.</li>
++          <li>After a break or a restart just propagate: tracking carries on from the saved masks.</li>
 +          <li>Frames you clicked on, drew by hand or locked are never overwritten.</li>
 +          <li>Only the objects you clicked on, or found with a text or box prompt, are followed. New objects entering later need their own click.</li>
-+          <li><b>Memory:</b> SAM keeps image features per clicked object per frame in RAM, which it needs for only a few recent frames. The app now drops the rest as it goes, along with the full-size masks on the GPU.</li>
++          <li><b>Many objects:</b> objects are tracked together, so 16 cost little more than one. It goes fastest when they were clicked on the same frame.</li>
 +        </ul>
 +      </HelpTip>
 +      {message && <span className="propagate-message" title={message}>{message}</span>}
@@ -2063,8 +2249,8 @@ diff -ruN w1en_snapshot/src/components/PropagateBar.tsx w1patched/frontend/src/c
 +  );
 +}
 diff -ruN w1en_snapshot/src/components/Timeline.tsx w1patched/frontend/src/components/Timeline.tsx
---- w1en_snapshot/src/components/Timeline.tsx	2026-12-20 11:10:04.028710574 +0200
-+++ w1patched/frontend/src/components/Timeline.tsx	1970-01-01 02:00:00.000000000 +0200
+--- w1en_snapshot/src/components/Timeline.tsx	2026-12-27 08:10:09.152009606 +0000
++++ w1patched/frontend/src/components/Timeline.tsx	1970-01-01 00:00:00.000000000 +0000
 @@ -1,168 +0,0 @@
 -import { ChevronLeft, ChevronRight, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 -import { useEffect, useState } from "react";
@@ -2235,8 +2421,8 @@ diff -ruN w1en_snapshot/src/components/Timeline.tsx w1patched/frontend/src/compo
 -  }
 -}
 diff -ruN w1en_snapshot/src/components/ToolPanel.tsx w1patched/frontend/src/components/ToolPanel.tsx
---- w1en_snapshot/src/components/ToolPanel.tsx	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/components/ToolPanel.tsx	1970-01-01 02:00:00.000000000 +0200
+--- w1en_snapshot/src/components/ToolPanel.tsx	2026-12-27 08:10:09.152016431 +0000
++++ w1patched/frontend/src/components/ToolPanel.tsx	1970-01-01 00:00:00.000000000 +0000
 @@ -1,184 +0,0 @@
 -import { isCurrentProject } from "../utils/project";
 -import { Sparkles, Trash2, X } from "lucide-react";
@@ -2423,9 +2609,9 @@ diff -ruN w1en_snapshot/src/components/ToolPanel.tsx w1patched/frontend/src/comp
 -  return "Request failed.";
 -}
 diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/components/TopControls.tsx
---- w1en_snapshot/src/components/TopControls.tsx	2026-12-20 13:42:29.932060388 +0200
-+++ w1patched/frontend/src/components/TopControls.tsx	2026-12-24 14:18:42.812375155 +0200
-@@ -1,17 +1,40 @@
+--- w1en_snapshot/src/components/TopControls.tsx	2026-12-27 08:10:09.152024113 +0000
++++ w1patched/frontend/src/components/TopControls.tsx	2026-12-27 14:32:50.527034853 +0000
+@@ -1,17 +1,42 @@
  import { isCurrentProject } from "../utils/project";
 -import { BoxSelect, CircleMinus, CirclePlus, MousePointer2, PencilLine, Play, RectangleHorizontal, RotateCcw, Power } from "lucide-react";
 -import { useEffect, useState } from "react";
@@ -2437,7 +2623,9 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
  import { useAnnotationStore } from "../store/annotationStore";
  import { useProjectStore } from "../store/projectStore";
 +import { setNewClass, useClickStore } from "../store/clickStore";
++import { setClasses } from "../store/classStore";
 +import { findAll } from "../utils/samSession";
++import ClassSelect from "./ClassSelect";
 +import HelpTip from "./HelpTip";
  
 -export default function TopControls() {
@@ -2469,7 +2657,15 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
    const [resources, setResources] = useState<{ pool: boolean; free: number } | null>(null);
  
    useEffect(() => {
-@@ -46,6 +69,7 @@
+@@ -27,6 +52,7 @@
+     let active = true;
+     const refresh = () => getHealth().then(health => {
+       if (!active) return;
++      setClasses(health.classes);
+       const store = useAnnotationStore.getState();
+       if (!store.sessionId) {
+         store.setBackend(health.sam_backend);
+@@ -46,6 +72,7 @@
      setMessage("");
      if (!project) return;
      const current = project;
@@ -2477,7 +2673,7 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
      getVideoSession(current.projectId, current.activeVideoId, controller.signal).then(result => {
        if (controller.signal.aborted || !isCurrentProject(current.projectId, current.activeVideoId)) return;
        if (result.session) {
-@@ -54,13 +78,18 @@
+@@ -54,13 +81,18 @@
          store.setSession(result.session.session_id, result.backend);
          store.addSessionObjectIds(result.session.object_ids);
          store.setSamDevice(result.device);
@@ -2499,7 +2695,7 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
  
    useEffect(() => {
      if (!project) return;
-@@ -73,7 +102,7 @@
+@@ -73,7 +105,7 @@
          if (!active || !isCurrentProject(project.projectId, project.activeVideoId) || useAnnotationStore.getState().sessionId !== expected) return;
          if (result.session?.session_id !== expected) {
            useAnnotationStore.getState().clearSession();
@@ -2508,7 +2704,7 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
          }
        } catch { /* Keep the session display during temporary network failures. */ }
      }, 15000);
-@@ -109,7 +138,7 @@
+@@ -109,7 +141,7 @@
        await resetSession(project.projectId, state.sessionId, project.activeVideoId);
        if (!isCurrentProject(project.projectId, project.activeVideoId)) return;
        state.resetSessionObjects();
@@ -2517,7 +2713,7 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
      } catch (error) {
        setMessage(errorMessage(error));
      } finally {
-@@ -133,33 +162,54 @@
+@@ -133,33 +165,55 @@
      }
    }
  
@@ -2559,10 +2755,10 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
 -        <span>{formatBackendName(state.backend)} · {state.samDevice}{resources?.pool ? ` · Idle GPU ${resources.free}` : ""}</span>
 -        <span>Session: {state.sessionId ? state.sessionId.slice(0, 8) : "Not started"}</span>
 -        {message && <span>{message}</span>}
-+      <label className="top-field" title="Class given to objects you click on. It is the label in exports; SAM ignores it.">Class
-+        <input value={newClass} placeholder="object N" onChange={(event) => setNewClass(event.target.value)} />
++      <label className="top-field" title="Class given to the next objects you click on. SAM ignores it.">New objects
++        <ClassSelect value={newClass} label="Class of new objects" onPick={setNewClass} />
 +      </label>
-+      <div className="top-field find" title="Finds every match on this frame and restarts SAM's tracking with them">
++      <div className="top-field find" title="Finds every match on this frame">
 +        <input className="top-text-prompt" aria-label="Text prompt" value={state.textPrompt} onChange={(e) => state.setTextPrompt(e.target.value)} placeholder="Find all by text (T)"
 +          onKeyDown={(e) => {
 +            if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); void findAll(newClass); }
@@ -2574,7 +2770,8 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
 +        <ul>
 +          <li><b>Clicks</b> are for one object at a time, and every click runs at once. Left click adds to the selected object, right click makes a new one, Shift+click cuts away. Click a point again to remove it, Ctrl+Z undoes the last one.</li>
 +          <li>Scroll over the video to switch between objects; Shift+scroll steps frames, Ctrl+scroll zooms, middle-drag moves the picture.</li>
-+          <li><b>Text or a box</b> means "find every one of these" on this frame, and <b>restarts SAM's tracking</b>: earlier objects keep their masks but stop propagating until you click on them again.</li>
++          <li><b>Text or a box</b> means "find every one of these" on this frame. Each match becomes a new object, also one you had already labeled.</li>
++          <li>Objects found by text get the class picked under <b>New objects</b>, unless the text is itself one of the classes.</li>
 +          <li>So start with text or a box if you want one, propagate, then add single objects by clicking.</li>
 +        </ul>
 +      </HelpTip>
@@ -2596,8 +2793,8 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
    );
  }
 diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/components/VideoCanvas.tsx
---- w1en_snapshot/src/components/VideoCanvas.tsx	2026-12-20 11:10:04.029320164 +0200
-+++ w1patched/frontend/src/components/VideoCanvas.tsx	2026-12-24 14:22:46.675450278 +0200
+--- w1en_snapshot/src/components/VideoCanvas.tsx	2026-12-27 08:10:09.152032514 +0000
++++ w1patched/frontend/src/components/VideoCanvas.tsx	2026-12-27 14:32:50.527051158 +0000
 @@ -1,11 +1,14 @@
 -import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 -import axios from "axios";
@@ -2942,11 +3139,12 @@ diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/co
      if (tool === "manual-bbox") {
        setBox(undefined);
      }
-@@ -352,89 +309,57 @@
+@@ -352,89 +309,58 @@
      setSelectedObjectId(nextObject.objectId);
    }
  
 +  const tracks = useTrackStore((store) => store.tracks);
++  const skipped = useTrackStore((store) => inRanges(store.skip, frameIndex));
 +
    if (!project || project.frameCount === 0) {
 -    return <main className="canvas-empty">Create a project and upload a video.</main>;
@@ -2957,7 +3155,7 @@ diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/co
 +  const state = selectedObject === undefined ? "" : selectedObject.objectId < 0 ? "asking SAM…"
 +    : inRanges(track?.stale, frameIndex) ? "out of date here: propagate"
 +    : inRanges(track?.masks, frameIndex) ? "on this frame"
-+    : inRanges(track?.empty, frameIndex) ? "not found here" : "no mask here yet";
++    : inRanges(track?.empty, frameIndex) ? (pointing ? "not found here: click it to track it from this frame" : "not found here") : "no mask here yet";
 +
    return (
 -    <main ref={shellRef} className="canvas-shell">
@@ -3057,15 +3255,16 @@ diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/co
            </span>
          ))}
          {manualPolygon.length > 0 && project && (
-@@ -454,40 +379,39 @@
+@@ -454,40 +380,40 @@
          )}
          </div>
        </div>
 +      </div>
 +      <div className="canvas-hud">
 +        {selectedObject
-+          ? <><span className="swatch" style={{ background: rgb(selectedObject.color) }} /><strong>{selectedObject.objectId > 0 ? `#${selectedObject.objectId} ` : ""}{selectedObject.category}</strong><span className="canvas-hud-state">{state}{sessionId && selectedObject.objectId > 0 && !sessionObjectIds.includes(selectedObject.objectId) ? " · not tracked, click it to track again" : ""}</span></>
++          ? <><span className="swatch" style={{ background: rgb(selectedObject.color) }} /><strong>{selectedObject.objectId > 0 ? `#${selectedObject.objectId} ` : ""}{selectedObject.category.replace(/_/g, " ")}</strong><span className="canvas-hud-state">{state}{sessionId && selectedObject.objectId > 0 && !sessionObjectIds.includes(selectedObject.objectId) ? " · not tracked, click it to track again" : ""}</span></>
 +          : <strong>No object selected</strong>}
++        {skipped && <span className="canvas-hud-skip">skipped in the export</span>}
 +        {pointing && <span className="canvas-hud-keys">left click: {tool === "negative" ? "cut from" : selectedObject ? "add to" : "new object"}{selectedObject ? " this object" : ""} · right click: new object · wheel: switch object</span>}
 +        {tool === "box" && <span className="canvas-hud-keys">draw a box around one example, then Enter finds every match</span>}
 +      </div>
@@ -3121,7 +3320,7 @@ diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/co
  function nextBoxFromDrag(box: [number, number, number, number], handle: BoxDragHandle, dx: number, dy: number, imageWidth: number, imageHeight: number): [number, number, number, number] {
    let [x1, y1, x2, y2] = box;
    if (handle === "move") {
-@@ -508,11 +432,10 @@
+@@ -508,11 +434,10 @@
    return Math.max(min, Math.min(max, value));
  }
  
@@ -3134,7 +3333,7 @@ diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/co
    onDragStart?: (event: React.PointerEvent, handle: BoxDragHandle) => void;
  }) {
    const project = useProjectStore((s) => s.project);
-@@ -525,16 +448,10 @@
+@@ -525,16 +450,10 @@
      <button
        className={`box-overlay ${selected ? "selected" : ""}`}
        style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%`, color }}
@@ -3152,8 +3351,8 @@ diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/co
        <span className="box-handle top-left" onPointerDown={(event) => onDragStart?.(event, "top-left")} />
        <span className="box-handle top-right" onPointerDown={(event) => onDragStart?.(event, "top-right")} />
 diff -ruN w1en_snapshot/src/store/annotationStore.ts w1patched/frontend/src/store/annotationStore.ts
---- w1en_snapshot/src/store/annotationStore.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/store/annotationStore.ts	2026-12-24 14:16:13.804603498 +0200
+--- w1en_snapshot/src/store/annotationStore.ts	2026-12-27 08:10:09.152057259 +0000
++++ w1patched/frontend/src/store/annotationStore.ts	2026-12-27 14:32:50.527106869 +0000
 @@ -1,15 +1,8 @@
  import { create } from "zustand";
 -import type { BoxPrompt, PointPrompt } from "../types/annotation";
@@ -3365,26 +3564,65 @@ diff -ruN w1en_snapshot/src/store/annotationStore.ts w1patched/frontend/src/stor
 +  else delete next[frameIndex];
 +  return next;
  }
+diff -ruN w1en_snapshot/src/store/classStore.ts w1patched/frontend/src/store/classStore.ts
+--- w1en_snapshot/src/store/classStore.ts	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/store/classStore.ts	2026-12-27 14:32:50.527191713 +0000
+@@ -0,0 +1,34 @@
++// label_ui_kit: the fixed class list (from the server) and the class of the selected or next object.
++import { create } from "zustand";
++import { updateObject } from "../api/project";
++import { normalizeObject } from "../utils/project";
++import { requestError, say } from "../utils/say";
++import { setNewClass, useClickStore } from "./clickStore";
++import { useProjectStore } from "./projectStore";
++
++export const useClassStore = create<{ classes: string[] }>(() => ({ classes: [] }));
++
++export function setClasses(classes: string[]) {
++  useClassStore.setState({ classes });
++  if (!classes.includes(useClickStore.getState().newClass)) setNewClass("");  // a name typed before the list was fixed
++}
++
++export async function setObjectClass(objectId: number, category: string) {
++  const { project } = useProjectStore.getState();
++  if (!project) return;
++  const show = (change: { category: string }) => useProjectStore.setState((state) => ({ objects: state.objects.map(item => item.objectId === objectId ? { ...item, ...change } : item) }));
++  if (objectId < 0) { show({ category }); return; }  // SAM is still making it; the click store sends the class along
++  try {
++    show(normalizeObject(await updateObject(project.projectId, objectId, { category }, project.activeVideoId)));
++  } catch (error) { say(requestError(error)); }
++}
++
++/** Shift+number: class of the selected object, and of the objects clicked after it. */
++export function pickClass(index: number) {
++  const category = useClassStore.getState().classes[index];
++  if (!category) return;
++  setNewClass(category);
++  const { selectedObjectId } = useProjectStore.getState();
++  if (selectedObjectId !== undefined) void setObjectClass(selectedObjectId, category);
++  say(selectedObjectId === undefined ? `New objects are now: ${category}` : `${selectedObjectId > 0 ? `#${selectedObjectId}` : "This object"} is ${category}. New objects too.`);
++}
 diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/clickStore.ts
---- w1en_snapshot/src/store/clickStore.ts	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/store/clickStore.ts	2026-12-24 14:22:46.675180171 +0200
-@@ -0,0 +1,228 @@
+--- w1en_snapshot/src/store/clickStore.ts	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/store/clickStore.ts	2026-12-27 14:32:50.527125852 +0000
+@@ -0,0 +1,253 @@
 +// label_ui_kit: click-to-segment. Every click is sent to SAM at once; clicks made while SAM is busy are
 +// shown straight away and sent together. SAM needs all points of an object on a frame each time, so the
 +// full set is kept per object and frame. An object made by a click has a negative id until SAM returns.
 +import { create } from "zustand";
 +import { invalidateFrameAnnotations, invalidateVideoAnnotations } from "../api/annotation";
 +import { deleteObject, forgetClicks } from "../api/project";
-+import { segmentFrame } from "../api/sam";
++import { getVideoSession, segmentFrame } from "../api/sam";
 +import type { PointPrompt, TrackedObject } from "../types/annotation";
 +import type { ProjectInfo } from "../types/project";
 +import { isCurrentProject, normalizeObject } from "../utils/project";
 +import { ensureSession } from "../utils/samSession";
 +import { requestError, say } from "../utils/say";
 +import { useAnnotationStore } from "./annotationStore";
++import { setObjectClass } from "./classStore";
 +import { useProjectStore } from "./projectStore";
 +import { isRunning, usePropagationStore } from "./propagationStore";
-+import { countFrames, loadTracks, useTrackStore } from "./trackStore";
++import { countFrames, hasFrame, loadTracks, useTrackStore } from "./trackStore";
 +
 +type PointSets = Record<number, Record<number, PointPrompt[]>>;  // object -> frame -> points
 +interface Job { objectId: number; frameIndex: number; scope?: string }
@@ -3426,8 +3664,8 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +    objectId = addTemporaryObject(frameIndex);
 +  }
 +  const existing = useClickStore.getState().points[objectId]?.[frameIndex] ?? [];
-+  if (point.label !== 1 && !existing.length && !useAnnotationStore.getState().sessionObjectIds.includes(objectId)) {
-+    say("This object is not tracked right now. Click on it (positive point) first.");
++  if (point.label !== 1 && !existing.length && !hasFrame(useTrackStore.getState().tracks[objectId]?.masks, frameIndex)) {
++    say("This object has no mask on this frame to cut from. Click on it (positive point) first.");
 +    return;
 +  }
 +  usePropagationStore.setState({ message: "" });
@@ -3469,7 +3707,7 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +  const id = nextTemporary;
 +  nextTemporary -= 1;
 +  const store = useProjectStore.getState();
-+  const object: TrackedObject = { objectId: id, trackId: id, category: useClickStore.getState().newClass.trim() || "new object", color: [255, 190, 11], visible: true, locked: false, createdFrame: frameIndex };
++  const object: TrackedObject = { objectId: id, trackId: id, category: useClickStore.getState().newClass || NEW_OBJECT, color: [255, 190, 11], visible: true, locked: false, createdFrame: frameIndex };
 +  useProjectStore.setState({ objects: [...store.objects, object], selectedObjectId: id });
 +  return id;
 +}
@@ -3507,6 +3745,7 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +        if (!isCurrentProject(project.projectId, project.activeVideoId)) continue;
 +        revert(job);
 +        say(requestError(error));
++        await syncSessionObjects(project.projectId, project.activeVideoId);
 +      }
 +    }
 +  } finally {
@@ -3517,16 +3756,30 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +  window.dispatchEvent(new Event("video-stats-changed"));
 +}
 +
++/** A failed click can leave the object out of the SAM session (it was being restarted): show what is really tracked. */
++async function syncSessionObjects(projectId: string, videoId?: string) {
++  try {
++    const { session } = await getVideoSession(projectId, videoId);
++    const store = useAnnotationStore.getState();
++    if (!session || session.session_id !== store.sessionId || !isCurrentProject(projectId, videoId)) return;
++    store.resetSessionObjects();
++    store.addSessionObjectIds(session.object_ids);
++  } catch { /* the session poll catches up */ }
++}
++
 +async function segment(projectId: string, videoId: string | undefined, job: Job, points: PointPrompt[]) {
 +  const sessionId = await ensureSession(projectId, videoId);
 +  const isNew = job.objectId < 0;
++  const sentClass = isNew ? chosenClass(job.objectId) : undefined;
 +  const response = await segmentFrame(projectId, { session_id: sessionId, frame_index: job.frameIndex, points,
-+    object_id: isNew ? undefined : job.objectId, category: isNew ? useClickStore.getState().newClass.trim() || undefined : undefined }, videoId);
++    object_id: isNew ? undefined : job.objectId, category: sentClass }, videoId);
 +  if (!isCurrentProject(projectId, videoId)) return;
 +  const [key, result] = Object.entries<any>(response.objects)[0]; // eslint-disable-line @typescript-eslint/no-explicit-any
 +  const objectId = Number(key);
++  const lateClass = isNew ? chosenClass(job.objectId) : undefined;  // picked while SAM was working
 +  if (isNew) adopt(job.objectId, objectId);
 +  upsertObject(normalizeObject(result.object), isNew ? job.objectId : objectId);
++  if (lateClass && lateClass !== sentClass) await setObjectClass(objectId, lateClass);
 +  confirmed = withPoints(confirmed, objectId, job.frameIndex, points);
 +  const store = useAnnotationStore.getState();
 +  store.addSessionObjectIds([objectId]);
@@ -3534,7 +3787,8 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +  store.refreshOverlay();
 +}
 +
-+/** The last click on a frame was removed. SAM cannot forget one frame, so the object is prompted again from its other clicks. */
++/** The last click on a frame was removed. A mask tracked there before the clicks comes back.
++ *  When SAM's session does the tracking it cannot forget one frame, so the object is prompted again from its other clicks. */
 +async function clearFrame(projectId: string, videoId: string | undefined, job: Job) {
 +  if (job.objectId < 0) { dropObject(job.objectId); return; }
 +  const { sessionId, sessionObjectIds } = useAnnotationStore.getState();
@@ -3546,18 +3800,26 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +    say("Click undone; its object was removed.");
 +  } else {
 +    const tracked = sessionId !== undefined && sessionObjectIds.includes(job.objectId);
-+    await forgetClicks(projectId, job.objectId, job.frameIndex, videoId, tracked ? sessionId : undefined);
-+    useAnnotationStore.getState().removeSessionObjectId(job.objectId);
-+    if (tracked) for (const [frame, points] of others) {
++    const left = await forgetClicks(projectId, job.objectId, job.frameIndex, videoId, tracked ? sessionId : undefined);
++    if (!left.tracked) useAnnotationStore.getState().removeSessionObjectId(job.objectId);
++    if (tracked && !left.from_masks) for (const [frame, points] of others) {
 +      await segmentFrame(projectId, { session_id: sessionId, frame_index: Number(frame), object_id: job.objectId, points, retrack: true }, videoId);
 +      useAnnotationStore.getState().addSessionObjectIds([job.objectId]);
 +    }
-+    say(others.length ? "Click removed. Propagate (G) to fill this frame again." : `Click removed. Object #${job.objectId} is no longer tracked; click on it to track it again.`);
++    say(others.length || left.tracked ? "Click removed. Propagate (G) if this frame needs filling again." : `Click removed. Object #${job.objectId} is no longer tracked; click on it to track it again.`);
 +  }
 +  if (isCurrentProject(projectId, videoId)) {
 +    invalidateVideoAnnotations(projectId, videoId);
 +    useAnnotationStore.getState().refreshOverlay();
 +  }
++}
++
++const NEW_OBJECT = "new object";
++
++/** Class picked for an object SAM has not returned yet. */
++function chosenClass(objectId: number): string | undefined {
++  const category = useProjectStore.getState().objects.find(item => item.objectId === objectId)?.category;
++  return category === NEW_OBJECT ? undefined : category;
 +}
 +
 +function adopt(temporary: number, objectId: number) {
@@ -3598,8 +3860,8 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +  try { return localStorage.getItem(key) ?? ""; } catch { return ""; }
 +}
 diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/store/propagationStore.ts
---- w1en_snapshot/src/store/propagationStore.ts	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/store/propagationStore.ts	2026-12-24 14:22:46.675697774 +0200
+--- w1en_snapshot/src/store/propagationStore.ts	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/store/propagationStore.ts	2026-12-27 14:32:50.527154365 +0000
 @@ -0,0 +1,96 @@
 +// label_ui_kit: one propagation at a time, run outside React so drawing can never hold up the stream or Stop.
 +import { create } from "zustand";
@@ -3627,7 +3889,7 @@ diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/sto
 +  const project = useProjectStore.getState().project;
 +  const { sessionId } = useAnnotationStore.getState();
 +  if (!project || !sessionId || isRunning()) return;
-+  if (!options.objectIds.length) { set({ message: options.untracked.length ? "Nothing is tracked in this SAM session. Click each object once, near where its bar ends, then propagate." : "Nothing to propagate yet: click on an object first." }); return; }
++  if (!options.objectIds.length) { set({ message: options.untracked.length ? "None of these objects is tracked now. Click each one once, then propagate." : "Nothing to propagate yet: click on an object first." }); return; }
 +  const label = project.videos.find(video => video.videoId === project.activeVideoId)?.name ?? project.name;
 +  const run: Run = { projectId: project.projectId, videoId: project.activeVideoId, sessionId, label, controller: new AbortController() };
 +  set({ run, stopping: false, frame: options.start, done: 0, total: 0, message: "Checking what is missing…" });
@@ -3697,10 +3959,70 @@ diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/sto
 +  }
 +  run.controller.abort();
 +}
-diff -ruN w1en_snapshot/src/store/trackStore.ts w1patched/frontend/src/store/trackStore.ts
---- w1en_snapshot/src/store/trackStore.ts	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/store/trackStore.ts	2026-12-24 14:15:17.248671752 +0200
+diff -ruN w1en_snapshot/src/store/skipStore.ts w1patched/frontend/src/store/skipStore.ts
+--- w1en_snapshot/src/store/skipStore.ts	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/store/skipStore.ts	2026-12-27 14:32:50.527202371 +0000
 @@ -0,0 +1,56 @@
++// label_ui_kit: frame ranges left out of the YOLO export. X starts a range, X again ends it; X inside a range removes it.
++import { create } from "zustand";
++import { api } from "../api/client";
++import { isCurrentProject } from "../utils/project";
++import { requestError, say } from "../utils/say";
++import { useAnnotationStore } from "./annotationStore";
++import { useProjectStore } from "./projectStore";
++import { inRanges, useTrackStore, type FrameRange } from "./trackStore";
++
++export const useSkipStore = create<{ owner: string; start?: number }>(() => ({ owner: "" }));
++
++const videoKey = () => { const project = useProjectStore.getState().project; return project ? `${project.projectId}:${project.activeVideoId ?? ""}` : ""; };
++
++/** First frame of the range being marked in the open video. */
++export function pendingStart(state: { owner: string; start?: number }): number | undefined {
++  return state.owner === videoKey() ? state.start : undefined;
++}
++
++export function toggleSkip() {
++  const project = useProjectStore.getState().project;
++  if (!project?.frameCount) return;
++  const frame = useAnnotationStore.getState().frameIndex;
++  const { skip } = useTrackStore.getState();
++  const start = pendingStart(useSkipStore.getState());
++  if (start !== undefined) {
++    const range: FrameRange = [Math.min(start, frame), Math.max(start, frame)];
++    void save([...skip, range], `Frames ${range[0]}–${range[1]} will be left out of the YOLO export. X on one of them undoes it.`);
++  } else if (inRanges(skip, frame)) {
++    const range = skip.find(([from, to]) => from <= frame && frame <= to)!;
++    void save(skip.filter(item => item !== range), `Frames ${range[0]}–${range[1]} are back in the export.`);
++  } else {
++    useSkipStore.setState({ owner: videoKey(), start: frame });
++    say(`Skipping from frame ${frame}: go to the last bad frame and press X again (Esc cancels).`);
++  }
++}
++
++/** True when there was a half-marked range to drop. */
++export function cancelSkip(): boolean {
++  if (pendingStart(useSkipStore.getState()) === undefined) return false;
++  useSkipStore.setState({ start: undefined });
++  say("Skip cancelled.");
++  return true;
++}
++
++async function save(ranges: FrameRange[], message: string) {
++  const project = useProjectStore.getState().project;
++  if (!project) return;
++  const { projectId, activeVideoId } = project;
++  try {
++    const { data } = await api.put<{ skip: FrameRange[] }>(`/projects/${projectId}/annotations/skip`, { ranges }, { params: activeVideoId ? { video_id: activeVideoId } : undefined });
++    if (!isCurrentProject(projectId, activeVideoId)) return;
++    useTrackStore.setState({ skip: data.skip });
++    useSkipStore.setState({ start: undefined });
++    say(message);
++  } catch (error) { say(requestError(error)); }
++}
+diff -ruN w1en_snapshot/src/store/trackStore.ts w1patched/frontend/src/store/trackStore.ts
+--- w1en_snapshot/src/store/trackStore.ts	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/store/trackStore.ts	2026-12-27 14:32:50.527174031 +0000
+@@ -0,0 +1,61 @@
 +// label_ui_kit: which frames each object has a mask on, as ranges, plus the clicks saved for it.
 +import { create } from "zustand";
 +import { api } from "../api/client";
@@ -3715,9 +4037,10 @@ diff -ruN w1en_snapshot/src/store/trackStore.ts w1patched/frontend/src/store/tra
 +interface TrackState {
 +  owner: string;
 +  tracks: Record<number, Track>;
++  skip: FrameRange[];  // left out of the YOLO export
 +}
 +
-+export const useTrackStore = create<TrackState>(() => ({ owner: "", tracks: {} }));
++export const useTrackStore = create<TrackState>(() => ({ owner: "", tracks: {}, skip: [] }));
 +
 +let loading = false;
 +let again = false;
@@ -3730,11 +4053,11 @@ diff -ruN w1en_snapshot/src/store/trackStore.ts w1patched/frontend/src/store/tra
 +    do {
 +      again = false;
 +      const project = useProjectStore.getState().project;
-+      if (!project || !project.frameCount) { useTrackStore.setState({ owner: "", tracks: {} }); continue; }
++      if (!project || !project.frameCount) { useTrackStore.setState({ owner: "", tracks: {}, skip: [] }); continue; }
 +      const { projectId, activeVideoId } = project;
-+      const { data } = await api.get<{ objects: Record<number, Track> }>(`/projects/${projectId}/annotations/tracks`, { params: activeVideoId ? { video_id: activeVideoId } : undefined });
++      const { data } = await api.get<{ objects: Record<number, Track>; skip: FrameRange[] }>(`/projects/${projectId}/annotations/tracks`, { params: activeVideoId ? { video_id: activeVideoId } : undefined });
 +      if (!isCurrentProject(projectId, activeVideoId)) { again = true; continue; }
-+      useTrackStore.setState({ owner: `${projectId}:${activeVideoId ?? ""}`, tracks: data.objects });
++      useTrackStore.setState({ owner: `${projectId}:${activeVideoId ?? ""}`, tracks: data.objects, skip: data.skip });
 +      useAnnotationStore.getState().setAnnotatedFrames(union(Object.values(data.objects).flatMap(track => track.masks)));
 +    } while (again);
 +  } catch {
@@ -3748,6 +4071,10 @@ diff -ruN w1en_snapshot/src/store/trackStore.ts w1patched/frontend/src/store/tra
 +  return Boolean(ranges?.some(([from, to]) => from <= frame && frame <= to));
 +}
 +
++export function hasFrame(ranges: FrameRange[] | undefined, frame: number): boolean {
++  return (ranges ?? []).some(([from, to]) => from <= frame && frame <= to);
++}
++
 +export function countFrames(ranges: FrameRange[] | undefined): number {
 +  return (ranges ?? []).reduce((sum, [from, to]) => sum + to - from + 1, 0);
 +}
@@ -3758,8 +4085,8 @@ diff -ruN w1en_snapshot/src/store/trackStore.ts w1patched/frontend/src/store/tra
 +  return [...frames].sort((left, right) => left - right);
 +}
 diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
---- w1en_snapshot/src/styles.css	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/styles.css	2026-12-24 14:25:01.760814376 +0200
+--- w1en_snapshot/src/styles.css	2026-12-27 08:10:09.152072782 +0000
++++ w1patched/frontend/src/styles.css	2026-12-27 14:32:50.527370801 +0000
 @@ -41,51 +41,6 @@
    overflow: hidden;
  }
@@ -4210,7 +4537,7 @@ diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
  .account-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #101622; color: #dce3ef; }
  .account-card {
    width: min(460px, 92vw);
-@@ -1613,3 +1233,120 @@
+@@ -1613,3 +1233,134 @@
    .account-manager-editor fieldset { grid-template-columns: 1fr; }
    .account-manager-footer { flex-wrap: wrap; }
  }
@@ -4256,6 +4583,20 @@ diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
 +.tool-group button.active { background: #0f766e; color: #fff; }
 +.top-field { align-items: center; color: #5d6e78; display: flex; flex: none; font-size: 12px; gap: 5px; }
 +.top-field input { border: 1px solid #cbd5d9; border-radius: 6px; color: #17212b; height: 26px; min-width: 0; padding: 0 7px; width: 110px; }
++.class-select { background: #fff; border: 1px solid #cbd5d9; border-radius: 6px; color: #17212b; height: 26px; max-width: 150px; padding: 0 4px; }
++.class-select.unset { background: #fef3c7; color: #92400e; }
++.dock-label .class-select { background: transparent; border-color: transparent; border-radius: 4px; flex: 1; font-size: 12px; height: 21px; max-width: none; min-width: 0; padding: 0; }
++.dock-label .class-select:hover { border-color: #d6dde0; }
++.dock-label .class-select.unset { background: #fef3c7; }
++.split-select { border: 0; border-radius: 5px; bottom: 6px; font-size: 11px; font-weight: 600; height: 20px; left: 135px; padding: 0 2px; position: absolute; width: 56px; }
++.split-select.train { background: #f1f5f9; color: #475569; }
++.split-select.val { background: #ede9fe; color: #6d28d9; }
++.yolo-export { align-items: center; display: flex; flex-wrap: wrap; font-size: 12px; gap: 8px; margin-bottom: 8px; }
++.yolo-export input { border: 1px solid #cbd5d9; border-radius: 5px; height: 24px; padding: 0 5px; width: 52px; }
++.skip-button { flex: none; font-size: 12px; gap: 6px; min-height: 26px; padding: 0 9px; white-space: nowrap; }
++.skip-button.active { background: #fee2e2; border-color: #dc2626; color: #991b1b; }
++.dock-skip { background: repeating-linear-gradient(135deg, rgba(220, 38, 38, .38) 0 3px, rgba(220, 38, 38, .1) 3px 8px); pointer-events: none; position: absolute; top: 0; z-index: 4; }
++.canvas-hud-skip { background: #b91c1c; border-radius: 4px; padding: 1px 6px; }
 +.top-field.find { gap: 0; }
 +.top-field.find input { width: 170px; }
 +.top-message { color: #0f655f; flex: 1; font-size: 12px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4332,8 +4673,8 @@ diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
 +.dock-empty { color: #657680; padding: 12px; }
 +@media (max-width: 1150px) { .canvas-hud-keys { display: none; } .top-field.find input { width: 120px; } }
 diff -ruN w1en_snapshot/src/types/project.ts w1patched/frontend/src/types/project.ts
---- w1en_snapshot/src/types/project.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/types/project.ts	2026-12-22 16:43:39.395075275 +0200
+--- w1en_snapshot/src/types/project.ts	2026-12-27 08:10:09.152112490 +0000
++++ w1patched/frontend/src/types/project.ts	2026-12-27 14:32:50.527257567 +0000
 @@ -7,6 +7,13 @@
    height: number;
    frameCount: number;
@@ -4349,8 +4690,8 @@ diff -ruN w1en_snapshot/src/types/project.ts w1patched/frontend/src/types/projec
  
  export interface ProjectInfo {
 diff -ruN w1en_snapshot/src/types/sam.ts w1patched/frontend/src/types/sam.ts
---- w1en_snapshot/src/types/sam.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/types/sam.ts	2026-12-24 14:22:46.674925381 +0200
+--- w1en_snapshot/src/types/sam.ts	2026-12-27 08:10:09.152118002 +0000
++++ w1patched/frontend/src/types/sam.ts	2026-12-27 14:32:50.527269209 +0000
 @@ -8,4 +8,5 @@
    text?: string;
    box?: BoxPrompt;
@@ -4358,8 +4699,8 @@ diff -ruN w1en_snapshot/src/types/sam.ts w1patched/frontend/src/types/sam.ts
 +  retrack?: boolean;
  }
 diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/project.ts
---- w1en_snapshot/src/utils/project.ts	2026-11-17 11:20:32.000000000 +0200
-+++ w1patched/frontend/src/utils/project.ts	2026-12-24 14:18:52.538259645 +0200
+--- w1en_snapshot/src/utils/project.ts	2026-12-27 08:10:09.152148754 +0000
++++ w1patched/frontend/src/utils/project.ts	2026-12-27 14:32:50.527328335 +0000
 @@ -5,6 +5,7 @@
  interface RawVideo {
    video_id?: string; name?: string; relative_path?: string;
@@ -4426,13 +4767,14 @@ diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/projec
  
  export function defaultProjectName(): string {
 diff -ruN w1en_snapshot/src/utils/samSession.ts w1patched/frontend/src/utils/samSession.ts
---- w1en_snapshot/src/utils/samSession.ts	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/utils/samSession.ts	2026-12-24 14:15:17.250628564 +0200
-@@ -0,0 +1,67 @@
+--- w1en_snapshot/src/utils/samSession.ts	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/utils/samSession.ts	2026-12-27 14:32:50.527339364 +0000
+@@ -0,0 +1,68 @@
 +import { getProject } from "../api/project";
 +import { invalidateFrameAnnotations } from "../api/annotation";
 +import { segmentFrame, startSession } from "../api/sam";
 +import { useAnnotationStore } from "../store/annotationStore";
++import { useClassStore } from "../store/classStore";
 +import { useProjectStore } from "../store/projectStore";
 +import { isRunning } from "../store/propagationStore";
 +import { normalizeObject, isCurrentProject } from "./project";
@@ -4461,7 +4803,7 @@ diff -ruN w1en_snapshot/src/utils/samSession.ts w1patched/frontend/src/utils/sam
 +
 +let searching = false;
 +
-+/** Text or box prompt: SAM finds every match on this frame and restarts its tracking with them. */
++/** Text or box prompt: SAM finds every match on this frame. */
 +export async function findAll(newClass: string) {
 +  const project = useProjectStore.getState().project;
 +  const { frameIndex, box, textPrompt } = useAnnotationStore.getState();
@@ -4475,7 +4817,7 @@ diff -ruN w1en_snapshot/src/utils/samSession.ts w1patched/frontend/src/utils/sam
 +    const sessionId = await ensureSession(projectId, videoId);
 +    say("Looking for matches…");
 +    const response = await segmentFrame(projectId, { session_id: sessionId, frame_index: frameIndex, box, points: [], text: text || undefined,
-+      category: text ? undefined : newClass.trim() || undefined }, videoId);
++      category: useClassStore.getState().classes.includes(text) ? text : newClass || undefined }, videoId);
 +    const ids = Object.keys(response.objects ?? {}).map(Number);
 +    const fresh = await getProject(projectId, videoId);
 +    if (!isCurrentProject(projectId, videoId)) return;
@@ -4497,8 +4839,8 @@ diff -ruN w1en_snapshot/src/utils/samSession.ts w1patched/frontend/src/utils/sam
 +  }
 +}
 diff -ruN w1en_snapshot/src/utils/say.ts w1patched/frontend/src/utils/say.ts
---- w1en_snapshot/src/utils/say.ts	1970-01-01 02:00:00.000000000 +0200
-+++ w1patched/frontend/src/utils/say.ts	2026-12-24 14:15:17.249764024 +0200
+--- w1en_snapshot/src/utils/say.ts	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/utils/say.ts	2026-12-27 14:32:50.527350701 +0000
 @@ -0,0 +1,10 @@
 +/** Show a short message in the status line (and briefly over the video). */
 +export function say(message: string) {

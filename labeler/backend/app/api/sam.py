@@ -7,8 +7,9 @@ import time
 import traceback
 import logging
 import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 
 import numpy as np
@@ -20,10 +21,10 @@ from app.api.deps import annotation_store, sam_service, settings, video_service,
 from app.services.sam_pool import GPUCapacityError
 from app.services.gpu_resources import GPUResourceError
 from app.services.gpu_settings import GPUSettings
-from app.services.propagation_plan import Pass, build_plan
+from app.services.propagation_plan import Pass, build_plan, seed_groups
 from app.api.auth import admin_user
 from app.schemas.sam import PropagateRequest, SegmentRequest
-from app.utils.mask import area_from_mask, bbox_from_mask, polygons_from_mask, save_mask_png
+from app.utils.mask import area_from_mask, bbox_from_mask, polygons_from_mask, read_mask_png, save_mask_png
 from app.utils.paths import mask_path, project_dir, rel_to_project
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,19 @@ _runs: dict[str, PropagationRun] = {}
 _runs_lock = threading.Lock()
 _savers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='save-mask')  # masks of one frame
 _prompted: dict[str, dict[int, set[int]]] = {}  # session id -> app object id -> frames prompted in this session
+_unlinked: dict[str, set[int]] = {}  # session id -> objects the user took out of tracking
+
+
+@dataclass
+class Correction:
+    """Clicks on a frame that already had a mask. They always apply to that mask, so taking a click back works."""
+    points: list[dict]
+    mask: np.ndarray | None
+    annotation: dict | None
+
+
+CORRECTIONS_KEPT = 200
+_corrections: OrderedDict[tuple, Correction] = OrderedDict()  # (project, video, object, frame)
 
 
 def _active_run(key: str) -> PropagationRun | None:
@@ -52,11 +66,47 @@ def _active_run(key: str) -> PropagationRun | None:
 def forget_prompts(session_id: str | None, object_id: int) -> None:
     """The object left the SAM session; frames it was prompted on no longer seed a propagation."""
     _prompted.get(session_id or '', {}).pop(object_id, None)
+    if session_id:
+        _unlinked.setdefault(session_id, set()).add(object_id)
+
+
+def _trackable(project_id: str, session_id: str | None, video_id: str | None) -> dict[int, list[int]]:
+    """Objects a propagation can continue from their saved masks -> frames set by hand."""
+    left_out = _unlinked.get(session_id or '', set())
+    return {o: frames for o, frames in annotation_store.anchors(project_id, video_id).items() if o not in left_out}
+
+
+def _start_correction(project_id: str, video_id: str | None, object_id: int, frame_index: int, points: list[dict]) -> np.ndarray | None:
+    """The mask these clicks correct: the one the frame had before the first of them."""
+    key = (project_id, video_id, object_id, frame_index)
+    annotation = annotation_store.frame_annotations(project_id, frame_index, video_id)['objects'].get(str(object_id))
+    known = _corrections.get(key)
+    if not (known and annotation and annotation.get('is_keyframe') and any(p in known.points for p in points)):
+        path = project_dir(settings.projects_dir, project_id) / annotation['mask_path'] if annotation else None
+        known = Correction([], read_mask_png(path) if path and path.is_file() else None, annotation)
+    _corrections[key] = replace(known, points=points)
+    _corrections.move_to_end(key)
+    while len(_corrections) > CORRECTIONS_KEPT:
+        _corrections.popitem(last=False)
+    return known.mask
+
+
+def undo_correction(project_id: str, video_id: str | None, object_id: int, frame_index: int) -> None:
+    """All clicks on the frame were taken back: a tracked mask they corrected returns."""
+    known = _corrections.pop((project_id, video_id, object_id, frame_index), None)
+    if known and known.mask is not None and not known.annotation.get('is_keyframe'):
+        save_mask_png(known.mask, project_dir(settings.projects_dir, project_id) / known.annotation['mask_path'])
+        annotation_store.save_frame_object(project_id, frame_index, known.annotation, is_keyframe=False, video_id=video_id)
+
+
+def still_tracked(project_id: str, session_id: str | None, video_id: str | None, object_id: int) -> bool:
+    return sam_service.tracks_from_masks() and object_id in _trackable(project_id, session_id, video_id)
 
 
 def _remember_prompt(session_id: str | None, object_ids: list[int], frame_index: int, reset: bool) -> None:
     if not session_id:
         return
+    _unlinked.get(session_id, set()).difference_update(object_ids)
     frames = _prompted.setdefault(session_id, {})
     if reset:
         frames.clear()
@@ -186,6 +236,8 @@ def _check_video_session(project_id: str, session_id: str | None, video_id: str 
 @router.get('/session')
 def current_session(project_id: str, request: Request, video_id: str | None = Query(default=None)) -> dict:
     session = sam_service.find_video_session(project_id, _session_frames(project_id, video_id), owner_id=request.state.user['id'])
+    if session and sam_service.tracks_from_masks():
+        session['object_ids'] = sorted(_trackable(project_id, session['session_id'], video_service.active_video_id(project_id, video_id)))
     return {'session': session, 'backend': (session or {}).get('backend', sam_service.backend_name()),
             'device': (session or {}).get('device', sam_service.device_name())}
 
@@ -207,9 +259,10 @@ def start_session(project_id: str, request: Request, video_id: str | None = Quer
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     session = sam_service.find_video_session(project_id, str(base / "frames"), owner_id=request.state.user["id"]) or {}
+    from_masks = sam_service.tracks_from_masks()
     return {
         "session_id": session_id,
-        "object_ids": session.get("object_ids", []),
+        "object_ids": sorted(_trackable(project_id, session_id, resolved_video_id)) if from_masks else session.get("object_ids", []),
         "backend": session.get("backend", sam_service.backend_name()),
         "device": session.get("device", sam_service.device_name()),
         "video_supported": sam_service.is_video_supported(),
@@ -224,6 +277,7 @@ def reset_session(project_id: str, payload: ResetSessionRequest, video_id: str |
     try:
         sam_service.reset_session(project_id, payload.session_id)
         _prompted.pop(payload.session_id, None)
+        _unlinked.pop(payload.session_id, None)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "session_id": payload.session_id}
@@ -234,6 +288,7 @@ def close_session(project_id: str, payload: ResetSessionRequest) -> dict:
     try:
         sam_service.close_session(project_id, payload.session_id)
         _prompted.pop(payload.session_id, None)
+        _unlinked.pop(payload.session_id, None)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True}
@@ -266,7 +321,15 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
         created = annotation_store.ensure_object(project_id, None, payload.category or payload.text, payload.frame_index, resolved_video_id)
         object_id = int(created["object_id"])
         created_object_id = object_id
+    from_masks = sam_service.tracks_from_masks()
+    points = [p.model_dump() for p in payload.points]
     try:
+        if not from_masks and payload.points and created_object_id is None and not payload.retrack and _prompted.get(payload.session_id or '', {}).get(object_id) \
+                and annotation_store.is_lost(project_id, object_id, payload.frame_index, resolved_video_id):
+            # SAM lost the object before this frame, typically at an RGB/IR switch. On a frame it has already tracked SAM
+            # takes a click as a mere correction and keeps following the old look, so give the object a fresh tracker here.
+            sam_service.remove_object(project_id, payload.session_id, object_id)
+            forget_prompts(payload.session_id, object_id)
         results = sam_service.segment_frame(
             project_id=project_id,
             session_id=payload.session_id,
@@ -275,10 +338,11 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
             object_id=object_id,
             text=payload.text,
             box=payload.box,
-            points=[p.model_dump() for p in payload.points],
+            points=points,
             category=payload.category,
             id_base=id_base,
             image_size=image_size,
+            **({'prior': _start_correction(project_id, resolved_video_id, object_id, payload.frame_index, points)} if from_masks and points else {}),
         )
     except Exception as exc:
         logger.exception('SAM segmentation failed: project=%s video=%s session=%s frame=%s object=%s',
@@ -322,7 +386,7 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
         "object_id": object_id,
         "prompt_type": "box" if payload.box else ("point" if payload.points else "text"),
         "box": payload.box,
-        "points": [p.model_dump() for p in payload.points],
+        "points": points,
         "text": payload.text,
     }, resolved_video_id)
     return {"frame_index": payload.frame_index, "objects": objects, "session_reset": session_reset}
@@ -357,20 +421,31 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
 
     def worker() -> None:
         try:
-            tracked = _prompted.get(payload.session_id, {})
+            from_masks = sam_service.tracks_from_masks()
+            tracked = _trackable(project_id, payload.session_id, resolved_video_id) if from_masks else _prompted.get(payload.session_id, {})
             wanted = payload.object_ids or sorted(tracked)
             object_ids = [int(v) for v in wanted if tracked.get(int(v))]
             if not object_ids:
-                raise RuntimeError("These objects are not tracked in the current SAM session. Click on each one once, then propagate.")
+                raise RuntimeError("These objects have no mask to track from. Click on each one once, then propagate.")
             low, high = sorted((max(0, payload.start_frame), max(0, payload.end_frame)))
             need = annotation_store.frames_to_track(project_id, object_ids, low, high, payload.redo, resolved_video_id)
-            plan = build_plan(need, tracked, payload.direction)
+            if from_masks:
+                need = {o: frames.difference(tracked[o]) for o, frames in need.items()}
+            plan = build_plan(need, tracked, payload.direction, annotation_store.frames_to_refill(project_id, object_ids, resolved_video_id), from_masks)
             publish({"type": "plan", "total": sum(len(item) for item in plan), "object_ids": sorted({o for item in plan for o in item.objects}),
                      "passes": [[list(item.objects), item.start, item.end] for item in plan],
                      "untracked": [int(v) for v in wanted if int(v) not in object_ids]})
             for item in plan:
                 if run.cancel.is_set():
                     break
+                if from_masks:
+                    step = -1 if item.direction == 'backward' else 1
+                    seeds = annotation_store.seed_masks(project_id, list(item.objects), item.start, step, resolved_video_id)
+                    if seeds:
+                        sam_service.track_from_masks(
+                            project_id, payload.session_id, seed_groups(seeds, step), item.start, item.end,
+                            on_frame=partial(save, replace(item, objects=tuple(seeds)), need), should_cancel=run.cancel.is_set)
+                    continue
                 sam_service.propagate_in_video(
                     project_id, payload.session_id, list(item.objects), item.start, item.end, item.direction, resolved_video_id,
                     on_frame=partial(save, item, need), should_cancel=run.cancel.is_set)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from app.utils.project_registry import project_root
 
-FORMATS = {'project_json', 'mask_png', 'coco_video_json', 'all_videos_zip'}
+FORMATS = {'project_json', 'mask_png', 'coco_video_json', 'all_videos_zip', 'yolo'}
 TERMINAL = {'completed', 'failed', 'cancelled'}
 
 
@@ -33,11 +33,11 @@ class ExportJobs:
         self._processes: dict[str, subprocess.Popen] = {}
         self._closed = False
 
-    def submit(self, project_id: str, export_format: str, video_id: str | None = None) -> dict:
+    def submit(self, project_id: str, export_format: str, video_id: str | None = None, stride: int = 5) -> dict:
         with self._lock:
-            return self._submit(project_id, export_format, video_id)
+            return self._submit(project_id, export_format, video_id, stride)
 
-    def _submit(self, project_id: str, export_format: str, video_id: str | None = None) -> dict:
+    def _submit(self, project_id: str, export_format: str, video_id: str | None = None, stride: int = 5) -> dict:
         if export_format not in FORMATS:
             raise ValueError('Unsupported export format')
         root = project_root(self.projects_dir, project_id)
@@ -61,7 +61,7 @@ class ExportJobs:
                 if status['status'] in TERMINAL:
                     continue
                 pending += 1
-                if existing_project == project_id and status['format'] == export_format and status['video_id'] == video_id:
+                if existing_project == project_id and status['format'] == export_format and status['video_id'] == video_id and status.get('stride') == stride:
                     return status
             if pending >= self.max_pending:
                 raise RuntimeError('Export queue is full; retry after a task finishes')
@@ -70,13 +70,13 @@ class ExportJobs:
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / f'{job_id}.json'
             task = {'job_id': job_id, 'project_id': project_id, 'format': export_format,
-                    'video_id': video_id, 'status': 'queued', 'progress': 0,
+                    'video_id': video_id, 'stride': stride, 'status': 'queued', 'progress': 0,
                     'stage': 'Waiting to export', 'created_at': time.time(), 'download_url': None,
                     'error': None}
             write_status(path, task)
             spec = path.with_suffix('.task.json')
             spec.write_text(json.dumps({'projects_dir': str(self.projects_dir), 'project': project,
-                                        'status_path': str(path), 'format': export_format}), encoding='utf-8')
+                                        'status_path': str(path), 'format': export_format, 'stride': stride}), encoding='utf-8')
             if len(self._jobs) >= 200:
                 for old_id, (_, old_path) in list(self._jobs.items()):
                     if not old_path.exists() or json.loads(old_path.read_text(encoding='utf-8'))['status'] in TERMINAL:

@@ -12,9 +12,10 @@ export interface Track { masks: FrameRange[]; empty: FrameRange[]; stale: FrameR
 interface TrackState {
   owner: string;
   tracks: Record<number, Track>;
+  skip: FrameRange[];  // left out of the YOLO export
 }
 
-export const useTrackStore = create<TrackState>(() => ({ owner: "", tracks: {} }));
+export const useTrackStore = create<TrackState>(() => ({ owner: "", tracks: {}, skip: [] }));
 
 let loading = false;
 let again = false;
@@ -27,11 +28,11 @@ export async function loadTracks(): Promise<void> {
     do {
       again = false;
       const project = useProjectStore.getState().project;
-      if (!project || !project.frameCount) { useTrackStore.setState({ owner: "", tracks: {} }); continue; }
+      if (!project || !project.frameCount) { useTrackStore.setState({ owner: "", tracks: {}, skip: [] }); continue; }
       const { projectId, activeVideoId } = project;
-      const { data } = await api.get<{ objects: Record<number, Track> }>(`/projects/${projectId}/annotations/tracks`, { params: activeVideoId ? { video_id: activeVideoId } : undefined });
+      const { data } = await api.get<{ objects: Record<number, Track>; skip: FrameRange[] }>(`/projects/${projectId}/annotations/tracks`, { params: activeVideoId ? { video_id: activeVideoId } : undefined });
       if (!isCurrentProject(projectId, activeVideoId)) { again = true; continue; }
-      useTrackStore.setState({ owner: `${projectId}:${activeVideoId ?? ""}`, tracks: data.objects });
+      useTrackStore.setState({ owner: `${projectId}:${activeVideoId ?? ""}`, tracks: data.objects, skip: data.skip });
       useAnnotationStore.getState().setAnnotatedFrames(union(Object.values(data.objects).flatMap(track => track.masks)));
     } while (again);
   } catch {
@@ -43,6 +44,10 @@ export async function loadTracks(): Promise<void> {
 
 export function inRanges(ranges: FrameRange[] | undefined, frame: number): boolean {
   return Boolean(ranges?.some(([from, to]) => from <= frame && frame <= to));
+}
+
+export function hasFrame(ranges: FrameRange[] | undefined, frame: number): boolean {
+  return (ranges ?? []).some(([from, to]) => from <= frame && frame <= to);
 }
 
 export function countFrames(ranges: FrameRange[] | undefined): number {

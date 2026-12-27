@@ -24,7 +24,7 @@ export async function startPropagation(options: { objectIds: number[]; untracked
   const project = useProjectStore.getState().project;
   const { sessionId } = useAnnotationStore.getState();
   if (!project || !sessionId || isRunning()) return;
-  if (!options.objectIds.length) { set({ message: options.untracked.length ? "Nothing is tracked in this SAM session. Click each object once, near where its bar ends, then propagate." : "Nothing to propagate yet: click on an object first." }); return; }
+  if (!options.objectIds.length) { set({ message: options.untracked.length ? "None of these objects is tracked now. Click each one once, then propagate." : "Nothing to propagate yet: click on an object first." }); return; }
   const label = project.videos.find(video => video.videoId === project.activeVideoId)?.name ?? project.name;
   const run: Run = { projectId: project.projectId, videoId: project.activeVideoId, sessionId, label, controller: new AbortController() };
   set({ run, stopping: false, frame: options.start, done: 0, total: 0, message: "Checking what is missing…" });
