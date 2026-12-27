@@ -111,7 +111,7 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
       ]} /></section>
       <section><h3>Work</h3><Keys rows={[
         [<K>G</K>, "Propagate everything; again to stop"],
-        [<><K>Shift</K> + <K>G</K></>, "Propagate the selected object only"],
+        [<><K>Shift</K> + <K>G</K></>, "Propagate the selected object only; during a run: queue it"],
         [<><K>Ctrl</K> + <K>Z</K></>, "Undo the last click"],
         [<K>X</K>, "Start or end a skipped range"],
         [<K>Esc</K>, "Cancel"],
@@ -185,6 +185,14 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         <li><b>Faded row:</b> not part of this run, because it is up to date or not tracked.</li>
         <li><b>Pale bar:</b> the frames this run will fill.</li>
       </ul>
+      <h3>Marking while it runs</h3>
+      <ul>
+        <li><b>Keep working on the same clip.</b> Click new objects, correct masks, undo, set start and end, draw or delete. Each click waits for the frame SAM is on.</li>
+        <li><b>What you touch is tracked again</b> from your click in the same run, after the objects being tracked now. Until then its row shows a ring.</li>
+        <li><b>Stop first</b> for Find all and for closing number gaps. Clicks on another clip also wait: SAM has one clip loaded at a time.</li>
+      </ul>
+      <h3>Several runs in a row</h3>
+      <p>During a run, press <b>Queue</b> to line up more: this clip with other settings, one object (<K>Shift</K> + <K>G</K>), or another clip after you open it in the left panel. They run one after the other. Keep the page open. <b>Stop</b> also empties the queue.</p>
       <h3>Speed and memory</h3>
       <p>While it runs you see frames per second, GPU memory and RAM. The result shows the average speed and the highest memory use. Every run is also kept on the pod, with the last measurements before a crash: <code>bash scripts/performance.sh</code> in the kit folder.</p>
       <p>When memory gets high you see a warning. Before it is full, Propagate stops by itself and keeps every finished frame, so the pod is not killed.</p>

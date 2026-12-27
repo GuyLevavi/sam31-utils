@@ -92,6 +92,13 @@ limit of 16 and 16 objects cost little more than one. It goes fastest when the o
 keeps only the last 16 frames, so memory does not grow with the length of the clip. `SAM_TRACK_FROM_MASKS=false` goes back to
 SAM's own session tracking (at most 16 objects, all lost when the session ends).
 
+**Marking during a run (v12):** keep clicking on the clip while Propagate works on it: new objects, corrections, undo, start and
+end, drawing, deleting. A click waits for the frame SAM is on. The run then tracks what you touched again from there. Find all
+and closing number gaps need a stop first. This needs `SAM_TRACK_FROM_MASKS` on and `SAM_GPU_POOL=false`, the kit's defaults.
+
+**Queue (v12):** during a run, **Queue** (or `Shift+G` for the selected object) lines up more runs, also for another clip once you
+open it. They run one after the other while the page stays open. Stop empties the queue.
+
 **Speed and memory (v12):** while Propagate runs, the bar shows frames per second, GPU memory and RAM. The terminal prints the
 same twice a minute, and `vsl/performance.csv` in the data folder gets a line every 5 s (once a minute when idle). Each line is on
 disk before the next, so the last ones survive a crash. To read it:

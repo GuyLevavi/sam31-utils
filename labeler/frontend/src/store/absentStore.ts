@@ -7,7 +7,7 @@ import { requestError, say } from "../utils/say";
 import { useAnnotationStore } from "./annotationStore";
 import { useClickStore } from "./clickStore";
 import { useProjectStore } from "./projectStore";
-import { isRunning } from "./propagationStore";
+import { changeBlocked } from "./propagationStore";
 import { inRanges, loadTracks, useTrackStore, type FrameRange } from "./trackStore";
 
 export interface Span { start?: number; end?: number }  // first and last frame, where set
@@ -56,7 +56,8 @@ function selected(objectId = useProjectStore.getState().selectedObjectId) {
   const { project } = useProjectStore.getState();
   if (!project?.frameCount) return undefined;
   if (objectId === undefined) { say("Select an object first."); return undefined; }
-  if (isRunning()) { say("Propagation is running. Stop it first (G); nothing done so far is lost."); return undefined; }
+  const blocked = changeBlocked();
+  if (blocked) { say(blocked); return undefined; }
   if (objectId < 0 || useClickStore.getState().busy.length) { say("SAM is still working on your click. Try again in a moment."); return undefined; }
   const last = project.frameCount - 1;
   const absent = useTrackStore.getState().tracks[objectId]?.absent ?? [];

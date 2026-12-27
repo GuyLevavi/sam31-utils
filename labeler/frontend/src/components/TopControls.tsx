@@ -7,6 +7,7 @@ import { getVideoSession, resetSession, startSession, closeSession, getGPUResour
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
 import { useClickStore } from "../store/clickStore";
+import { usePropagationStore } from "../store/propagationStore";
 import { setClasses } from "../store/classStore";
 import { findAll } from "../utils/samSession";
 import ClassBar from "./ClassBar";
@@ -54,6 +55,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
     const refresh = () => getHealth().then(health => {
       if (!active) return;
       setClasses(health.classes);
+      usePropagationStore.setState({ live: Boolean(health.marks_while_tracking) });
       setMemoryWarning(health.memory_warning ?? "");
       const store = useAnnotationStore.getState();
       if (!store.sessionId) {

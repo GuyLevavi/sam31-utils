@@ -4,7 +4,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { deleteObject, removeObjectFromSession, updateObject } from "../api/project";
 import { useAnnotationStore } from "../store/annotationStore";
 import { setObjectClass } from "../store/classStore";
-import { isRunning, usePropagationStore, type ObjectWork } from "../store/propagationStore";
+import { changeBlocked, unqueueObject, usePropagationStore, type ObjectWork } from "../store/propagationStore";
 import { useProjectStore } from "../store/projectStore";
 import { countFrames, inRanges, type FrameRange, type Track } from "../store/trackStore";
 import type { TrackedObject } from "../types/annotation";
@@ -45,7 +45,8 @@ function ObjectRow({ object, index, selected, tracked, due, work, track, view, w
     const project = useProjectStore.getState().project;
     const { sessionId, removeSessionObjectId } = useAnnotationStore.getState();
     if (!project || !sessionId) return;
-    if (isRunning()) { say("Propagation is running. Stop it first (G)."); return; }
+    const blocked = changeBlocked();
+    if (blocked) { say(blocked); return; }
     try {
       await removeObjectFromSession(project.projectId, object.objectId, sessionId, project.activeVideoId);
       removeSessionObjectId(object.objectId);
@@ -56,7 +57,8 @@ function ObjectRow({ object, index, selected, tracked, due, work, track, view, w
     const project = useProjectStore.getState().project;
     const store = useAnnotationStore.getState();
     if (!project) return;
-    if (isRunning()) { say("Propagation is running. Stop it first (G)."); return; }
+    const blocked = changeBlocked();
+    if (blocked) { say(blocked); return; }
     if (!window.confirm(`Delete #${object.objectId} ${object.category} and its masks on ${countFrames(track?.masks)} frames?`)) return;
     try {
       await deleteObject(project.projectId, object.objectId, project.activeVideoId, store.sessionId);
@@ -64,6 +66,7 @@ function ObjectRow({ object, index, selected, tracked, due, work, track, view, w
         const objects = state.objects.filter(item => item.objectId !== object.objectId);
         return { objects, selectedObjectId: state.selectedObjectId === object.objectId ? objects[Math.min(index, objects.length - 1)]?.objectId : state.selectedObjectId };
       });
+      unqueueObject(project.projectId, project.activeVideoId, object.objectId);
       store.removeSessionObjectId(object.objectId);
       store.refreshOverlay();
       window.dispatchEvent(new Event("video-stats-changed"));
