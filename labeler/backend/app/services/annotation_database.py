@@ -32,6 +32,8 @@ def connect(path: Path, default: dict) -> Iterator[sqlite3.Connection]:
         # label_ui_kit: per object and frame, 1 = tracked but not found, 2 = mask is out of date since the click on frame `origin`,
         # 3 = lost before the click on frame `origin`, to be tracked back from it, 4 = tracked back from it (has a mask)
         db.execute('CREATE TABLE IF NOT EXISTS track_state (object_id INTEGER, frame INTEGER, state INTEGER, origin INTEGER, PRIMARY KEY(object_id, frame))')
+        # masks on frames where the user said the object is not in the picture; they come back if that is taken back
+        db.execute('CREATE TABLE IF NOT EXISTS outside (object_id INTEGER, frame INTEGER, data TEXT NOT NULL, keyframe INTEGER, PRIMARY KEY(object_id, frame))')
         with db:
             yield db
     finally:

@@ -1264,6 +1264,7 @@ kbd { background: #f4f7f8; border: 1px solid #b9c6cc; border-bottom-width: 2px; 
 .help-lane.stale { background: repeating-linear-gradient(135deg, #4d94ff 0 4px, #fff 4px 7px); }
 .help-lane.lost { background: linear-gradient(#9aa9b2, #9aa9b2) center / 100% 2px no-repeat; }
 .help-lane.none { border: 1px dashed #cbd5d9; }
+.help-lane.absent { background: linear-gradient(#17212b, #17212b) left / 2px 100% no-repeat, repeating-linear-gradient(135deg, #7a8b95 0 1px, transparent 1px 6px); }
 .help-lane.skip { background: repeating-linear-gradient(135deg, rgba(220, 38, 38, .5) 0 3px, rgba(220, 38, 38, .12) 3px 8px); }
 .help-lane.key::after { background: #17212b; border: 1.5px solid #fff; content: ""; height: 10px; left: 70px; position: absolute; top: 2px; transform: rotate(45deg); width: 10px; }
 .help-close { align-items: center; background: #eef2f3; border-radius: 7px; color: #344d5c; display: flex; height: 32px; justify-content: center; position: absolute; right: 16px; top: 18px; width: 32px; }
@@ -1328,6 +1329,10 @@ kbd { background: #f4f7f8; border: 1px solid #b9c6cc; border-bottom-width: 2px; 
 .selected-object strong { font-size: 13px; }
 .selected-none { color: #b9c6ce; }
 .canvas-state { color: #ffd166; }
+.span-buttons { display: flex; flex: none; gap: 2px; }
+.span-buttons button { align-items: center; background: #3a4853; border-radius: 5px; color: #fff; display: flex; gap: 5px; height: 22px; padding: 0 8px; }
+.span-buttons button:hover { background: #4d5e6b; }
+.span-buttons button.active { background: #0f766e; font-weight: 600; }
 .canvas-skip { background: #b91c1c; border-radius: 4px; padding: 1px 6px; }
 .canvas-hints { color: #b9c6ce; display: flex; flex: 1 1 0; flex-wrap: wrap; gap: 0 14px; height: 22px; justify-content: flex-end; line-height: 22px; min-width: 0; overflow: hidden; }
 .canvas-hints kbd { background: #3a4853; border: 0; color: #fff; font-size: 11px; padding: 2px 6px; }

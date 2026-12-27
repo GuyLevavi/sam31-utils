@@ -28,7 +28,7 @@ export default function PropagateBar() {
     const ids = tracked.filter(id => !onlySelected || id === selected);
     const tracks = useTrackStore.getState().tracks;
     const left = objects.filter(({ objectId }) => objectId > 0 && !tracked.includes(objectId) && (!onlySelected || objectId === selected)
-      && countFrames(tracks[objectId]?.masks) + countFrames(tracks[objectId]?.empty) - countFrames(tracks[objectId]?.stale) <= last).map(({ objectId }) => objectId);
+      && countFrames(tracks[objectId]?.masks) + countFrames(tracks[objectId]?.empty) + countFrames(tracks[objectId]?.absent) - countFrames(tracks[objectId]?.stale) <= last).map(({ objectId }) => objectId);
     void startPropagation({ objectIds: ids, untracked: left, start: Math.min(start, end), end: Math.max(start, end), direction, redo });
     setRedo(false);
   }

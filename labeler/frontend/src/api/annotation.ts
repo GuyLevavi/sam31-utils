@@ -94,12 +94,6 @@ export async function saveBBoxAnnotation(projectId: string, frameIndex: number, 
   return data;
 }
 
-export async function deleteFrameAnnotation(projectId: string, frameIndex: number, objectId: number, videoId?: string) {
-  const { data } = await api.delete(`/projects/${projectId}/annotations/${frameIndex}/objects/${objectId}`, { params: videoId ? { video_id: videoId } : undefined });
-  invalidateFrameAnnotations(projectId, frameIndex, videoId);
-  return data as { deleted: boolean; object_deleted?: boolean; frame_index: number; object_id: number };
-}
-
 export async function updateFrameAnnotation(projectId: string, frameIndex: number, objectId: number, patch: { locked?: boolean }, videoId?: string) {
   const { data } = await api.patch(`/projects/${projectId}/annotations/${frameIndex}/objects/${objectId}`, patch, { params: videoId ? { video_id: videoId } : undefined });
   invalidateFrameAnnotations(projectId, frameIndex, videoId);

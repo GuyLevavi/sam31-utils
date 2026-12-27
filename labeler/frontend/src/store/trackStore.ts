@@ -7,7 +7,7 @@ import { useAnnotationStore } from "./annotationStore";
 import { useProjectStore } from "./projectStore";
 
 export type FrameRange = [number, number];
-export interface Track { masks: FrameRange[]; empty: FrameRange[]; stale: FrameRange[]; keys: number[]; points: Record<string, PointPrompt[]> }
+export interface Track { masks: FrameRange[]; empty: FrameRange[]; stale: FrameRange[]; absent: FrameRange[]; keys: number[]; points: Record<string, PointPrompt[]> }
 
 interface TrackState {
   owner: string;

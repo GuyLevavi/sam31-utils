@@ -11,6 +11,7 @@ import VideoCanvas, { cycleObject } from "./components/VideoCanvas";
 import { useAnnotationStore } from "./store/annotationStore";
 import { pickClass } from "./store/classStore";
 import { undoClick } from "./store/clickStore";
+import { toggleAbsent, toggleEnd, toggleStart } from "./store/absentStore";
 import { cancelSkip, toggleSkip } from "./store/skipStore";
 import { useProjectStore } from "./store/projectStore";
 import { useTrackStore } from "./store/trackStore";
@@ -103,6 +104,12 @@ function Workspace() {
       } else if (key === "x") {
         event.preventDefault();
         if (!event.repeat) toggleSkip();
+      } else if (key === "i" || key === "o") {
+        event.preventDefault();
+        if (!event.repeat) (key === "i" ? toggleStart : toggleEnd)();
+      } else if (event.key === "Delete" || event.key === "Backspace") {
+        event.preventDefault();
+        if (!event.repeat) toggleAbsent();
       } else if (key === "h") {
         event.preventDefault();
         void toggleVisible();

@@ -70,8 +70,8 @@ function ObjectRow({ object, index, selected, tracked, track, view, width, frame
     } catch (error) { say(requestError(error)); }
   }
 
-  const describe = (frame: number) => `Frame ${frame}: ${inRanges(track?.stale, frame) ? "out of date" : track?.keys.includes(frame) ? "clicked or drawn here" : inRanges(track?.masks, frame) ? "has a mask" : inRanges(track?.empty, frame) ? "not found by SAM" : "not done yet"}`;
-  const done = countFrames(track?.masks) + countFrames(track?.empty) - countFrames(track?.stale);
+  const describe = (frame: number) => `Frame ${frame}: ${inRanges(track?.absent, frame) ? "not in the picture, set by you" : inRanges(track?.stale, frame) ? "out of date" : track?.keys.includes(frame) ? "clicked or drawn here" : inRanges(track?.masks, frame) ? "has a mask" : inRanges(track?.empty, frame) ? "not found by SAM" : "not done yet"}`;
+  const done = countFrames(track?.masks) + countFrames(track?.empty) + countFrames(track?.absent) - countFrames(track?.stale);
 
   return (
     <div ref={row} className={`dock-row ${selected ? "selected" : ""}`} aria-current={selected || undefined} style={lookVars(object.objectId)}>
@@ -103,6 +103,16 @@ function draw(canvas: HTMLCanvasElement, width: number, color: string, track: Tr
   if (!paint || !track) return;
   paint.scale(ratio, ratio);
   const perFrame = width / (view.end - view.start + 1);
+  const hatch = (color: string, lineWidth: number) => {
+    const tile = document.createElement("canvas");
+    tile.width = 8; tile.height = 8;
+    const stripes = tile.getContext("2d")!;
+    stripes.strokeStyle = color; stripes.lineWidth = lineWidth;
+    stripes.beginPath();
+    stripes.moveTo(-2, 10); stripes.lineTo(10, -2); stripes.moveTo(-2, 2); stripes.lineTo(2, -2); stripes.moveTo(6, 10); stripes.lineTo(10, 6);
+    stripes.stroke();
+    return paint.createPattern(tile, "repeat")!;
+  };
   const bars = (ranges: FrameRange[], top: number, height: number) => {
     for (const [from, to] of ranges) {
       if (to < view.start || from > view.end) continue;
@@ -110,19 +120,20 @@ function draw(canvas: HTMLCanvasElement, width: number, color: string, track: Tr
       paint.fillRect(left, top, Math.max(1.5, Math.min(width, (to + 1 - view.start) * perFrame) - left), height);
     }
   };
+  if (track.absent.length) {
+    paint.fillStyle = hatch("#7a8b95", 1.2);
+    bars(track.absent, 0, LANE_HEIGHT);
+    paint.fillStyle = "#17212b";
+    for (const [from, to] of track.absent) for (const edge of [from, to + 1]) {  // the edges of the time it is in the picture
+      if (edge > view.start && edge <= view.end) paint.fillRect((edge - view.start) * perFrame - 1, 0, 2, LANE_HEIGHT);
+    }
+  }
   paint.fillStyle = "#9aa9b2";
   bars(track.empty, BAR.top + BAR.height / 2 - 1, 2);
   paint.fillStyle = color;
   bars(track.masks, BAR.top, BAR.height);
   if (track.stale.length) {
-    const tile = document.createElement("canvas");
-    tile.width = 8; tile.height = 8;
-    const stripes = tile.getContext("2d")!;
-    stripes.strokeStyle = "#ffffff"; stripes.lineWidth = 3;
-    stripes.beginPath();
-    stripes.moveTo(-2, 10); stripes.lineTo(10, -2); stripes.moveTo(-2, 2); stripes.lineTo(2, -2); stripes.moveTo(6, 10); stripes.lineTo(10, 6);
-    stripes.stroke();
-    paint.fillStyle = paint.createPattern(tile, "repeat")!;
+    paint.fillStyle = hatch("#ffffff", 3);
     bars(track.stale, BAR.top, BAR.height);
   }
   const middle = BAR.top + BAR.height / 2;

@@ -61,6 +61,7 @@ export function addClick(target: "current" | "new", point: PointPrompt) {
     return;
   }
   usePropagationStore.setState({ message: "" });
+  if (inRanges(useTrackStore.getState().tracks[objectId]?.absent, frameIndex)) say(`#${objectId} is back in the picture from frame ${frameIndex}. Ctrl+Z undoes it.`);
   setPoints(objectId, frameIndex, [...existing, point]);
   history.push({ objectId, frameIndex });
   enqueue({ objectId, frameIndex });

@@ -147,6 +147,21 @@ def set_skip_ranges(project_id: str, payload: SkipRanges, video_id: str | None =
     return {"skip": annotation_store.set_skip_ranges(project_id, payload.ranges, int(video.get("frame_count") or 0), resolved_video_id)}
 
 
+@router.put("/absent/{object_id}")
+def set_absent_ranges(project_id: str, object_id: int, payload: SkipRanges, video_id: str | None = Query(default=None)) -> dict:
+    """label_ui_kit: frames where the object is not in the picture: before its start, after its end, or in between."""
+    resolved_video_id = video_service.active_video_id(project_id, video_id)
+    video = video_service.video_info(project_id, resolved_video_id)
+    if not video:
+        raise HTTPException(404, "Video not found")
+    try:
+        return {"absent": annotation_store.set_absent(project_id, object_id, payload.ranges, int(video.get("frame_count") or 0), resolved_video_id)}
+    except KeyError as exc:
+        raise HTTPException(404, "Object not found") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.get("/{frame_index}")
 def get_frame_annotations(project_id: str, frame_index: int, video_id: str | None = Query(default=None)) -> dict:
     root = project_dir(settings.projects_dir, project_id)

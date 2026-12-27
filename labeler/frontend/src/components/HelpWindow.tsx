@@ -11,6 +11,7 @@ const TOPICS = [
   ["objects", "Telling objects apart"],
   ["timeline", "Objects bar"],
   ["propagate", "Propagate"],
+  ["span", "Start and end"],
   ["fix", "Fixing masks"],
   ["find", "Find by text or box"],
   ["classes", "Classes and skipping"],
@@ -26,7 +27,7 @@ function Keys({ rows }: { rows: Array<[ReactNode, ReactNode]> }) {
   return <table className="help-keys"><tbody>{rows.map(([keys, what], index) => <tr key={index}><th scope="row">{keys}</th><td>{what}</td></tr>)}</tbody></table>;
 }
 
-function Lane({ kind }: { kind: "solid" | "stale" | "lost" | "none" | "key" | "skip" }) {
+function Lane({ kind }: { kind: "solid" | "stale" | "lost" | "none" | "key" | "absent" | "skip" }) {
   return <span className={`help-lane ${kind}`} aria-hidden="true" />;
 }
 
@@ -102,6 +103,8 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         [<><K>1</K> … <K>99</K></>, "Select by number; type 1 and 2 quickly for #12"],
         [<K>Tab</K>, "Next object (with Shift: previous)"],
         [<K>N</K>, "Select nothing"],
+        [<><K>I</K> <K>O</K></>, "First, last frame of the selected object"],
+        [<K>Delete</K>, "Not on this frame (again: put it back)"],
         [<K>H</K>, "Hide or show the selected object"],
         [<K>L</K>, "Numbers on the picture on or off"],
         [<><K>Shift</K> + <K>1</K> …</>, "Class of the selected object and of new ones"],
@@ -147,6 +150,7 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         [<Lane kind="lost" />, <><b>Thin grey line:</b> SAM looked and did not find the object.</>],
         [<Lane kind="none" />, <><b>Blank:</b> not done yet.</>],
         [<Lane kind="key" />, <><b>Diamond:</b> a frame you clicked on or drew.</>],
+        [<Lane kind="absent" />, <><b>Grey hatching:</b> not in the picture, set by you. The dark line is its start or end.</>],
         [<Lane kind="skip" />, <><b>Red hatching:</b> skipped, left out of the export.</>],
       ]} />
       <h3>Using it</h3>
@@ -175,11 +179,30 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
       <h3>Good to know</h3>
       <ul>
         <li><b>Stop at any time</b> with <K>G</K>. What is done is kept, and the next run carries on from there.</li>
+        <li><b>It starts from the nearest good mask</b> before the gap. Out-of-date masks are never used as a start, and stay visible until they are replaced.</li>
         <li><b>Your own frames are safe.</b> Frames you clicked on, drew or locked are never overwritten.</li>
         <li><b>A new object runs alone.</b> The others are not tracked again.</li>
         <li><b>Many objects:</b> there is no limit of 16. It goes fastest when you click them all on the same frame.</li>
         <li><b>Objects that appear later</b> need their own click.</li>
+        <li><b>Objects that leave</b> need an end frame: press <K>O</K> on the last one. See {link("span", "Start and end")}.</li>
       </ul>
+    </>;
+    case "span": return <>
+      <p className="help-lead">Tell Propagate when an object enters and leaves the picture. It never tracks the object outside that time, not even with Redo.</p>
+      <Keys rows={[
+        [<><K>I</K> or <b>Start here</b></>, "This is the first frame with the selected object."],
+        [<><K>O</K> or <b>End here</b></>, "This is the last frame with the selected object."],
+        [<><K>Delete</K> or <b>Not here</b></>, "The object is not on this frame. Its mask goes and stays gone."],
+      ]} />
+      <p className="help-note">Press the same key on the same frame again to take it back. Masks that were hidden return.</p>
+      <h3>When an object leaves the picture</h3>
+      <ol>
+        <li>Select it and go to the last frame where you see it.</li>
+        <li>Press <K>O</K>. Any masks after that frame disappear.</li>
+      </ol>
+      <h3>When it comes back later</h3>
+      <p>Go to the frame where you see it again and left click it. It keeps its number and counts as in the picture from there. Then press <K>G</K>.</p>
+      <p>Start and end belong to one object. <b>From</b> and <b>to</b> beside Propagate limit a single run for all objects.</p>
     </>;
     case "fix": return <>
       <h3>Part of the object is missing, or too much is covered</h3>
@@ -197,9 +220,11 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         <li>Press <K>G</K>. It keeps its number, and the frames just before your click are filled in too.</li>
       </ol>
       <h3>SAM cannot get the outline right</h3>
-      <p>Drag the outline with <K>V</K>, or draw the mask by hand with <K>P</K> (polygon) or <K>R</K> (box).</p>
+      <p>Drag the outline with <K>V</K>, or draw the mask by hand with <K>P</K> (polygon) or <K>R</K> (box). This changes that frame only. To carry it on, set <b>From</b> to the next frame and propagate with <b>Redo</b>.</p>
       <h3>An object should not be there</h3>
-      <p>Delete it with the bin in its row. To remove it from some frames only, open the right panel with <K>F3</K>.</p>
+      <p>Delete it with the bin in its row. To remove it from one frame only, press <K>Delete</K>. If it has left the picture, press <K>O</K> on its last frame.</p>
+      <h3>You want SAM to do some frames again</h3>
+      <p>Tick <b>Redo</b> beside Propagate and set <b>From</b> and <b>to</b>.</p>
     </>;
     case "find": return <>
       <p className="help-lead">Finds every match on this frame at once. Each match becomes a new object.</p>

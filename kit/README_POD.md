@@ -65,9 +65,14 @@ black marks = frames you clicked on. Drag the top edge to give it more room; "4 
 - **Lost object** (for example after an RGB/IR switch): go to a frame where you see it, keep it selected and left click it.
   It keeps its number, its tracker starts again from that click, and Propagate fills forward and also back to where it was
   lost. A click on an object that still has a mask corrects the mask as before.
-- Frames you clicked on, drew or locked are never overwritten. A mask you delete counts as missing and is filled again.
+- Frames you clicked on, drew or locked are never overwritten. Masks cleared with Batch Delete
+  (right panel) count as missing and are filled again.
 - **Redo** tracks the range again even where masks exist. `Shift+G` runs the selected object only.
 - After a break or restart just propagate: every object with masks carries on from them. **Unlink** leaves one out.
+
+**Start and end of an object:** `I` on its first frame and `O` on its last one (or **Start here** / **End here** above the picture).
+Propagate never tracks it outside them, also with Redo. `Delete` removes it from the current frame for good. The same key on the
+same frame takes it back, and hidden masks return. Left click the object on a later frame if it comes back into the picture.
 
 **Skip frames (`X`):** press it on the first bad frame and again on the last one (`Esc` cancels); on a skipped frame it
 removes that range. Masks stay and tracking still runs through; only the YOLO export leaves these frames out.

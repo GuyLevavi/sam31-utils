@@ -15,6 +15,11 @@ from app.utils.paths import video_dir
 
 EMPTY, STALE, LOST, REFILLED = 1, 2, 3, 4  # track_state values, see annotation_database.py
 LEAD_IN = 6  # frames SAM's mask memory spans
+ALL_MASKS = 'SELECT object_id,frame FROM frames UNION SELECT object_id,frame FROM outside'  # also those put aside by set_absent
+
+
+def _within(ranges: list[list[int]], frame: int) -> bool:
+    return any(low <= frame <= high for low, high in ranges)
 
 
 def utc_now() -> str:
@@ -129,6 +134,8 @@ class AnnotationStore:
             db.execute('BEGIN IMMEDIATE')
             for annotation in annotations:
                 object_id = int(annotation['object_id'])
+                if is_keyframe:
+                    self._back_in_picture(db, object_id, frame_index)
                 row = db.execute('SELECT data FROM frames WHERE frame=? AND object_id=?', (frame_index, object_id)).fetchone()
                 saved = dict(annotation)
                 if row and 'locked' not in saved:
@@ -141,27 +148,30 @@ class AnnotationStore:
     # ---- label_ui_kit: which frames are done, per object ----
     @serialized
     def tracks(self, project_id: str, video_id: str | None = None) -> dict[str, dict[str, Any]]:
-        """Compact per-object timeline: frame ranges with a mask, tracked-but-absent, out of date; prompted frames."""
+        """Compact per-object timeline: frame ranges with a mask, tracked-but-absent, out of date, said to be out of the picture; prompted frames."""
         with self._database(project_id, video_id) as db:
             out = {object_id: {'masks': [], 'empty': [], 'stale': [], 'keys': [], 'points': {}} for (object_id,) in db.execute('SELECT id FROM objects')}
+            absent = {object_id: self._absent(db, object_id) for object_id in out}
             for name, query in (('masks', 'SELECT object_id,frame FROM frames'), ('keys', 'SELECT object_id,frame FROM keyframes'),
                                 ('empty', f'SELECT object_id,frame FROM track_state WHERE state={EMPTY}'),
                                 ('stale', f'''SELECT t.object_id,t.frame FROM track_state t WHERE t.state={STALE} OR (t.state={LOST}
                                     AND EXISTS (SELECT 1 FROM frames f WHERE f.object_id=t.object_id AND f.frame=t.frame))''')):
                 for object_id, frame in db.execute(query):
-                    if object_id in out:
+                    if object_id in out and not _within(absent[object_id], frame):
                         out[object_id][name].append(frame)
             for (text,) in db.execute('SELECT data FROM prompts ORDER BY id'):  # the last click set per frame wins
                 prompt = json.loads(text)
-                if prompt.get('points') and prompt.get('object_id') in out:
+                if prompt.get('points') and prompt.get('object_id') in out and not _within(absent[prompt['object_id']], prompt['frame_index']):
                     out[prompt['object_id']]['points'][str(prompt['frame_index'])] = prompt['points']
-        return {str(k): {'masks': runs(v['masks']), 'empty': runs(v['empty']), 'stale': runs(v['stale']), 'keys': sorted(v['keys']), 'points': v['points']}
+        return {str(k): {'masks': runs(v['masks']), 'empty': runs(v['empty']), 'stale': runs(v['stale']), 'keys': sorted(v['keys']), 'points': v['points'],
+                         'absent': absent[k]}
                 for k, v in out.items()}
 
     @serialized
     def frames_to_track(self, project_id: str, object_ids: list[int], start: int, end: int, redo: bool = False,
                         video_id: str | None = None) -> dict[int, set[int]]:
-        """Frames in [start, end] without a usable mask. Prompted, hand-edited and locked frames are never redone."""
+        """Frames in [start, end] without a usable mask. Prompted, hand-edited and locked frames are never redone, and frames
+        where the object is not in the picture are never tracked."""
         need: dict[int, set[int]] = {}
         with self._database(project_id, video_id) as db:
             for object_id in object_ids:
@@ -171,7 +181,8 @@ class AnnotationStore:
                     state = dict(db.execute('SELECT frame,state FROM track_state WHERE object_id=?', (object_id,)).fetchall())
                     done |= {f for f, value in state.items() if value == EMPTY}
                     done -= {f for f, value in state.items() if value in (STALE, LOST)}
-                need[object_id] = {f for f in range(start, end + 1) if f not in done}
+                absent = self._absent(db, object_id)
+                need[object_id] = {f for f in range(start, end + 1) if f not in done and not _within(absent, f)}
         return need
 
     @serialized
@@ -245,6 +256,68 @@ class AnnotationStore:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('skip_ranges',?)", (database.dump(merged),))
         return merged
 
+    # ---- label_ui_kit: frames where an object is not in the picture, set by hand (start, end, single frames) ----
+    @staticmethod
+    def _absent(db, object_id: int) -> list[list[int]]:
+        row = db.execute('SELECT data FROM objects WHERE id=?', (object_id,)).fetchone()
+        return json.loads(row[0]).get('absent', []) if row else []
+
+    @serialized
+    def set_absent(self, project_id: str, object_id: int, ranges: list[tuple[int, int]], frame_count: int, video_id: str | None = None) -> list[list[int]]:
+        """Frame ranges (inclusive) without the object. Its masks there are put aside, not deleted, and are never tracked again."""
+        merged = [list(span) for span in runs({f for a, b in ranges for f in range(max(0, min(a, b)), min(frame_count - 1, max(a, b)) + 1)})]
+        with self._database(project_id, video_id) as db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM objects WHERE id=?', (object_id,)).fetchone():
+                raise KeyError(object_id)
+            masks = [f for (f,) in db.execute('SELECT frame FROM frames WHERE object_id=? UNION SELECT frame FROM outside WHERE object_id=?', (object_id, object_id))]
+            if all(_within(merged, f) for f in masks):
+                raise ValueError(f'That would leave #{object_id} without any mask. To remove it completely, use the bin in its row.')
+            self._put_absent(db, object_id, merged)
+        return merged
+
+    @staticmethod
+    def _put_absent(db, object_id: int, ranges: list[list[int]], reopened: list[dict] | None = None) -> None:
+        """Store the ranges and move masks to where they now belong. reopened: ranges cut short by a click, for undoing it."""
+        obj = json.loads(db.execute('SELECT data FROM objects WHERE id=?', (object_id,)).fetchone()[0])
+        db.execute('UPDATE objects SET data=? WHERE id=?', (database.dump({**obj, 'absent': ranges, 'reopened': reopened or []}), object_id))
+        for low, high in ranges:
+            db.execute('''INSERT OR REPLACE INTO outside SELECT f.object_id,f.frame,f.data,k.frame IS NOT NULL FROM frames f
+                LEFT JOIN keyframes k ON k.object_id=f.object_id AND k.frame=f.frame WHERE f.object_id=? AND f.frame BETWEEN ? AND ?''', (object_id, low, high))
+            for table in ('frames', 'keyframes'):
+                db.execute(f'DELETE FROM {table} WHERE object_id=? AND frame BETWEEN ? AND ?', (object_id, low, high))
+        for frame, data, keyframe in db.execute('SELECT frame,data,keyframe FROM outside WHERE object_id=?', (object_id,)).fetchall():
+            if _within(ranges, frame):
+                continue
+            db.execute('INSERT OR IGNORE INTO frames VALUES (?,?,?)', (frame, object_id, data))
+            if keyframe:
+                db.execute('INSERT OR IGNORE INTO keyframes VALUES (?,?)', (frame, object_id))
+                db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame))
+            db.execute('DELETE FROM outside WHERE object_id=? AND frame=?', (object_id, frame))
+
+    def _back_in_picture(self, db, object_id: int, frame_index: int) -> None:
+        """A click or drawing on a frame said to be without the object: it is back from there on."""
+        ranges = self._absent(db, object_id)
+        span = next((span for span in ranges if _within([span], frame_index)), None)
+        if span is None:
+            return
+        db.execute('DELETE FROM outside WHERE object_id=? AND frame=?', (object_id, frame_index))
+        db.executemany('INSERT OR REPLACE INTO track_state VALUES (?,?,?,?)', [(object_id, f, STALE, frame_index) for (f,) in db.execute(
+            'SELECT frame FROM outside WHERE object_id=? AND frame>? AND frame<=?', (object_id, frame_index, span[1])).fetchall()])
+        left = [other for other in ranges if other != span] + ([[span[0], frame_index - 1]] if frame_index > span[0] else [])
+        before = json.loads(db.execute('SELECT data FROM objects WHERE id=?', (object_id,)).fetchone()[0]).get('reopened', [])
+        self._put_absent(db, object_id, sorted(left), [*before, {'frame': frame_index, 'range': span}])
+
+    def _undo_back_in_picture(self, db, object_id: int, frame_index: int) -> None:
+        row = db.execute('SELECT data FROM objects WHERE id=?', (object_id,)).fetchone()
+        reopened = json.loads(row[0]).get('reopened', []) if row else []
+        for item in [item for item in reopened if item['frame'] == frame_index]:
+            low, high = item['range']
+            later = [f for (f,) in db.execute('SELECT frame FROM keyframes WHERE object_id=? AND frame>? AND frame<=?', (object_id, frame_index, high))]
+            spans = [*self._absent(db, object_id), [low, min(later, default=high + 1) - 1]]
+            self._put_absent(db, object_id, [list(span) for span in runs({f for a, b in spans for f in range(a, b + 1)})],
+                             [other for other in reopened if other != item])
+
     @staticmethod
     def _protected(db, object_id: int) -> set[int]:
         keys = {f for (f,) in db.execute('SELECT k.frame FROM keyframes k JOIN frames f ON f.frame=k.frame AND f.object_id=k.object_id WHERE k.object_id=?', (object_id,))}
@@ -261,7 +334,7 @@ class AnnotationStore:
             for low, high in self._tracked_from(db, object_id, frame_index):
                 db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND state<>?', (object_id, low, high, STALE))
                 rows = [(object_id, f, STALE, frame_index) for (f,) in db.execute(
-                    'SELECT frame FROM frames WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high)) if f not in protected]
+                    f'SELECT frame FROM ({ALL_MASKS}) WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high)) if f not in protected]
                 db.executemany('INSERT OR IGNORE INTO track_state VALUES (?,?,?,?)', rows)
 
     @staticmethod
@@ -279,7 +352,8 @@ class AnnotationStore:
     def _tracked_from(db, object_id: int, frame_index: int) -> list[tuple[int, int]]:
         """Half-open frame ranges whose masks follow from a prompt on frame_index: up to the next prompted frame."""
         keys = {frame: bool(manual) for frame, manual in db.execute("""SELECT k.frame, f.data LIKE '%"source":"manual"%' FROM keyframes k JOIN frames f
-            ON f.frame=k.frame AND f.object_id=k.object_id WHERE k.object_id=? AND k.frame<>?""", (object_id, frame_index))}
+            ON f.frame=k.frame AND f.object_id=k.object_id WHERE k.object_id=?1 AND k.frame<>?2
+            UNION SELECT frame, data LIKE '%"source":"manual"%' FROM outside WHERE keyframe AND object_id=?1 AND frame<>?2""", (object_id, frame_index))}
         prompted = [f for f, manual in keys.items() if not manual]  # hand-drawn masks do not steer SAM
         before, after = [f for f in prompted if f < frame_index], [f for f in prompted if f > frame_index]
         spans = []
@@ -298,7 +372,7 @@ class AnnotationStore:
             protected = self._protected(db, object_id)
             for low, high in self._tracked_from(db, object_id, frame_index):
                 stale = {f for (f,) in db.execute('SELECT frame FROM track_state WHERE object_id=? AND state=?', (object_id, STALE))}
-                redone = [f for (f,) in db.execute('SELECT frame FROM frames WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high))
+                redone = [f for (f,) in db.execute(f'SELECT frame FROM ({ALL_MASKS}) WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high))
                           if f not in stale and f not in protected]
                 db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND (origin=? OR state=?)', (object_id, low, high, frame_index, EMPTY))
                 db.executemany('INSERT OR REPLACE INTO track_state VALUES (?,?,?,NULL)', [(object_id, f, STALE) for f in redone])
@@ -312,6 +386,7 @@ class AnnotationStore:
                 prompt = json.loads(text)
                 if prompt.get('object_id') == object_id and prompt.get('frame_index') == frame_index:
                     db.execute('DELETE FROM prompts WHERE id=?', (prompt_id,))
+            self._undo_back_in_picture(db, object_id, frame_index)
         if row:
             self._delete_mask_file(project_id, json.loads(row[0]))
 
@@ -348,6 +423,11 @@ class AnnotationStore:
                 db.execute('DELETE FROM track_state WHERE frame BETWEEN ? AND ?', (start, end))
             for object_id in object_ids or []:
                 db.execute('DELETE FROM track_state WHERE object_id=? AND frame BETWEEN ? AND ?', (object_id, start, end))
+            gone = [object_id for object_id in object_ids or [] if not db.execute('SELECT 1 FROM objects WHERE id=?', (object_id,)).fetchone()]
+            aside = [json.loads(data) for object_id in gone for (data,) in db.execute('SELECT data FROM outside WHERE object_id=?', (object_id,))]
+            db.executemany('DELETE FROM outside WHERE object_id=?', [(object_id,) for object_id in gone])
+        for annotation in aside:
+            self._delete_mask_file(project_id, annotation)
 
     @serialized
     def update_frame_object(self, project_id: str, frame_index: int, object_id: int, patch: dict[str, Any], video_id: str | None = None) -> dict[str, Any]:
@@ -396,6 +476,7 @@ class AnnotationStore:
         data["keyframes"] = [k for k in data.get("keyframes", []) if k["object_id"] != object_id]
         data["prompts"] = [p for p in data.get("prompts", []) if p.get("object_id") != object_id]
         self.save(project_id, data, video_id)
+        self._forget_track_state(project_id, video_id, [object_id])
         return True
 
     @serialized
@@ -474,7 +555,8 @@ class AnnotationStore:
         self.save(project_id, data, video_id)
         if delete_annotations:
             self._forget_track_state(project_id, video_id, sorted(selected_ids) if selected_ids else None, lower, upper)
-        self._forget_track_state(project_id, video_id, deleted_object_ids)
+        if deleted_object_ids:
+            self._forget_track_state(project_id, video_id, deleted_object_ids)
         for annotation in deleted_annotations:
             self._delete_mask_file(project_id, annotation)
         return {

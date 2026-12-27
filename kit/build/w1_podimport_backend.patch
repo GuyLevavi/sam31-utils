@@ -1,6 +1,6 @@
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/annotations.py w1patched/backend/app/api/annotations.py
 --- w1en_snapshot/app/api/annotations.py	2026-12-27 08:10:09.150347479 +0000
-+++ w1patched/backend/app/api/annotations.py	2026-12-27 14:32:50.520943808 +0000
++++ w1patched/backend/app/api/annotations.py	2026-12-27 15:59:33.653397883 +0000
 @@ -20,6 +20,10 @@
  router = APIRouter(prefix="/api/projects/{project_id}/annotations", tags=["annotations"])
  
@@ -12,7 +12,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/annotations.py w1patched
  class FrameAnnotationUpdate(BaseModel):
      locked: bool | None = None
  
-@@ -127,6 +131,22 @@
+@@ -127,6 +131,37 @@
      return {**ann, "mask_url": _mask_url(project_id, object_id, payload.frame_index, resolved_video_id), "object": obj}
  
  
@@ -32,12 +32,27 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/annotations.py w1patched
 +    return {"skip": annotation_store.set_skip_ranges(project_id, payload.ranges, int(video.get("frame_count") or 0), resolved_video_id)}
 +
 +
++@router.put("/absent/{object_id}")
++def set_absent_ranges(project_id: str, object_id: int, payload: SkipRanges, video_id: str | None = Query(default=None)) -> dict:
++    """label_ui_kit: frames where the object is not in the picture: before its start, after its end, or in between."""
++    resolved_video_id = video_service.active_video_id(project_id, video_id)
++    video = video_service.video_info(project_id, resolved_video_id)
++    if not video:
++        raise HTTPException(404, "Video not found")
++    try:
++        return {"absent": annotation_store.set_absent(project_id, object_id, payload.ranges, int(video.get("frame_count") or 0), resolved_video_id)}
++    except KeyError as exc:
++        raise HTTPException(404, "Object not found") from exc
++    except ValueError as exc:
++        raise HTTPException(409, str(exc)) from exc
++
++
  @router.get("/{frame_index}")
  def get_frame_annotations(project_id: str, frame_index: int, video_id: str | None = Query(default=None)) -> dict:
      root = project_dir(settings.projects_dir, project_id)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/exports.py w1patched/backend/app/api/exports.py
 --- w1en_snapshot/app/api/exports.py	2026-12-27 08:10:09.150370452 +0000
-+++ w1patched/backend/app/api/exports.py	2026-12-27 14:32:50.520973586 +0000
++++ w1patched/backend/app/api/exports.py	2026-12-27 15:59:33.653614602 +0000
 @@ -1,6 +1,6 @@
  from fastapi import APIRouter, HTTPException
  from fastapi.responses import FileResponse
@@ -69,7 +84,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/exports.py w1patched/bac
 +    return FileResponse(file_path, filename=file_path.name, media_type="application/zip" if file_path.suffix == ".zip" else None)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/podfs.py w1patched/backend/app/api/podfs.py
 --- w1en_snapshot/app/api/podfs.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/api/podfs.py	2026-12-27 14:32:50.520981888 +0000
++++ w1patched/backend/app/api/podfs.py	2026-12-27 15:59:33.653623468 +0000
 @@ -0,0 +1,104 @@
 +"""label_ui_kit: browse the pod filesystem and add videos/frame folders from it (nothing is uploaded)."""
 +from fastapi import APIRouter, HTTPException, Query
@@ -177,7 +192,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/podfs.py w1patched/backe
 +        raise HTTPException(400, str(exc)) from exc
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/backend/app/api/projects.py
 --- w1en_snapshot/app/api/projects.py	2026-12-27 08:10:09.150376799 +0000
-+++ w1patched/backend/app/api/projects.py	2026-12-27 14:32:50.520993130 +0000
++++ w1patched/backend/app/api/projects.py	2026-12-27 15:59:33.653633751 +0000
 @@ -2,6 +2,7 @@
  
  from fastapi import APIRouter, HTTPException, Query, Request
@@ -252,7 +267,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/ba
      annotation_store.delete_object(project_id, object_id, video_id)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend/app/api/sam.py
 --- w1en_snapshot/app/api/sam.py	2026-12-27 08:10:09.150386191 +0000
-+++ w1patched/backend/app/api/sam.py	2026-12-27 14:32:50.521005475 +0000
++++ w1patched/backend/app/api/sam.py	2026-12-27 15:59:33.653647531 +0000
 @@ -3,9 +3,14 @@
  import queue
  import asyncio
@@ -686,7 +701,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  def _merge_results_for_object(results: list[dict], object_id: int) -> dict:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/videos.py w1patched/backend/app/api/videos.py
 --- w1en_snapshot/app/api/videos.py	2026-12-27 08:10:09.150424361 +0000
-+++ w1patched/backend/app/api/videos.py	2026-12-27 14:32:50.521022287 +0000
++++ w1patched/backend/app/api/videos.py	2026-12-27 15:59:33.653693346 +0000
 @@ -1,5 +1,5 @@
  from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 -from fastapi.responses import FileResponse
@@ -748,7 +763,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/videos.py w1patched/back
      frame = annotation_store.frame_annotations(project_id, frame_index, resolved_video_id)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/classes.py w1patched/backend/app/classes.py
 --- w1en_snapshot/app/classes.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/classes.py	2026-12-27 14:32:50.520883643 +0000
++++ w1patched/backend/app/classes.py	2026-12-27 15:59:33.653071835 +0000
 @@ -0,0 +1,10 @@
 +"""label_ui_kit: the classes an object can have, in YOLO order (the position is the class id)."""
 +import os
@@ -762,7 +777,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/classes.py w1patched/backend
 +    return list(dict.fromkeys(name for name in names if name))
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/config.py w1patched/backend/app/config.py
 --- w1en_snapshot/app/config.py	2026-12-27 08:10:09.150433563 +0000
-+++ w1patched/backend/app/config.py	2026-12-27 14:32:50.521310269 +0000
++++ w1patched/backend/app/config.py	2026-12-27 15:59:33.654863341 +0000
 @@ -16,7 +16,10 @@
      sam_device: str
      sam_frame_cache_size: int = 8
@@ -787,7 +802,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/config.py w1patched/backend/
          sam_device=os.getenv("SAM_DEVICE", os.getenv("SAM_CUDA_DEVICE", "cuda:0")),
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/app/main.py
 --- w1en_snapshot/app/main.py	2026-12-27 08:10:09.150442279 +0000
-+++ w1patched/backend/app/main.py	2026-12-27 14:32:50.521318115 +0000
++++ w1patched/backend/app/main.py	2026-12-27 15:59:33.654875722 +0000
 @@ -8,7 +8,8 @@
  from fastapi.middleware.cors import CORSMiddleware
  from fastapi.staticfiles import StaticFiles
@@ -848,7 +863,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/ap
 +    _logging.getLogger("uvicorn.access").addFilter(_QuietPolls())
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/schemas/sam.py w1patched/backend/app/schemas/sam.py
 --- w1en_snapshot/app/schemas/sam.py	2026-12-27 08:10:09.150472968 +0000
-+++ w1patched/backend/app/schemas/sam.py	2026-12-27 14:32:50.521360125 +0000
++++ w1patched/backend/app/schemas/sam.py	2026-12-27 15:59:33.655073646 +0000
 @@ -17,6 +17,7 @@
      text: str | None = None
      box: list[float] | None = None
@@ -864,21 +879,23 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/schemas/sam.py w1patched/bac
 +    redo: bool = False  # label_ui_kit: also re-track frames that already have a mask
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_database.py w1patched/backend/app/services/annotation_database.py
 --- w1en_snapshot/app/services/annotation_database.py	2026-12-27 08:10:09.150503211 +0000
-+++ w1patched/backend/app/services/annotation_database.py	2026-12-27 14:32:50.521458660 +0000
-@@ -29,6 +29,9 @@
++++ w1patched/backend/app/services/annotation_database.py	2026-12-27 15:59:33.655745866 +0000
+@@ -29,6 +29,11 @@
                      data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else default
                      replace(db, data)
                      db.execute('PRAGMA user_version=1')
 +        # label_ui_kit: per object and frame, 1 = tracked but not found, 2 = mask is out of date since the click on frame `origin`,
 +        # 3 = lost before the click on frame `origin`, to be tracked back from it, 4 = tracked back from it (has a mask)
 +        db.execute('CREATE TABLE IF NOT EXISTS track_state (object_id INTEGER, frame INTEGER, state INTEGER, origin INTEGER, PRIMARY KEY(object_id, frame))')
++        # masks on frames where the user said the object is not in the picture; they come back if that is taken back
++        db.execute('CREATE TABLE IF NOT EXISTS outside (object_id INTEGER, frame INTEGER, data TEXT NOT NULL, keyframe INTEGER, PRIMARY KEY(object_id, frame))')
          with db:
              yield db
      finally:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py w1patched/backend/app/services/annotation_store.py
 --- w1en_snapshot/app/services/annotation_store.py	2026-12-27 08:10:09.150510236 +0000
-+++ w1patched/backend/app/services/annotation_store.py	2026-12-27 14:32:50.521466252 +0000
-@@ -6,12 +6,17 @@
++++ w1patched/backend/app/services/annotation_store.py	2026-12-27 15:59:33.655842544 +0000
+@@ -6,12 +6,22 @@
  from threading import RLock
  
  from app.services import annotation_database as database
@@ -891,12 +908,17 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
  
 +EMPTY, STALE, LOST, REFILLED = 1, 2, 3, 4  # track_state values, see annotation_database.py
 +LEAD_IN = 6  # frames SAM's mask memory spans
++ALL_MASKS = 'SELECT object_id,frame FROM frames UNION SELECT object_id,frame FROM outside'  # also those put aside by set_absent
++
++
++def _within(ranges: list[list[int]], frame: int) -> bool:
++    return any(low <= frame <= high for low, high in ranges)
 +
 +
  def utc_now() -> str:
      return datetime.now(timezone.utc).isoformat()
  
-@@ -74,6 +79,14 @@
+@@ -74,6 +84,14 @@
                      'annotated_frames': [f for (f,) in db.execute('SELECT DISTINCT frame FROM frames ORDER BY frame')]}
  
      @serialized
@@ -911,7 +933,14 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
      def revision(self, project_id: str, video_id: str | None = None) -> tuple[int, int]:
          with self._database(project_id, video_id):
              pass
-@@ -121,9 +134,221 @@
+@@ -116,14 +134,301 @@
+             db.execute('BEGIN IMMEDIATE')
+             for annotation in annotations:
+                 object_id = int(annotation['object_id'])
++                if is_keyframe:
++                    self._back_in_picture(db, object_id, frame_index)
+                 row = db.execute('SELECT data FROM frames WHERE frame=? AND object_id=?', (frame_index, object_id)).fetchone()
+                 saved = dict(annotation)
                  if row and 'locked' not in saved:
                      saved['locked'] = bool(json.loads(row[0]).get('locked', False))
                  db.execute('INSERT OR REPLACE INTO frames VALUES (?,?,?)', (frame_index, object_id, database.dump(saved)))
@@ -922,27 +951,30 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
 +    # ---- label_ui_kit: which frames are done, per object ----
 +    @serialized
 +    def tracks(self, project_id: str, video_id: str | None = None) -> dict[str, dict[str, Any]]:
-+        """Compact per-object timeline: frame ranges with a mask, tracked-but-absent, out of date; prompted frames."""
++        """Compact per-object timeline: frame ranges with a mask, tracked-but-absent, out of date, said to be out of the picture; prompted frames."""
 +        with self._database(project_id, video_id) as db:
 +            out = {object_id: {'masks': [], 'empty': [], 'stale': [], 'keys': [], 'points': {}} for (object_id,) in db.execute('SELECT id FROM objects')}
++            absent = {object_id: self._absent(db, object_id) for object_id in out}
 +            for name, query in (('masks', 'SELECT object_id,frame FROM frames'), ('keys', 'SELECT object_id,frame FROM keyframes'),
 +                                ('empty', f'SELECT object_id,frame FROM track_state WHERE state={EMPTY}'),
 +                                ('stale', f'''SELECT t.object_id,t.frame FROM track_state t WHERE t.state={STALE} OR (t.state={LOST}
 +                                    AND EXISTS (SELECT 1 FROM frames f WHERE f.object_id=t.object_id AND f.frame=t.frame))''')):
 +                for object_id, frame in db.execute(query):
-+                    if object_id in out:
++                    if object_id in out and not _within(absent[object_id], frame):
 +                        out[object_id][name].append(frame)
 +            for (text,) in db.execute('SELECT data FROM prompts ORDER BY id'):  # the last click set per frame wins
 +                prompt = json.loads(text)
-+                if prompt.get('points') and prompt.get('object_id') in out:
++                if prompt.get('points') and prompt.get('object_id') in out and not _within(absent[prompt['object_id']], prompt['frame_index']):
 +                    out[prompt['object_id']]['points'][str(prompt['frame_index'])] = prompt['points']
-+        return {str(k): {'masks': runs(v['masks']), 'empty': runs(v['empty']), 'stale': runs(v['stale']), 'keys': sorted(v['keys']), 'points': v['points']}
++        return {str(k): {'masks': runs(v['masks']), 'empty': runs(v['empty']), 'stale': runs(v['stale']), 'keys': sorted(v['keys']), 'points': v['points'],
++                         'absent': absent[k]}
 +                for k, v in out.items()}
 +
 +    @serialized
 +    def frames_to_track(self, project_id: str, object_ids: list[int], start: int, end: int, redo: bool = False,
 +                        video_id: str | None = None) -> dict[int, set[int]]:
-+        """Frames in [start, end] without a usable mask. Prompted, hand-edited and locked frames are never redone."""
++        """Frames in [start, end] without a usable mask. Prompted, hand-edited and locked frames are never redone, and frames
++        where the object is not in the picture are never tracked."""
 +        need: dict[int, set[int]] = {}
 +        with self._database(project_id, video_id) as db:
 +            for object_id in object_ids:
@@ -952,7 +984,8 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
 +                    state = dict(db.execute('SELECT frame,state FROM track_state WHERE object_id=?', (object_id,)).fetchall())
 +                    done |= {f for f, value in state.items() if value == EMPTY}
 +                    done -= {f for f, value in state.items() if value in (STALE, LOST)}
-+                need[object_id] = {f for f in range(start, end + 1) if f not in done}
++                absent = self._absent(db, object_id)
++                need[object_id] = {f for f in range(start, end + 1) if f not in done and not _within(absent, f)}
 +        return need
 +
 +    @serialized
@@ -1026,6 +1059,68 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
 +            db.execute("INSERT OR REPLACE INTO metadata VALUES ('skip_ranges',?)", (database.dump(merged),))
 +        return merged
 +
++    # ---- label_ui_kit: frames where an object is not in the picture, set by hand (start, end, single frames) ----
++    @staticmethod
++    def _absent(db, object_id: int) -> list[list[int]]:
++        row = db.execute('SELECT data FROM objects WHERE id=?', (object_id,)).fetchone()
++        return json.loads(row[0]).get('absent', []) if row else []
++
++    @serialized
++    def set_absent(self, project_id: str, object_id: int, ranges: list[tuple[int, int]], frame_count: int, video_id: str | None = None) -> list[list[int]]:
++        """Frame ranges (inclusive) without the object. Its masks there are put aside, not deleted, and are never tracked again."""
++        merged = [list(span) for span in runs({f for a, b in ranges for f in range(max(0, min(a, b)), min(frame_count - 1, max(a, b)) + 1)})]
++        with self._database(project_id, video_id) as db:
++            db.execute('BEGIN IMMEDIATE')
++            if not db.execute('SELECT 1 FROM objects WHERE id=?', (object_id,)).fetchone():
++                raise KeyError(object_id)
++            masks = [f for (f,) in db.execute('SELECT frame FROM frames WHERE object_id=? UNION SELECT frame FROM outside WHERE object_id=?', (object_id, object_id))]
++            if all(_within(merged, f) for f in masks):
++                raise ValueError(f'That would leave #{object_id} without any mask. To remove it completely, use the bin in its row.')
++            self._put_absent(db, object_id, merged)
++        return merged
++
++    @staticmethod
++    def _put_absent(db, object_id: int, ranges: list[list[int]], reopened: list[dict] | None = None) -> None:
++        """Store the ranges and move masks to where they now belong. reopened: ranges cut short by a click, for undoing it."""
++        obj = json.loads(db.execute('SELECT data FROM objects WHERE id=?', (object_id,)).fetchone()[0])
++        db.execute('UPDATE objects SET data=? WHERE id=?', (database.dump({**obj, 'absent': ranges, 'reopened': reopened or []}), object_id))
++        for low, high in ranges:
++            db.execute('''INSERT OR REPLACE INTO outside SELECT f.object_id,f.frame,f.data,k.frame IS NOT NULL FROM frames f
++                LEFT JOIN keyframes k ON k.object_id=f.object_id AND k.frame=f.frame WHERE f.object_id=? AND f.frame BETWEEN ? AND ?''', (object_id, low, high))
++            for table in ('frames', 'keyframes'):
++                db.execute(f'DELETE FROM {table} WHERE object_id=? AND frame BETWEEN ? AND ?', (object_id, low, high))
++        for frame, data, keyframe in db.execute('SELECT frame,data,keyframe FROM outside WHERE object_id=?', (object_id,)).fetchall():
++            if _within(ranges, frame):
++                continue
++            db.execute('INSERT OR IGNORE INTO frames VALUES (?,?,?)', (frame, object_id, data))
++            if keyframe:
++                db.execute('INSERT OR IGNORE INTO keyframes VALUES (?,?)', (frame, object_id))
++                db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame))
++            db.execute('DELETE FROM outside WHERE object_id=? AND frame=?', (object_id, frame))
++
++    def _back_in_picture(self, db, object_id: int, frame_index: int) -> None:
++        """A click or drawing on a frame said to be without the object: it is back from there on."""
++        ranges = self._absent(db, object_id)
++        span = next((span for span in ranges if _within([span], frame_index)), None)
++        if span is None:
++            return
++        db.execute('DELETE FROM outside WHERE object_id=? AND frame=?', (object_id, frame_index))
++        db.executemany('INSERT OR REPLACE INTO track_state VALUES (?,?,?,?)', [(object_id, f, STALE, frame_index) for (f,) in db.execute(
++            'SELECT frame FROM outside WHERE object_id=? AND frame>? AND frame<=?', (object_id, frame_index, span[1])).fetchall()])
++        left = [other for other in ranges if other != span] + ([[span[0], frame_index - 1]] if frame_index > span[0] else [])
++        before = json.loads(db.execute('SELECT data FROM objects WHERE id=?', (object_id,)).fetchone()[0]).get('reopened', [])
++        self._put_absent(db, object_id, sorted(left), [*before, {'frame': frame_index, 'range': span}])
++
++    def _undo_back_in_picture(self, db, object_id: int, frame_index: int) -> None:
++        row = db.execute('SELECT data FROM objects WHERE id=?', (object_id,)).fetchone()
++        reopened = json.loads(row[0]).get('reopened', []) if row else []
++        for item in [item for item in reopened if item['frame'] == frame_index]:
++            low, high = item['range']
++            later = [f for (f,) in db.execute('SELECT frame FROM keyframes WHERE object_id=? AND frame>? AND frame<=?', (object_id, frame_index, high))]
++            spans = [*self._absent(db, object_id), [low, min(later, default=high + 1) - 1]]
++            self._put_absent(db, object_id, [list(span) for span in runs({f for a, b in spans for f in range(a, b + 1)})],
++                             [other for other in reopened if other != item])
++
 +    @staticmethod
 +    def _protected(db, object_id: int) -> set[int]:
 +        keys = {f for (f,) in db.execute('SELECT k.frame FROM keyframes k JOIN frames f ON f.frame=k.frame AND f.object_id=k.object_id WHERE k.object_id=?', (object_id,))}
@@ -1042,7 +1137,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
 +            for low, high in self._tracked_from(db, object_id, frame_index):
 +                db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND state<>?', (object_id, low, high, STALE))
 +                rows = [(object_id, f, STALE, frame_index) for (f,) in db.execute(
-+                    'SELECT frame FROM frames WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high)) if f not in protected]
++                    f'SELECT frame FROM ({ALL_MASKS}) WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high)) if f not in protected]
 +                db.executemany('INSERT OR IGNORE INTO track_state VALUES (?,?,?,?)', rows)
 +
 +    @staticmethod
@@ -1060,7 +1155,8 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
 +    def _tracked_from(db, object_id: int, frame_index: int) -> list[tuple[int, int]]:
 +        """Half-open frame ranges whose masks follow from a prompt on frame_index: up to the next prompted frame."""
 +        keys = {frame: bool(manual) for frame, manual in db.execute("""SELECT k.frame, f.data LIKE '%"source":"manual"%' FROM keyframes k JOIN frames f
-+            ON f.frame=k.frame AND f.object_id=k.object_id WHERE k.object_id=? AND k.frame<>?""", (object_id, frame_index))}
++            ON f.frame=k.frame AND f.object_id=k.object_id WHERE k.object_id=?1 AND k.frame<>?2
++            UNION SELECT frame, data LIKE '%"source":"manual"%' FROM outside WHERE keyframe AND object_id=?1 AND frame<>?2""", (object_id, frame_index))}
 +        prompted = [f for f, manual in keys.items() if not manual]  # hand-drawn masks do not steer SAM
 +        before, after = [f for f in prompted if f < frame_index], [f for f in prompted if f > frame_index]
 +        spans = []
@@ -1079,7 +1175,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
 +            protected = self._protected(db, object_id)
 +            for low, high in self._tracked_from(db, object_id, frame_index):
 +                stale = {f for (f,) in db.execute('SELECT frame FROM track_state WHERE object_id=? AND state=?', (object_id, STALE))}
-+                redone = [f for (f,) in db.execute('SELECT frame FROM frames WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high))
++                redone = [f for (f,) in db.execute(f'SELECT frame FROM ({ALL_MASKS}) WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high))
 +                          if f not in stale and f not in protected]
 +                db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND (origin=? OR state=?)', (object_id, low, high, frame_index, EMPTY))
 +                db.executemany('INSERT OR REPLACE INTO track_state VALUES (?,?,?,NULL)', [(object_id, f, STALE) for f in redone])
@@ -1093,6 +1189,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
 +                prompt = json.loads(text)
 +                if prompt.get('object_id') == object_id and prompt.get('frame_index') == frame_index:
 +                    db.execute('DELETE FROM prompts WHERE id=?', (prompt_id,))
++            self._undo_back_in_picture(db, object_id, frame_index)
 +        if row:
 +            self._delete_mask_file(project_id, json.loads(row[0]))
 +
@@ -1129,11 +1226,16 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
 +                db.execute('DELETE FROM track_state WHERE frame BETWEEN ? AND ?', (start, end))
 +            for object_id in object_ids or []:
 +                db.execute('DELETE FROM track_state WHERE object_id=? AND frame BETWEEN ? AND ?', (object_id, start, end))
++            gone = [object_id for object_id in object_ids or [] if not db.execute('SELECT 1 FROM objects WHERE id=?', (object_id,)).fetchone()]
++            aside = [json.loads(data) for object_id in gone for (data,) in db.execute('SELECT data FROM outside WHERE object_id=?', (object_id,))]
++            db.executemany('DELETE FROM outside WHERE object_id=?', [(object_id,) for object_id in gone])
++        for annotation in aside:
++            self._delete_mask_file(project_id, annotation)
 +
      @serialized
      def update_frame_object(self, project_id: str, frame_index: int, object_id: int, patch: dict[str, Any], video_id: str | None = None) -> dict[str, Any]:
          with self._database(project_id, video_id) as db:
-@@ -154,6 +379,7 @@
+@@ -154,6 +459,7 @@
              if keyframe["frame_index"] != frame_index or keyframe["object_id"] != object_id
          ]
          self.save(project_id, data, video_id)
@@ -1141,17 +1243,26 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
          self._delete_mask_file(project_id, annotation)
          return True
  
-@@ -246,6 +472,9 @@
+@@ -170,6 +476,7 @@
+         data["keyframes"] = [k for k in data.get("keyframes", []) if k["object_id"] != object_id]
+         data["prompts"] = [p for p in data.get("prompts", []) if p.get("object_id") != object_id]
+         self.save(project_id, data, video_id)
++        self._forget_track_state(project_id, video_id, [object_id])
+         return True
+ 
+     @serialized
+@@ -246,6 +553,10 @@
  
          deleted_object_ids = self._drop_unreferenced_objects(data)
          self.save(project_id, data, video_id)
 +        if delete_annotations:
 +            self._forget_track_state(project_id, video_id, sorted(selected_ids) if selected_ids else None, lower, upper)
-+        self._forget_track_state(project_id, video_id, deleted_object_ids)
++        if deleted_object_ids:
++            self._forget_track_state(project_id, video_id, deleted_object_ids)
          for annotation in deleted_annotations:
              self._delete_mask_file(project_id, annotation)
          return {
-@@ -293,6 +522,7 @@
+@@ -293,6 +604,7 @@
          data["keyframes"] = [k for k in data.get("keyframes", []) if k["object_id"] != object_id]
          data["prompts"] = [p for p in data.get("prompts", []) if p.get("object_id") != object_id]
          self.save(project_id, data, video_id)
@@ -1161,7 +1272,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
  
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_jobs.py w1patched/backend/app/services/export_jobs.py
 --- w1en_snapshot/app/services/export_jobs.py	2026-12-27 08:10:09.150521143 +0000
-+++ w1patched/backend/app/services/export_jobs.py	2026-12-27 14:32:50.521481161 +0000
++++ w1patched/backend/app/services/export_jobs.py	2026-12-27 15:59:33.655940956 +0000
 @@ -13,7 +13,7 @@
  
  from app.utils.project_registry import project_root
@@ -1213,7 +1324,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_jobs.py w1pa
                      if not old_path.exists() or json.loads(old_path.read_text(encoding='utf-8'))['status'] in TERMINAL:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_service.py w1patched/backend/app/services/export_service.py
 --- w1en_snapshot/app/services/export_service.py	2026-12-27 08:10:09.150529327 +0000
-+++ w1patched/backend/app/services/export_service.py	2026-12-27 14:32:50.521491743 +0000
++++ w1patched/backend/app/services/export_service.py	2026-12-27 15:59:33.656121374 +0000
 @@ -56,7 +56,7 @@
                          pass
                      stat = (base / 'annotations.sqlite3').stat()
@@ -1243,7 +1354,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_service.py w
          return annotations
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_worker.py w1patched/backend/app/services/export_worker.py
 --- w1en_snapshot/app/services/export_worker.py	2026-12-27 08:10:09.150536837 +0000
-+++ w1patched/backend/app/services/export_worker.py	2026-12-27 14:32:50.521502704 +0000
++++ w1patched/backend/app/services/export_worker.py	2026-12-27 15:59:33.656192038 +0000
 @@ -29,11 +29,17 @@
      try:
          projects_dir = Path(spec['projects_dir'])
@@ -1265,7 +1376,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_worker.py w1
      write_status(path, status)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/frame_loader.py w1patched/backend/app/services/frame_loader.py
 --- w1en_snapshot/app/services/frame_loader.py	2026-12-27 08:10:09.150542537 +0000
-+++ w1patched/backend/app/services/frame_loader.py	2026-12-27 14:32:50.521510108 +0000
++++ w1patched/backend/app/services/frame_loader.py	2026-12-27 15:59:33.656281865 +0000
 @@ -15,17 +15,25 @@
                              key=lambda p: int(p.stem))
          if not self.paths:
@@ -1337,7 +1448,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/frame_loader.py w1p
      The caller must serialize model operations while module loader references
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1patched/backend/app/services/pod_import.py
 --- w1en_snapshot/app/services/pod_import.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/pod_import.py	2026-12-27 14:32:50.521537250 +0000
++++ w1patched/backend/app/services/pod_import.py	2026-12-27 15:59:33.656402431 +0000
 @@ -0,0 +1,391 @@
 +"""label_ui_kit: add videos that already live on the pod filesystem (no browser upload).
 +
@@ -1732,7 +1843,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1pat
 +    return video
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/propagation_plan.py w1patched/backend/app/services/propagation_plan.py
 --- w1en_snapshot/app/services/propagation_plan.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/propagation_plan.py	2026-12-27 14:32:50.521559696 +0000
++++ w1patched/backend/app/services/propagation_plan.py	2026-12-27 15:59:33.656567360 +0000
 @@ -0,0 +1,91 @@
 +"""label_ui_kit: work out which frames of which objects still need propagating.
 +
@@ -1827,7 +1938,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/propagation_plan.py
 +    return groups
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/run_import.py w1patched/backend/app/services/run_import.py
 --- w1en_snapshot/app/services/run_import.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/run_import.py	2026-12-27 14:32:50.521651800 +0000
++++ w1patched/backend/app/services/run_import.py	2026-12-27 15:59:33.657027635 +0000
 @@ -0,0 +1,170 @@
 +"""Import a pipeline run (``pipeline/sam31_video.py`` output) into a labeler video as pseudo-labels.
 +
@@ -2001,7 +2112,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/run_import.py w1pat
 +    return result
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_pool.py w1patched/backend/app/services/sam_pool.py
 --- w1en_snapshot/app/services/sam_pool.py	2026-12-27 08:10:09.150571146 +0000
-+++ w1patched/backend/app/services/sam_pool.py	2026-12-27 14:32:50.521567734 +0000
++++ w1patched/backend/app/services/sam_pool.py	2026-12-27 15:59:33.656650359 +0000
 @@ -371,6 +371,13 @@
              return self._rpc(lease, 'propagate_in_video', project_id, lease.native_id, object_ids,
                               start_frame, end_frame, direction, video_id, on_frame=on_frame, should_cancel=should_cancel)
@@ -2018,7 +2129,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_pool.py w1patch
              return super().remove_object(project_id, session_id, object_id)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1patched/backend/app/services/sam_service.py
 --- w1en_snapshot/app/services/sam_service.py	2026-12-27 08:10:09.150582212 +0000
-+++ w1patched/backend/app/services/sam_service.py	2026-12-27 14:32:50.521582619 +0000
++++ w1patched/backend/app/services/sam_service.py	2026-12-27 15:59:33.656694251 +0000
 @@ -15,8 +15,10 @@
  
  from app.config import Settings
@@ -2555,7 +2666,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
              raise FileNotFoundError(image_path)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_state.py w1patched/backend/app/services/sam_state.py
 --- w1en_snapshot/app/services/sam_state.py	2026-12-27 08:10:09.150597089 +0000
-+++ w1patched/backend/app/services/sam_state.py	2026-12-27 14:32:50.521603801 +0000
++++ w1patched/backend/app/services/sam_state.py	2026-12-27 15:59:33.656794184 +0000
 @@ -82,3 +82,36 @@
      get_state._vsl_mux_device_guard = True
      controller.get_state = get_state
@@ -2595,7 +2706,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_state.py w1patc
 +    return done
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_tracker.py w1patched/backend/app/services/sam_tracker.py
 --- w1en_snapshot/app/services/sam_tracker.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/sam_tracker.py	2026-12-27 14:32:50.521661638 +0000
++++ w1patched/backend/app/services/sam_tracker.py	2026-12-27 15:59:33.657150712 +0000
 @@ -0,0 +1,127 @@
 +"""label_ui_kit: click segmentation and propagation on the SAM 3.1 multiplex model, driven by masks instead of a session.
 +
@@ -2726,7 +2837,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_tracker.py w1pa
 +    return keep[parts]
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_worker.py w1patched/backend/app/services/sam_worker.py
 --- w1en_snapshot/app/services/sam_worker.py	2026-12-27 08:10:09.150602708 +0000
-+++ w1patched/backend/app/services/sam_worker.py	2026-12-27 14:32:50.521614247 +0000
++++ w1patched/backend/app/services/sam_worker.py	2026-12-27 15:59:33.656811598 +0000
 @@ -52,11 +52,11 @@
              was_cancelled = False
              try:
@@ -2743,7 +2854,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_worker.py w1pat
                  if service.backend_name() == 'mock':
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_service.py w1patched/backend/app/services/video_service.py
 --- w1en_snapshot/app/services/video_service.py	2026-12-27 08:10:09.150609347 +0000
-+++ w1patched/backend/app/services/video_service.py	2026-12-27 14:32:50.521622201 +0000
++++ w1patched/backend/app/services/video_service.py	2026-12-27 15:59:33.656887805 +0000
 @@ -90,7 +90,8 @@
          path = self.project_json_path(project_id)
          if not path.exists():
@@ -2804,7 +2915,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_service.py w1
              self._apply_active_video(project, video)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_source.py w1patched/backend/app/services/video_source.py
 --- w1en_snapshot/app/services/video_source.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/video_source.py	2026-12-27 14:32:50.521633388 +0000
++++ w1patched/backend/app/services/video_source.py	2026-12-27 15:59:33.656949313 +0000
 @@ -0,0 +1,173 @@
 +"""label_ui_kit: read video frames on demand with torchcodec instead of storing every frame as a JPEG.
 +
@@ -2981,7 +3092,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_source.py w1p
 +        return False
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/yolo_export.py w1patched/backend/app/services/yolo_export.py
 --- w1en_snapshot/app/services/yolo_export.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/yolo_export.py	2026-12-27 14:32:50.521642559 +0000
++++ w1patched/backend/app/services/yolo_export.py	2026-12-27 15:59:33.657012475 +0000
 @@ -0,0 +1,152 @@
 +"""label_ui_kit: export every clip marked Done as one YOLO detection dataset, in a folder on the pod.
 +
@@ -2990,7 +3101,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/yolo_export.py w1pa
 +
 +A frame is left out when its labels cannot be trusted: it is in a skipped range, a mask on it is out of date, or an
 +object was not tracked there. Before its first mask an object counts as "not in the picture yet", because objects are
-+normally clicked where they first appear. A frame on which nothing is left to label gets an empty label file.
++normally clicked where they first appear. Frames set by hand as without the object are fine too. A frame on which nothing is left to label gets an empty label file.
 +"""
 +import json
 +import re
@@ -3018,7 +3129,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/yolo_export.py w1pa
 +        if not masks:
 +            continue
 +        out_of_date |= _frames(track['stale'])
-+        untracked |= set(range(min(masks), frame_count)) - masks - _frames(track['empty'])
++        untracked |= set(range(min(masks), frame_count)) - masks - _frames(track['empty']) - _frames(track.get('absent', []))
 +    frames, left_out = [], Counter()
 +    for frame in range(0, frame_count, stride):
 +        reason = 'skipped' if frame in skipped else 'out_of_date' if frame in out_of_date else 'not_tracked' if frame in untracked else None
@@ -3137,7 +3248,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/yolo_export.py w1pa
 +    return decode
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/utils/mask.py w1patched/backend/app/utils/mask.py
 --- w1en_snapshot/app/utils/mask.py	2026-12-27 08:10:09.150674910 +0000
-+++ w1patched/backend/app/utils/mask.py	2026-12-27 14:32:50.524532556 +0000
++++ w1patched/backend/app/utils/mask.py	2026-12-27 15:59:33.660267129 +0000
 @@ -10,7 +10,7 @@
  def save_mask_png(mask: np.ndarray, path: Path) -> None:
      path.parent.mkdir(parents=True, exist_ok=True)
@@ -3199,7 +3310,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/utils/mask.py w1patched/back
      for mask, color_rgb, bbox in masks:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/utils/rle.py w1patched/backend/app/utils/rle.py
 --- w1en_snapshot/app/utils/rle.py	2026-12-27 08:10:09.150696807 +0000
-+++ w1patched/backend/app/utils/rle.py	2026-12-27 14:32:50.524562075 +0000
++++ w1patched/backend/app/utils/rle.py	2026-12-27 15:59:33.660460246 +0000
 @@ -12,3 +12,39 @@
          if pixels[0]:
              counts.insert(0, 0)

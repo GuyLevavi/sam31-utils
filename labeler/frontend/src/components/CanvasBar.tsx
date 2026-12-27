@@ -1,7 +1,8 @@
 // label_ui_kit: the strip above the picture: what is selected, what the mouse does now, and zoom. It is not laid over
 // the picture, so it hides no targets.
-import { Maximize2, Tag, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowLeftToLine, ArrowRightToLine, Eraser, Maximize2, Tag, ZoomIn, ZoomOut } from "lucide-react";
 import type { ReactNode } from "react";
+import { spanOf, toggleAbsent, toggleEnd, toggleStart } from "../store/absentStore";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
 import { inRanges, useTrackStore } from "../store/trackStore";
@@ -15,8 +16,14 @@ export default function CanvasBar() {
   const track = useTrackStore((store) => object && store.tracks[object.objectId]);
   const skipped = useTrackStore((store) => inRanges(store.skip, frameIndex));
 
+  const last = useProjectStore((store) => Math.max(0, (store.project?.frameCount ?? 1) - 1));
+  const absent = inRanges(track?.absent, frameIndex);
+  const { start, end } = spanOf(track?.absent, last);
+  const outside = (start !== undefined && frameIndex < start) || (end !== undefined && frameIndex > end);
+
   const status = !object ? undefined : object.objectId < 0 ? "asking SAM…"
     : !object.visible ? "hidden (H shows it)"
+    : absent ? (start !== undefined && frameIndex < start ? "before its start" : end !== undefined && frameIndex > end ? "after its end" : "not on this frame, set by you")
     : inRanges(track?.stale, frameIndex) ? "out of date here: propagate"
     : inRanges(track?.masks, frameIndex) ? undefined
     : inRanges(track?.empty, frameIndex) ? "not found here: click it to track it again" : "no mask here yet";
@@ -33,6 +40,11 @@ export default function CanvasBar() {
             {untracked && <span className="canvas-state">left out of Propagate</span>}
           </span>
         : <strong className="selected-none">No object selected</strong>}
+      {object && object.objectId > 0 && <span className="span-buttons">
+        <button className={start !== undefined ? "active" : ""} title="First frame with this object (I). Propagate never goes before it. On its start frame: remove the start." onClick={toggleStart}><ArrowLeftToLine size={14} /> {start !== undefined ? `Start ${start}` : "Start here"}</button>
+        <button className={end !== undefined ? "active" : ""} title="Last frame with this object (O). Propagate never goes past it. On its end frame: remove the end." onClick={toggleEnd}><ArrowRightToLine size={14} /> {end !== undefined ? `End ${end}` : "End here"}</button>
+        <button className={absent && !outside ? "active" : ""} disabled={outside} title="Remove this object from this frame for good (Delete). Again: put it back." onClick={() => toggleAbsent()}><Eraser size={14} /> Not here</button>
+      </span>}
       {skipped && <span className="canvas-skip">skipped in the export</span>}
       <span className="canvas-hints">{hints(tool, Boolean(object))}</span>
       <HelpTip topic="mouse" title="mouse" />

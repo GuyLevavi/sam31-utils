@@ -1,10 +1,11 @@
 import { Lock, Trash2, Unlock } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { batchDeleteAnnotations, deleteFrameAnnotation, getFrameAnnotations, saveBBoxAnnotation, savePolygonAnnotation, updateFrameAnnotation } from "../api/annotation";
+import { batchDeleteAnnotations, getFrameAnnotations, updateFrameAnnotation } from "../api/annotation";
+import { toggleAbsent } from "../store/absentStore";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
 import ObjectMark from "./ObjectMark";
-import type { FrameAnnotation, MaskPolygon } from "../types/annotation";
+import type { FrameAnnotation } from "../types/annotation";
 
 interface StoredAnnotation {
   frameIndex: number;
@@ -14,18 +15,12 @@ interface StoredAnnotation {
   locked: boolean;
 }
 
-interface UndoDelete {
-  row: StoredAnnotation;
-  polygons: MaskPolygon[];
-}
-
 export default function AnnotationPanel() {
   const { project, objects, selectedObjectId, setObjects, setSelectedObjectId } = useProjectStore();
   const { frameIndex, overlayVersion, scrubbing, setFrameIndex, refreshOverlay } = useAnnotationStore();
   const [frame, setFrame] = useState<FrameAnnotation>();
   const [busyKey, setBusyKey] = useState("");
   const [message, setMessage] = useState("");
-  const [undoDelete, setUndoDelete] = useState<UndoDelete>();
   const [batchStartFrame, setBatchStartFrame] = useState(frameIndex);
   const [batchEndFrame, setBatchEndFrame] = useState(frameIndex);
   const [batchScope, setBatchScope] = useState<"all" | "selected">("all");
@@ -47,53 +42,9 @@ export default function AnnotationPanel() {
     setBatchEndFrame(frameIndex);
   }, [project?.projectId, project?.activeVideoId, frameIndex]);
 
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if ((!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== "z" || event.shiftKey) return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
-      if (!undoDelete || busyKey !== "") return;
-      event.preventDefault();
-      undoLastDelete();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [undoDelete, busyKey, project?.projectId, project?.activeVideoId]);
-
   async function jumpTo(row: StoredAnnotation) {
     setFrameIndex(row.frameIndex);
     setSelectedObjectId(row.objectId);
-  }
-
-  async function remove(row: StoredAnnotation) {
-    if (!project) return;
-    const confirmed = window.confirm(`Delete completed annotation for #${row.objectId} ${row.category} on frame ${row.frameIndex}?`);
-    if (!confirmed) return;
-    const key = `${row.frameIndex}:${row.objectId}`;
-    setBusyKey(key);
-    setMessage("Deleting annotation...");
-    try {
-      const frame = await getFrameAnnotations(project.projectId, row.frameIndex, project.activeVideoId, { force: true });
-      const deletedObject = frame.objects[row.objectId];
-      const response = await deleteFrameAnnotation(project.projectId, row.frameIndex, row.objectId, project.activeVideoId);
-      refreshOverlay();
-      if (response.deleted) {
-        if (response.object_deleted) {
-          const nextObjects = useProjectStore.getState().objects.filter((object) => object.objectId !== row.objectId);
-          setObjects(nextObjects);
-          if (selectedObjectId === row.objectId) setSelectedObjectId(nextObjects[0]?.objectId);
-        }
-        setUndoDelete({ row, polygons: deletedObject?.polygons ?? [] });
-        setMessage("Annotation deleted.");
-      } else {
-        setUndoDelete(undefined);
-        setMessage("No annotation found.");
-      }
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Failed to delete annotation.");
-    } finally {
-      setBusyKey("");
-    }
   }
 
   async function toggleLock(row: StoredAnnotation) {
@@ -105,30 +56,6 @@ export default function AnnotationPanel() {
       refreshOverlay();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Failed to update annotation lock.");
-    } finally {
-      setBusyKey("");
-    }
-  }
-
-  async function undoLastDelete() {
-    if (!project || !undoDelete) return;
-    setBusyKey(`${undoDelete.row.frameIndex}:${undoDelete.row.objectId}`);
-    setMessage("Restoring annotation...");
-    try {
-      if (undoDelete.polygons.length > 0) {
-        const saved = await savePolygonAnnotation(project.projectId, undoDelete.row.frameIndex, undoDelete.row.objectId, undoDelete.polygons, project.activeVideoId);
-        if (saved.object) upsertObject(saved.object);
-      } else {
-        const saved = await saveBBoxAnnotation(project.projectId, undoDelete.row.frameIndex, undoDelete.row.objectId, undoDelete.row.bbox, project.activeVideoId);
-        if (saved.object) upsertObject(saved.object);
-      }
-      setFrameIndex(undoDelete.row.frameIndex);
-      setSelectedObjectId(undoDelete.row.objectId);
-      setUndoDelete(undefined);
-      refreshOverlay();
-      setMessage("Annotation restored.");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Failed to restore annotation.");
     } finally {
       setBusyKey("");
     }
@@ -151,7 +78,6 @@ export default function AnnotationPanel() {
     const confirmed = window.confirm(`Delete ${content} for ${target} from frame ${lower} to ${upper}?`);
     if (!confirmed) return;
     setBusyKey("batch");
-    setUndoDelete(undefined);
     setMessage("Deleting batch...");
     try {
       const result = await batchDeleteAnnotations(project.projectId, {
@@ -178,29 +104,12 @@ export default function AnnotationPanel() {
     }
   }
 
-function upsertObject(rawObject: any) {
-    const nextObject = {
-      objectId: rawObject.object_id,
-      trackId: rawObject.track_id,
-      category: rawObject.category,
-      color: rawObject.color,
-      visible: rawObject.visible,
-      locked: rawObject.locked,
-      createdFrame: rawObject.created_frame
-    };
-    const objects = useProjectStore.getState().objects;  // clicks may have added some meanwhile
-    setObjects(objects.some((object) => object.objectId === nextObject.objectId)
-      ? objects.map((object) => object.objectId === nextObject.objectId ? nextObject : object)
-      : [...objects, nextObject]);
-  }
-
   return (
     <section className="panel annotation-panel">
       <div className="panel-title annotation-title">
         <span>On this frame</span>
         <span className="annotation-title-actions">
           {project && <span className="annotation-count-inline">{currentFrameAnnotations.length}</span>}
-          <button disabled={!undoDelete || busyKey !== ""} title="Undo last deleted annotation" onClick={undoLastDelete}>Undo</button>
         </span>
       </div>
       {!project && <span className="empty-prompts">No project open</span>}
@@ -209,7 +118,7 @@ function upsertObject(rawObject: any) {
       {project && (
         <details className="annotation-batch-panel">
           <summary className="annotation-batch-head">
-            <span>Batch Delete</span>
+            <span title="Clears masks so that Propagate can fill these frames again">Batch Delete</span>
             <span>{Math.min(clampFrame(batchStartFrame, Math.max(0, project.frameCount - 1)), clampFrame(batchEndFrame, Math.max(0, project.frameCount - 1)))}-{Math.max(clampFrame(batchStartFrame, Math.max(0, project.frameCount - 1)), clampFrame(batchEndFrame, Math.max(0, project.frameCount - 1)))}</span>
           </summary>
           <div className="annotation-range-row">
@@ -265,7 +174,7 @@ function upsertObject(rawObject: any) {
               <button className="annotation-icon" disabled={busyKey === key} title={row.locked ? "Unlock annotation editing" : "Lock annotation editing"} onClick={() => toggleLock(row)}>
                 {row.locked ? <Lock size={15} /> : <Unlock size={15} />}
               </button>
-              <button className="annotation-icon danger" disabled={busyKey === key} title="Delete completed annotation" onClick={() => remove(row)}>
+              <button className="annotation-icon danger" disabled={busyKey === key} title="Remove it from this frame for good. Delete, with the object selected, puts it back." onClick={() => toggleAbsent(row.objectId)}>
                 <Trash2 size={15} />
               </button>
             </div>
