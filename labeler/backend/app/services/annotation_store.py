@@ -452,6 +452,12 @@ class AnnotationStore:
         if row:
             self._delete_mask_file(project_id, json.loads(row[0]))
 
+    def set_by_hand(self, project_id: str, frame_index: int, video_id: str | None = None) -> set[int]:
+        """Objects whose mask on this frame was clicked, drawn or locked, perhaps since the running propagation was planned."""
+        with self._database(project_id, video_id) as db:
+            return {o for (o,) in db.execute('''SELECT f.object_id FROM frames f LEFT JOIN keyframes k ON k.frame=f.frame AND k.object_id=f.object_id
+                WHERE f.frame=? AND (k.frame IS NOT NULL OR f.data LIKE '%"locked":true%')''', (frame_index,))}
+
     @serialized
     def save_tracked_frame(self, project_id: str, frame_index: int, annotations: list[dict[str, Any]], absent: list[int],
                            video_id: str | None = None) -> None:

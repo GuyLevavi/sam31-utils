@@ -23,7 +23,10 @@ exec > >(tee -a "$LOG") 2>&1
 memory() {  # GPU, and RAM the container cannot give back (file cache left out)
   local gpu ram limit
   gpu="$(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null | paste -sd';' -)"
-  ram="$(awk '$1=="anon"||$1=="rss"{printf "%.1f GiB", $2/2^30; exit}' /sys/fs/cgroup/memory.stat /sys/fs/cgroup/memory/memory.stat 2>/dev/null)"
+  local dir=/sys/fs/cgroup now
+  now="$(cat $dir/memory.current $dir/memory/memory.usage_in_bytes 2>/dev/null | head -1)"
+  [[ -f $dir/memory.current ]] || dir=$dir/memory
+  ram="$(awk -v u="$now" '{sub(/^total_/, "", $1); v[$1]=$2} END{if (u) printf "%.1f GiB", (u-v["active_file"]-v["inactive_file"]-v["slab_reclaimable"])/2^30}' $dir/memory.stat 2>/dev/null)"
   limit="$(cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null | head -1)"
   [[ "$limit" =~ ^[0-9]+$ ]] && limit="$(awk -v b="$limit" 'BEGIN{if (b > 2^50) print "no limit"; else printf "%.0f GiB", b/2^30}')"
   echo "[job] $(date +%H:%M:%S) GPU ${gpu:-unknown}   RAM ${ram:-unknown} of ${limit:-unknown}"

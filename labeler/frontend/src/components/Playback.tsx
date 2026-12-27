@@ -80,6 +80,11 @@ export default function Playback() {
   );
 }
 
+/** Picture and masks of a frame, ready to be shown together. */
+export function loadFrame(projectId: string, frameIndex: number, videoId?: string) {
+  return Promise.all([preloadFrame(frameUrl(projectId, frameIndex, videoId)).catch(() => undefined), preloadFrameAnnotations(projectId, frameIndex, videoId)]);
+}
+
 function frameUrl(projectId: string, frameIndex: number, videoId?: string) {
   const params = videoId ? `?video_id=${videoId}` : "";
   return `api/projects/${projectId}/frames/${frameIndex}${params}`;

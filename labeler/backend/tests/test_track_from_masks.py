@@ -6,6 +6,7 @@ import numpy as np
 from fastapi import HTTPException
 
 from app.api import annotations as annotations_api, projects as projects_api, sam as sam_api
+from app.schemas.annotation import ManualPolygonRequest
 from app.schemas.sam import PropagateRequest, SegmentRequest
 from app.services.annotation_store import AnnotationStore
 from app.services.performance import PerformanceMonitor
@@ -65,7 +66,7 @@ class TrackFromMasksTests(ProjectCase):
         patcher = patch.object(sam_api, 'performance', PerformanceMonitor(self.root / 'performance.csv'))
         patcher.start()
         self.addCleanup(patcher.stop)
-        patcher = patch.multiple(annotations_api, annotation_store=self.store, video_service=videos)
+        patcher = patch.multiple(annotations_api, annotation_store=self.store, video_service=videos, settings=SimpleNamespace(projects_dir=self.root))
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -118,6 +119,38 @@ class TrackFromMasksTests(ProjectCase):
         self.assertEqual(self.propagate(0, 30, 'forward'), [([(14, [1, 2])], 21, 30)])
         self.segment(25, [(12, 0)], 1)  # a cut needs no fresh positive click first
         self.assertIsNotNone(self.sam.priors[-1])
+
+    def planned(self, **extra):
+        plan = sam_api.propagation_plan('p', PropagateRequest(**{'session_id': 's', 'start_frame': 0, 'end_frame': 99, 'direction': 'forward', **extra}), 'v')
+        return plan['object_ids'], plan['total'], plan['untracked']
+
+    def test_the_plan_counts_only_objects_with_work(self):
+        self.segment(0, [(15, 1)])
+        self.segment(50, [(15, 1)])
+        self.assertEqual(self.planned()[0], [1, 2])
+        self.propagate(0, 99, 'forward')
+        self.assertEqual(self.planned(), ([], 0, []))  # a finished run leaves nothing
+        self.assertEqual(self.planned(redo=True)[0], [1, 2])
+        self.assertEqual(self.planned(redo=True, end_frame=40)[0], [1])
+        self.assertEqual(self.planned(direction='bidirectional')[0], [2])  # the frames before its click
+        self.segment(30, [(15, 1)], 1)
+        self.assertEqual(self.planned()[:2], ([1], 69))
+        self.assertEqual(self.planned(object_ids=[2], others=[1, 2]), ([], 0, [1]))
+        self.assertEqual(self.planned(object_ids=[1], others=[2]), ([1], 69, []))
+        self.assertEqual([p[0] for p in self.propagate(0, 99, 'forward')], [[(30, [1])]])
+
+    def test_a_mask_drawn_during_the_run_is_kept(self):
+        self.segment(0, [(15, 1)])
+        advance = self.sam.result
+
+        def draw(frame, object_id, mask):
+            if frame == 5:
+                annotations_api.save_manual_polygon('p', ManualPolygonRequest(frame_index=5, object_id=1, polygons=[[(60, 20), (80, 20), (80, 40), (60, 40)]], allow_overwrite=True), 'v')
+            return advance(frame, object_id, mask)
+        with patch.object(self.sam, 'result', draw):
+            self.propagate(0, 9)
+        self.assertGreater(int(np.nonzero(self.mask(5).any(0))[0][0]), 50)
+        self.assertLess(int(np.nonzero(self.mask(6).any(0))[0][0]), 50)
 
     def test_an_outdated_mask_comes_back_outdated(self):
         self.segment(0, [(15, 1)])

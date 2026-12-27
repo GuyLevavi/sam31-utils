@@ -17,6 +17,7 @@ interface Sides { left: boolean; right: boolean; toggle: (side: "left" | "right"
 export default function TopControls({ left, right, toggle }: Sides) {
   const { project } = useProjectStore();
   const state = useAnnotationStore();
+  const [memoryWarning, setMemoryWarning] = useState("");
   const [busy, setBusy] = useState<"session" | "reset" | "release" | null>(null);
   const [message, setMessage] = useState("");
   const newClass = useClickStore((store) => store.newClass);
@@ -53,6 +54,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
     const refresh = () => getHealth().then(health => {
       if (!active) return;
       setClasses(health.classes);
+      setMemoryWarning(health.memory_warning ?? "");
       const store = useAnnotationStore.getState();
       if (!store.sessionId) {
         store.setBackend(health.sam_backend);
@@ -61,8 +63,9 @@ export default function TopControls({ left, right, toggle }: Sides) {
       if (health.sam_fallback_error) setMessage(health.sam_fallback_error);
     }).catch(() => { if (active && !useAnnotationStore.getState().sessionId) useAnnotationStore.getState().setBackend("unreachable"); });
     void refresh();
+    const timer = window.setInterval(refresh, 30000);
     window.addEventListener("sam-resources-changed", refresh);
-    return () => { active = false; window.removeEventListener("sam-resources-changed", refresh); };
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener("sam-resources-changed", refresh); };
   }, []);
 
   useEffect(() => {
@@ -190,6 +193,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
       </div>
       <HelpTip topic="find" title="find by text or box" />
       <span className="top-message" role="status" title={message}>{message}</span>
+      {memoryWarning && <span className="memory-warning" role="alert" title="Close other programs in the pod, or restart the labeler. Labels are saved as you go.">{memoryWarning}</span>}
       <details className="session-menu" ref={menu}>
         <summary title={`${formatBackendName(state.backend)} · ${state.samDevice}`}><span className={`dock-dot ${state.sessionId ? "on" : ""}`} /> {busy === "session" ? "Starting SAM…" : state.sessionId ? "SAM ready" : "SAM off"}{state.backend === "mock" ? " (mock)" : ""}</summary>
         <div className="session-menu-box">

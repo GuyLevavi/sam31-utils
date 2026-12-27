@@ -63,6 +63,9 @@ timeline row change the selected object. Default list: person, car, truck, bus, 
 **Timeline:** one row per object. Solid = mask, striped = out of date since a later click, empty = not tracked,
 black marks = frames you clicked on. Drag the top edge to give it more room; "4 more ↓" next to **Objects** means rows are hidden below; `F2` / `F3` hide the side panels.
 
+**While it runs**, rows being tracked are green with a marker at the current frame; a ring means waiting, a check mark finished,
+a faded row is not part of the run. Dragging the red line shows picture and masks as you go.
+
 **Propagate (`G`, again to stop)** only tracks what is missing or striped:
 - A new object is tracked on its own; the others are not run again. After Stop it continues where it stopped.
 - Click on a bad frame to correct its mask: left click adds, right click cuts away, also as the first click there. The masks
@@ -96,8 +99,14 @@ disk before the next, so the last ones survive a crash. To read it:
 bash scripts/performance.sh            # every run with fps and highest memory use, and the last measurements before each crash
 bash scripts/performance.sh --watch    # live
 ```
-RAM is what the pod cannot give back (file cache left out), for the whole container; `labeler` is the labeler's own share. GPU
-memory is what `nvidia-smi` reports, other programs included. `save%` is the share of time spent writing masks.
+RAM is that of the pod, from its cgroup, without what the kernel can give back (file cache); `labeler` is the labeler's own
+share. GPU memory is what `nvidia-smi` reports, other programs included. `save%` is the share of time spent writing masks.
+
+**High memory:** the page shows a warning from 85% of the pod's RAM limit, or 90% of the GPU. At 92% (GPU 97%) Propagate stops by
+itself, before the pod is killed; all finished frames are saved and the next run continues from there. Memory that SAM holds but
+can reuse does not count. `LABEL_UI_RAM_STOP` and `LABEL_UI_GPU_STOP` change the percentages, 0 turns one off. Without a RAM limit
+on the pod there is no RAM warning.
+
 To compare settings, run the same objects and range with **Redo** and compare the lines.
 
 **As a Run:ai training job (full GPU, no VS Code):** stop the labeler in the workspace, then submit a job with the same image

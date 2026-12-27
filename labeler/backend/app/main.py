@@ -100,6 +100,7 @@ def health() -> dict:
         "sam_devices": sam_service.available_devices(),
         "sam_fallback_error": sam_service.fallback_error(),
         "classes": yolo_classes(),
+        "memory_warning": performance.warning,
     }
 
 

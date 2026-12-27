@@ -63,12 +63,6 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
       setPolygonsByObject({});
       return;
     }
-    if (scrubbing) {
-      setFrameAnnotation(undefined);
-      setPolygonsByObject({});
-      polygonsRef.current = {};
-      return;
-    }
     const forceRefresh = overlayVersion !== overlayVersionRef.current;
     const showAnnotation = (annotation: FrameAnnotation) => {
       setFrameAnnotation(annotation);
@@ -84,7 +78,7 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
     const cached = forceRefresh ? undefined : peekFrameAnnotations(project.projectId, frameIndex, project.activeVideoId);
     if (cached) showAnnotation(cached);
     const playing = useAnnotationStore.getState().playing;
-    if (cached && playing) return;
+    if (cached && (playing || scrubbing)) return;
     getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId, { force: forceRefresh || Boolean(cached) })
       .then((annotation) => {
         if (cancelled) return;

@@ -9,6 +9,7 @@ export async function getHealth() {
     sam_devices: SamDevice[];
     sam_fallback_error?: string | null;
     classes: string[];
+    memory_warning?: string;
   };
 }
 

@@ -11,6 +11,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
+from typing import Iterable
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -397,6 +398,34 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
     return {"frame_index": payload.frame_index, "objects": objects, "session_reset": session_reset}
 
 
+def _plan(project_id: str, payload: PropagateRequest, video_id: str | None) -> tuple[list[Pass], dict[int, set[int]], dict]:
+    """What a propagation with these settings does: its passes, the frames each object needs, and both in short for the page."""
+    from_masks = sam_service.tracks_from_masks()
+    tracked = _trackable(project_id, payload.session_id, video_id) if from_masks else _prompted.get(payload.session_id, {})
+    low, high = sorted((max(0, payload.start_frame), max(0, payload.end_frame)))
+
+    def passes(anchors: dict[int, Iterable[int]]) -> tuple[list[Pass], dict[int, set[int]]]:
+        need = annotation_store.frames_to_track(project_id, list(anchors), low, high, payload.redo, video_id)
+        if from_masks:
+            need = {o: frames.difference(anchors[o]) for o, frames in need.items()}
+        return build_plan(need, anchors, payload.direction, annotation_store.frames_to_refill(project_id, list(anchors), video_id), from_masks), need
+
+    wanted = [int(o) for o in payload.object_ids or sorted(tracked)]
+    plan, need = passes({o: tracked[o] for o in wanted if tracked.get(o)})
+    anchors = annotation_store.anchors(project_id, video_id) if payload.others else {}
+    left, _ = passes({o: anchors[o] for o in payload.others if anchors.get(o) and o not in need})
+    return plan, need, {
+        "total": sum(len(item) for item in plan), "object_ids": sorted({o for item in plan for o in item.objects}),
+        "passes": [[list(item.objects), item.start, item.end] for item in plan],
+        "untracked": sorted({o for o in wanted if o not in need} | {o for item in left for o in item.objects})}
+
+
+@router.post("/propagate/plan")
+def propagation_plan(project_id: str, payload: PropagateRequest, video_id: str | None = Query(default=None)) -> dict:
+    """The plan of a propagation without running it, so that the number on the button is what the run will do."""
+    return _plan(project_id, payload, video_service.active_video_id(project_id, video_id))[2]
+
+
 @router.post("/propagate")
 def propagate(project_id: str, payload: PropagateRequest, request: Request, video_id: str | None = Query(default=None)) -> StreamingResponse:
     """Track only what is missing: frames without a mask, or whose mask a later correction made out of date."""
@@ -435,25 +464,18 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
         nonlocal measured
         try:
             from_masks = sam_service.tracks_from_masks()
-            tracked = _trackable(project_id, payload.session_id, resolved_video_id) if from_masks else _prompted.get(payload.session_id, {})
-            wanted = payload.object_ids or sorted(tracked)
-            object_ids = [int(v) for v in wanted if tracked.get(int(v))]
-            if not object_ids:
+            plan, need, summary = _plan(project_id, payload, resolved_video_id)
+            if not need:
                 raise RuntimeError("These objects have no mask to track from. Click on each one once, then propagate.")
-            low, high = sorted((max(0, payload.start_frame), max(0, payload.end_frame)))
-            need = annotation_store.frames_to_track(project_id, object_ids, low, high, payload.redo, resolved_video_id)
-            if from_masks:
-                need = {o: frames.difference(tracked[o]) for o, frames in need.items()}
-            plan = build_plan(need, tracked, payload.direction, annotation_store.frames_to_refill(project_id, object_ids, resolved_video_id), from_masks)
-            publish({"type": "plan", "total": sum(len(item) for item in plan), "object_ids": sorted({o for item in plan for o in item.objects}),
-                     "passes": [[list(item.objects), item.start, item.end] for item in plan],
-                     "untracked": [int(v) for v in wanted if int(v) not in object_ids]})
+            publish({"type": "plan", **summary})
             if plan:
+                performance.refuse()
                 clip = (video_service.video_info(project_id, resolved_video_id) or {}).get('name') or project_id
-                measured = performance.begin(clip, len({o for item in plan for o in item.objects}), sum(len(item) for item in plan), report)
-            for item in plan:
+                measured = performance.begin(clip, len({o for item in plan for o in item.objects}), sum(len(item) for item in plan), report, run.cancel.set)
+            for index, item in enumerate(plan):
                 if run.cancel.is_set():
                     break
+                publish({"type": "pass", "index": index})
                 if from_masks:
                     step = -1 if item.direction == 'backward' else 1
                     seeds = annotation_store.seed_masks(project_id, list(item.objects), item.start, step, resolved_video_id)
@@ -474,6 +496,8 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
             if _runs.get(key) is run:
                 _runs.pop(key)
         if measured:
+            if measured.halted and final['type'] == 'cancelled':
+                final['reason'] = measured.halted
             final['speed'] = performance.end(measured, final['type'] if final['type'] != 'error' else f"error: {final['detail']}"[:200])
         publish(final, last=True)
 
@@ -552,6 +576,8 @@ def cancel_propagation(project_id: str, payload: CancelPropagationRequest, video
 
 def _save_propagated_frame(project_id: str, frame_index: int, results: list[dict], object_ids: list[int], video_id: str | None) -> None:
     files = annotation_store.mask_files(project_id, frame_index, video_id)
+    by_hand = annotation_store.set_by_hand(project_id, frame_index, video_id)
+    object_ids = [o for o in object_ids if o not in by_hand]
 
     def store(result: dict) -> dict:
         path = files[int(result["object_id"])]

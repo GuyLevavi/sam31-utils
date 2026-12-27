@@ -163,14 +163,14 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
       <p>Deleting #3 leaves #4 as #4. Press <b>Renumber</b> at the top of the bar to move the higher numbers down. Masks, classes and clicks stay with their object; its color and line style follow the new number. If this clip is open in another tab, reload that tab.</p>
       <h3>In each row</h3>
       <ul>
-        <li><b>Green dot:</b> Propagate includes this object.</li>
-        <li><b>Percentage:</b> frames that are up to date.</li>
+        <li><b>Green dot:</b> Propagate will track this object. <b>Check mark:</b> nothing to do for it. <b>Grey dot:</b> left out, click on it to include it.</li>
+        <li><b>Percentage:</b> frames that are up to date, counted from its first mask.</li>
         <li><b>Eye:</b> hide or show. <b>Broken link:</b> leave it out of Propagate and keep its masks; click on the object to include it again.</li>
         <li><b>Bin:</b> delete the object with all its masks.</li>
       </ul>
     </>;
     case "propagate": return <>
-      <p className="help-lead"><K>G</K> tracks every object through the frames where its mask is missing or out of date.</p>
+      <p className="help-lead"><K>G</K> tracks every object through the frames where its mask is missing or out of date. The number on the button is how many objects that is with the direction, range and Redo you have set.</p>
       <Keys rows={[
         [<b>Forward</b>, "From each object's first click to the end of the range."],
         [<b>Backward</b>, "From its last click back to the start of the range."],
@@ -178,8 +178,16 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         [<b>From, to</b>, "The frames to work on."],
         [<b>Redo</b>, "Track again where masks already exist."],
       ]} />
+      <h3>While it runs</h3>
+      <ul>
+        <li><b>Green row, pulsing dot:</b> being tracked now. The bright marker in the row is the frame SAM is on.</li>
+        <li><b>Ring:</b> waiting for its turn. <b>Check mark:</b> finished in this run.</li>
+        <li><b>Faded row:</b> not part of this run, because it is up to date or not tracked.</li>
+        <li><b>Pale bar:</b> the frames this run will fill.</li>
+      </ul>
       <h3>Speed and memory</h3>
       <p>While it runs you see frames per second, GPU memory and RAM. The result shows the average speed and the highest memory use. Every run is also kept on the pod, with the last measurements before a crash: <code>bash scripts/performance.sh</code> in the kit folder.</p>
+      <p>When memory gets high you see a warning. Before it is full, Propagate stops by itself and keeps every finished frame, so the pod is not killed.</p>
       <h3>Good to know</h3>
       <ul>
         <li><b>Stop at any time</b> with <K>G</K>. What is done is kept, and the next run carries on from there.</li>

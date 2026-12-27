@@ -4,6 +4,8 @@ One thread measures every 5 s while something is tracked and once a minute other
 performance.csv in the labels folder, on disk before the next one starts, so the last lines before a crash are there.
 scripts/performance.py sums the file up. Standard library only; it must never disturb the labeler."""
 import csv
+import ctypes
+import gc
 import logging
 import os
 import subprocess
@@ -18,6 +20,9 @@ from typing import Any, Callable
 logger = logging.getLogger(__name__)
 
 RUN_SECONDS, IDLE_SECONDS, PRINT_SECONDS = 5, 60, 30
+CHECK_SECONDS = 1  # RAM during a run: when it runs out the pod is killed without notice
+RAM_STOP, GPU_STOP = (float(os.getenv(name) or default) for name, default in (('LABEL_UI_RAM_STOP', 92), ('LABEL_UI_GPU_STOP', 97)))  # percent; 0: never
+WARN_BEFORE = 7  # percent below that
 MAX_BYTES = 5_000_000  # then the file starts over; the one before is kept as performance.old.csv
 GB = 2 ** 30
 MEMORY = ('gpu_used_gb', 'gpu_total_gb', 'gpu_sam_gb', 'gpu_busy_pct', 'ram_used_gb', 'ram_limit_gb', 'ram_labeler_gb')
@@ -40,6 +45,7 @@ def gpu_memory() -> dict[str, float]:
     try:
         if torch is not None and torch.cuda.is_initialized():
             out['gpu_sam_gb'] = torch.cuda.memory_reserved() / GB
+            out['gpu_spare_gb'] = (torch.cuda.memory_reserved() - torch.cuda.memory_allocated()) / GB  # held by torch, free for SAM
             if 'gpu_used_gb' not in out:
                 free, total = torch.cuda.mem_get_info()
                 out.update(gpu_used_gb=(total - free) / GB, gpu_total_gb=total / GB)
@@ -48,29 +54,47 @@ def gpu_memory() -> dict[str, float]:
     return out
 
 
-def ram() -> dict[str, float]:
-    """RAM that cannot be given back: file cache is left out, because it makes way by itself."""
-    out: dict[str, float] = {}
-    for stat, limit, names in (('/sys/fs/cgroup/memory.stat', '/sys/fs/cgroup/memory.max', ('anon', 'shmem')),
-                               ('/sys/fs/cgroup/memory/memory.stat', '/sys/fs/cgroup/memory/memory.limit_in_bytes', ('total_rss', 'total_shmem'))):
+def _cgroup(root: Path = Path('/sys/fs/cgroup'), own: Path = Path('/proc/self/cgroup')) -> tuple[float, float | None] | None:
+    """RAM of the pod and its limit, in GB. The numbers of the machine say nothing about when the pod is killed."""
+    folders = [(root, 'memory.current', 'memory.max', ''), (root / 'memory', 'memory.usage_in_bytes', 'memory.limit_in_bytes', 'total_')]
+    try:
+        inside = next(line.split('::', 1)[1].strip('/ \n') for line in own.read_text().splitlines() if '::' in line)
+        folders.append((root / inside, 'memory.current', 'memory.max', ''))
+    except (OSError, StopIteration):
+        pass
+    for folder, current, limit, prefix in folders:
         try:
-            values = dict(line.split() for line in Path(stat).read_text().splitlines())
-            out['ram_used_gb'] = sum(int(values.get(name, 0)) for name in names) / GB
+            values = {name: int(value) for name, value in (line.split() for line in (folder / 'memory.stat').read_text().splitlines())}
+            used = int((folder / current).read_text())
+            text = (folder / limit).read_text().strip()
         except (OSError, ValueError):
             continue
-        try:
-            out['ram_limit_gb'] = int(Path(limit).read_text()) / GB
-        except (OSError, ValueError):  # "max": no limit
-            pass
-        break
+        for name in ('active_file', 'inactive_file', 'slab_reclaimable'):  # given back before the pod runs out
+            used -= values.get(prefix + name, 0)
+        most = int(text) if text.isdigit() and int(text) < 1 << 50 else None
+        return max(0, used) / GB, most and most / GB
+    return None
+
+
+def ram() -> dict[str, float]:
+    """RAM of the pod that it cannot give back, and its limit. Without a cgroup, those of the machine."""
+    found = _cgroup()
+    if found:
+        return {'ram_used_gb': found[0], **({'ram_limit_gb': found[1]} if found[1] else {})}
     try:
         machine = {line.split(':')[0]: int(line.split()[1]) / 2 ** 20 for line in Path('/proc/meminfo').read_text().splitlines()}
-        out.setdefault('ram_used_gb', machine['MemTotal'] - machine['MemAvailable'])
-        out['ram_limit_gb'] = min(out.get('ram_limit_gb', machine['MemTotal']), machine['MemTotal'])
+        return {'ram_used_gb': machine['MemTotal'] - machine['MemAvailable'], 'ram_limit_gb': machine['MemTotal']}
     except (OSError, ValueError, KeyError, IndexError):
+        return {}
+
+
+def give_back_ram() -> None:
+    """Python and the C library keep freed memory; hand it back to the pod."""
+    gc.collect()
+    try:
+        ctypes.CDLL(None).malloc_trim(0)
+    except (OSError, AttributeError):
         pass
-    out['ram_labeler_gb'] = _own_ram()
-    return out
 
 
 def _own_ram() -> float:
@@ -97,11 +121,28 @@ def _number(text: str) -> float | None:
         return None
 
 
+ADVICE = 'Close other programs in the pod, or restart the labeler; the labels are saved.'
+
+
+def _pressure(memory: dict[str, float]) -> tuple[int, str]:
+    """0 fine, 1 high, 2 nearly full, and what to tell the user."""
+    worst = (0, '')
+    for name, stop, used, total, spare in (('RAM', RAM_STOP, 'ram_used_gb', 'ram_limit_gb', 0), ('GPU memory', GPU_STOP, 'gpu_used_gb', 'gpu_total_gb', memory.get('gpu_spare_gb', 0))):
+        if not stop or not memory.get(total) or used not in memory:
+            continue
+        percent = 100 * (memory[used] - spare) / memory[total]
+        level = 2 if percent >= stop else 1 if percent >= stop - WARN_BEFORE else 0
+        if level > worst[0]:
+            worst = level, f"{name} is {'nearly full' if level == 2 else 'high'}: {memory[used]:.1f} of {memory[total]:.0f} GB."
+    return worst
+
+
 class Run:
     """One propagation being measured."""
 
-    def __init__(self, clip: str, objects: int, planned: int, report: Callable[[dict], None]):
-        self.clip, self.objects, self.planned, self.report = clip, objects, planned, report
+    def __init__(self, clip: str, objects: int, planned: int, report: Callable[[dict], None], stop: Callable[[], None]):
+        self.clip, self.objects, self.planned, self.report, self.stop = clip, objects, planned, report, stop
+        self.halted = ''  # why it was stopped, if memory ran out
         self.began = time.monotonic()
         self.times: deque[float] = deque([self.began], maxlen=100)
         self.frames, self.saving, self.peak = 0, 0.0, {}
@@ -134,7 +175,8 @@ class PerformanceMonitor:
         self._wake = threading.Event()
         self._stopping = False
         self._thread: threading.Thread | None = None
-        self._printed = 0.0
+        self._printed = self._trimmed = 0.0
+        self.warning = ''  # shown in the page
 
     def start(self) -> None:
         if self._thread:
@@ -149,8 +191,8 @@ class PerformanceMonitor:
             self._thread.join(6)
             self._write({'event': 'stop'})
 
-    def begin(self, clip: str, objects: int, planned: int, report: Callable[[dict], None]) -> Run:
-        run = Run(clip, objects, planned, report)
+    def begin(self, clip: str, objects: int, planned: int, report: Callable[[dict], None], stop: Callable[[], None] = lambda: None) -> Run:
+        run = Run(clip, objects, planned, report, stop)
         with self._lock:
             self._runs.append(run)
         self._wake.set()
@@ -163,7 +205,7 @@ class PerformanceMonitor:
                 self._runs.remove(run)
         try:
             speed = run.speed()
-            run.seen({**gpu_memory(), **ram()})
+            run.seen(self._memory())
             row = {**speed, **run.peak}
             self._write({'event': 'done', 'note': note, **row})
             self._print('propagation ended', row)
@@ -177,23 +219,67 @@ class PerformanceMonitor:
         while not self._stopping:
             with self._lock:
                 busy = bool(self._runs)
-            self._wake.wait(RUN_SECONDS if busy else IDLE_SECONDS)
+            due = time.monotonic() + (RUN_SECONDS if busy else IDLE_SECONDS)
+            while busy and not self._wake.wait(CHECK_SECONDS) and time.monotonic() < due:
+                self._check()
+            if not busy:
+                self._wake.wait(IDLE_SECONDS)
             self._wake.clear()
             if not self._stopping:
                 self._measure('idle')
 
+    @staticmethod
+    def _memory() -> dict[str, float]:
+        return {**gpu_memory(), **ram(), 'ram_labeler_gb': _own_ram()}
+
+    def refuse(self) -> None:
+        """Do not begin a run that would have to stop at once."""
+        level, text = _pressure(ram())
+        if level == 2:
+            raise RuntimeError(f'{text} Propagate would be stopped at once. {ADVICE}')
+
+    def _check(self) -> None:
+        """Between two measurements: only RAM, which takes no time to read."""
+        try:
+            memory = ram()
+            if _pressure(memory)[0] == 2:
+                with self._lock:
+                    runs = list(self._runs)
+                self._guard({**memory, 'ram_labeler_gb': _own_ram()}, runs)
+        except Exception:
+            logger.warning('memory not checked', exc_info=True)
+
+    def _guard(self, memory: dict[str, float], runs: list[Run]) -> None:
+        """Warn when memory gets high. Stop the runs before it is gone: what they have done is saved, a killed pod takes the rest along."""
+        level, text = _pressure(memory)
+        if level and 'RAM' in text and time.monotonic() - self._trimmed > 30:
+            self._trimmed = time.monotonic()
+            give_back_ram()
+            memory.update(ram())
+            level, text = _pressure(memory)
+        if level and not self.warning:
+            print(f'[performance] {text}', flush=True)
+        self.warning = text
+        for run in runs if level == 2 else []:
+            if not run.halted:
+                run.halted = text
+                run.stop()
+                self._write({'event': 'stopping', 'note': text, **run.speed(), **memory})
+                print(f'[performance] propagation stopped: {text}', flush=True)
+
     def _measure(self, event: str) -> None:
         try:
-            memory = {**gpu_memory(), **ram()}
+            memory = self._memory()
             with self._lock:
                 runs = list(self._runs)
             if not runs or event == 'start':
                 self._write({'event': event, **memory})
+            self._guard(memory, runs)
             for run in runs:
                 run.seen(memory)
                 row = {**run.speed(), **memory}
-                self._write({'event': 'running', **row})
-                run.report(row)
+                self._write({'event': 'running', 'note': self.warning, **row})
+                run.report({**row, 'warning': self.warning})
                 if time.monotonic() - self._printed >= PRINT_SECONDS:
                     self._printed = time.monotonic()
                     self._print('propagation', row)
