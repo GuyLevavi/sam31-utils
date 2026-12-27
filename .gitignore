@@ -10,3 +10,6 @@ kit/fallback/kasm-prefix/
 pipeline/weights/**/*.safetensors
 pipeline/wheels/
 pipeline/envkit/sam31_kit/
+finetune/runs/
+finetune/mlruns/
+finetune/mlflow.db

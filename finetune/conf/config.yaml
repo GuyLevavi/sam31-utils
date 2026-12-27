@@ -1,0 +1,17 @@
+dataset: ???            # folder the labeler exported (has data.yaml and images/train)
+model: yolo26s.pt       # or a path, such as visdrone_yolo26s_p2.pt
+clips: null             # number of train clips, null = all
+seed: 0                 # picks the clips and seeds training
+weights: .              # folder with the yolo26*.pt files
+tracking_uri: ${oc.env:MLFLOW_TRACKING_URI,"sqlite:///mlflow.db"}
+
+train:                  # any Ultralytics train setting
+  epochs: 100
+  patience: 20
+  imgsz: 1280
+  batch: 16
+  save_json: true       # adds mAP for small, medium and large objects
+
+hydra:
+  run: {dir: "runs/${now:%Y%m%d_%H%M%S}"}
+  sweep: {dir: "runs/${now:%Y%m%d_%H%M%S}", subdir: "${hydra.job.num}"}
