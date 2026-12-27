@@ -7,7 +7,9 @@ import ProjectPanel from "./components/ProjectPanel";
 import TopControls from "./components/TopControls";
 import VideoCanvas, { cycleObject } from "./components/VideoCanvas";
 import { useAnnotationStore } from "./store/annotationStore";
+import { pickClass } from "./store/classStore";
 import { undoClick } from "./store/clickStore";
+import { cancelSkip, toggleSkip } from "./store/skipStore";
 import { useProjectStore } from "./store/projectStore";
 import { useTrackStore } from "./store/trackStore";
 import { updateObject } from "./api/project";
@@ -35,6 +37,8 @@ const HOTKEYS: Array<[string, string]> = [
   ["[  /  ]", "previous / next frame you clicked on, for the selected object"],
   ["Home / End", "first / last frame"],
   ["N", "deselect, so the next left click makes a new object"],
+  ["Shift+1 … Shift+6", "class of the selected object, and of new ones"],
+  ["X", "skip frames in the YOLO export: first bad frame, then last one (inside a skipped range: undo)"],
   ["H", "hide / show the selected object"],
   ["W · E", "click tool · cut-away tool"],
   ["T · Q", "find all by text · by an example box (Enter runs it, Esc clears it)"],
@@ -129,6 +133,12 @@ function Workspace() {
       } else if (key === "n") {
         event.preventDefault();
         useProjectStore.getState().setSelectedObjectId(undefined);
+      } else if (event.shiftKey && /^Digit[1-9]$/.test(event.code)) {  // the character depends on the keyboard layout
+        event.preventDefault();
+        pickClass(Number(event.code.slice(5)) - 1);
+      } else if (key === "x") {
+        event.preventDefault();
+        if (!event.repeat) toggleSkip();
       } else if (/^[1-9]$/.test(event.key)) {
         const object = useProjectStore.getState().objects[Number(event.key) - 1];
         if (object) { event.preventDefault(); useProjectStore.getState().setSelectedObjectId(object.objectId); }
@@ -141,7 +151,7 @@ function Workspace() {
       } else if (event.key === "Escape") {
         if (state.tool === "manual-polygon" || state.tool === "manual-bbox") return;  // canvas clears the draft
         event.preventDefault();
-        state.clearPrompts();
+        if (!cancelSkip()) state.clearPrompts();
       } else if (event.key === "PageUp" || event.key === "PageDown") {
         event.preventDefault();
         fire("hotkey:video", event.key === "PageDown" ? 1 : -1);

@@ -29,6 +29,12 @@ def run(spec_path: Path) -> None:
     try:
         projects_dir = Path(spec['projects_dir'])
         project_id = spec['project']['project_id']
+        if spec['format'] == 'yolo':  # a folder on the pod, too big to send through the tunnel
+            from app.services.yolo_export import export_yolo
+            folder, summary = export_yolo(projects_dir, spec['project'], spec.get('stride', 5), progress)
+            status.update(status='completed', progress=100, stage='YOLO dataset ready', finished_at=time.time(), pod_path=str(folder), summary=summary)
+            write_status(path, status)
+            return
         service = ExportService(projects_dir)
         result = service.export(project_id, spec['format'], progress=progress, project_snapshot=spec['project'])
         relative = result.relative_to(project_root(projects_dir, project_id)).as_posix()

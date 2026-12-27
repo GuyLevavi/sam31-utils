@@ -26,6 +26,23 @@ def bbox_from_mask(mask: np.ndarray) -> list[float]:
     return [float(xs[0]), float(ys[0]), float(xs[-1] + 1), float(ys[-1] + 1)]
 
 
+def main_bbox(mask: np.ndarray, min_share: float = 0.05) -> list[float] | None:
+    """label_ui_kit: box of the object without stray specks. SAM now and then leaves a few pixels far from the object, and
+    one of them is enough to stretch the box across the picture. Parts stay when they have at least min_share of the
+    largest part's area and lie within one object length of it (an object cut in two by a pole keeps both halves)."""
+    x1, y1, x2, y2 = (int(v) for v in bbox_from_mask(mask))
+    if x2 <= x1 or y2 <= y1:
+        return None
+    count, _, stats, _ = cv2.connectedComponentsWithStats((mask[y1:y2, x1:x2] > 0).astype(np.uint8), connectivity=8)
+    parts = stats[1:count]
+    left, top, width, height, area = parts[int(np.argmax(parts[:, cv2.CC_STAT_AREA]))]
+    reach = max(width, height)
+    kept = [p for p in parts if p[4] >= min_share * area
+            and max(p[0] - (left + width), left - (p[0] + p[2]), p[1] - (top + height), top - (p[1] + p[3])) <= reach]
+    return [float(x1 + min(p[0] for p in kept)), float(y1 + min(p[1] for p in kept)),
+            float(x1 + max(p[0] + p[2] for p in kept)), float(y1 + max(p[1] + p[3] for p in kept))]
+
+
 def area_from_mask(mask: np.ndarray) -> int:
     return int(np.count_nonzero(mask))
 

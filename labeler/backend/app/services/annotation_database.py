@@ -29,7 +29,8 @@ def connect(path: Path, default: dict) -> Iterator[sqlite3.Connection]:
                     data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else default
                     replace(db, data)
                     db.execute('PRAGMA user_version=1')
-        # label_ui_kit: per object and frame, 1 = tracked but not found, 2 = mask is out of date since the click on frame `origin`
+        # label_ui_kit: per object and frame, 1 = tracked but not found, 2 = mask is out of date since the click on frame `origin`,
+        # 3 = lost before the click on frame `origin`, to be tracked back from it, 4 = tracked back from it (has a mask)
         db.execute('CREATE TABLE IF NOT EXISTS track_state (object_id INTEGER, frame INTEGER, state INTEGER, origin INTEGER, PRIMARY KEY(object_id, frame))')
         with db:
             yield db

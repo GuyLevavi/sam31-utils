@@ -45,11 +45,14 @@ def _sweep(need: dict[int, set[int]]) -> list[tuple[tuple[int, ...], int, int]]:
     return out
 
 
-def build_plan(need: dict[int, set[int]], seeds: dict[int, Iterable[int]], direction: str) -> list[Pass]:
+def build_plan(need: dict[int, set[int]], seeds: dict[int, Iterable[int]], direction: str,
+               refill: dict[int, set[int]] | None = None) -> list[Pass]:
     """need: frames without a usable mask, per object. seeds: frames the object was prompted on in this session.
 
     forward fills frames after an object's first prompt, backward those before its last one, bidirectional both
     (backward only up to the first prompt, so no frame is tracked twice).
+    refill: needed frames on which SAM had lost the object before it was clicked again. Whatever the direction, they are
+    tracked back from that click: going forward from the earlier prompt would only lose it again.
     """
     forward: dict[int, set[int]] = {}
     backward: dict[int, set[int]] = {}
@@ -58,12 +61,16 @@ def build_plan(need: dict[int, set[int]], seeds: dict[int, Iterable[int]], direc
         if not prompted:
             continue
         first, last = min(prompted), max(prompted)
+        lost = {f for f in (refill or {}).get(object_id, ()) if f in frames and f < last}
+        frames = frames - lost
         if direction in ('forward', 'bidirectional'):
             forward[object_id] = {f for f in frames if f >= first}
         if direction == 'backward':
             backward[object_id] = {f for f in frames if f <= last}
         elif direction == 'bidirectional':
             backward[object_id] = {f for f in frames if f < first}
+        if lost:
+            backward[object_id] = backward.get(object_id, set()) | lost
     plan = [Pass(objects, a, b, 'forward') for objects, a, b in _sweep(forward)]
     plan += [Pass(objects, b, a, 'backward') for objects, a, b in reversed(_sweep(backward))]
     return plan

@@ -7,7 +7,9 @@ import { getVideoSession, resetSession, startSession, closeSession, getGPUResour
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
 import { setNewClass, useClickStore } from "../store/clickStore";
+import { setClasses } from "../store/classStore";
 import { findAll } from "../utils/samSession";
+import ClassSelect from "./ClassSelect";
 import HelpTip from "./HelpTip";
 
 interface Sides { left: boolean; right: boolean; toggle: (side: "left" | "right") => void }
@@ -50,6 +52,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
     let active = true;
     const refresh = () => getHealth().then(health => {
       if (!active) return;
+      setClasses(health.classes);
       const store = useAnnotationStore.getState();
       if (!store.sessionId) {
         store.setBackend(health.sam_backend);
@@ -177,8 +180,8 @@ export default function TopControls({ left, right, toggle }: Sides) {
       <div className="tool-group">
         {tools.map(([tool, title, Icon]) => <button key={tool} className={state.tool === tool ? "active" : ""} aria-pressed={state.tool === tool} title={title} aria-label={title} onClick={() => state.setTool(tool)}><Icon size={16} /></button>)}
       </div>
-      <label className="top-field" title="Class given to objects you click on. It is the label in exports; SAM ignores it.">Class
-        <input value={newClass} placeholder="object N" onChange={(event) => setNewClass(event.target.value)} />
+      <label className="top-field" title="Class given to the next objects you click on. SAM ignores it.">New objects
+        <ClassSelect value={newClass} label="Class of new objects" onPick={setNewClass} />
       </label>
       <div className="top-field find" title="Finds every match on this frame and restarts SAM's tracking with them">
         <input className="top-text-prompt" aria-label="Text prompt" value={state.textPrompt} onChange={(e) => state.setTextPrompt(e.target.value)} placeholder="Find all by text (T)"
@@ -193,6 +196,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
           <li><b>Clicks</b> are for one object at a time, and every click runs at once. Left click adds to the selected object, right click makes a new one, Shift+click cuts away. Click a point again to remove it, Ctrl+Z undoes the last one.</li>
           <li>Scroll over the video to switch between objects; Shift+scroll steps frames, Ctrl+scroll zooms, middle-drag moves the picture.</li>
           <li><b>Text or a box</b> means "find every one of these" on this frame, and <b>restarts SAM's tracking</b>: earlier objects keep their masks but stop propagating until you click on them again.</li>
+          <li>Objects found by text get the class picked under <b>New objects</b>, unless the text is itself one of the classes.</li>
           <li>So start with text or a box if you want one, propagate, then add single objects by clicking.</li>
         </ul>
       </HelpTip>

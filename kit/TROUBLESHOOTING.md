@@ -47,6 +47,8 @@
 | "Nothing is tracked in this SAM session" / grey dots | the session was released, or a text/box prompt restarted SAM. Masks are kept; click each object once near where its bar ends, then propagate |
 | Stop stayed stuck, then "SAM is busy" (v7 and older) | fixed in v8: the server waited on a browser/gateway that had stopped reading. If it ever returns, note what the `start_primary.sh` terminal prints around the Stop |
 | pod RAM grows during Propagate / pod killed | v8 drops SAM's old per-frame features. Check that `SAM_TRIM_TRACKER_MEMORY` is not `false`. Objects found by text share one tracker and are not trimmed: use shorter ranges for those |
+| object vanishes after an RGB/IR switch | click it on the first frame where you see it again and Propagate: v9 restarts its tracker there and fills the gap back to where it was lost |
+| YOLO export: "No clip is marked Done" / "Give these objects a class first" | set finished clips to Done in the Videos list / give the named objects a class (`Shift+1`..`Shift+6`) |
 | Propagate says there is nothing to do | every frame in the range already has an up-to-date mask. Tick **Redo** to track it again |
 | second text prompt overwrote the first class (old version) | fixed in v4: each text/box prompt gets new object ids |
 | slow frame stepping | frames are JPEG q85 (~250–430 kB at 720p–1080p); `set -gx LABEL_UI_JPEG_QUALITY 75` before adding videos makes them smaller |

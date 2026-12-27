@@ -2,6 +2,7 @@ import { getProject } from "../api/project";
 import { invalidateFrameAnnotations } from "../api/annotation";
 import { segmentFrame, startSession } from "../api/sam";
 import { useAnnotationStore } from "../store/annotationStore";
+import { useClassStore } from "../store/classStore";
 import { useProjectStore } from "../store/projectStore";
 import { isRunning } from "../store/propagationStore";
 import { normalizeObject, isCurrentProject } from "./project";
@@ -44,7 +45,7 @@ export async function findAll(newClass: string) {
     const sessionId = await ensureSession(projectId, videoId);
     say("Looking for matches…");
     const response = await segmentFrame(projectId, { session_id: sessionId, frame_index: frameIndex, box, points: [], text: text || undefined,
-      category: text ? undefined : newClass.trim() || undefined }, videoId);
+      category: useClassStore.getState().classes.includes(text) ? text : newClass || undefined }, videoId);
     const ids = Object.keys(response.objects ?? {}).map(Number);
     const fresh = await getProject(projectId, videoId);
     if (!isCurrentProject(projectId, videoId)) return;

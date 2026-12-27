@@ -20,6 +20,10 @@ from app.utils.paths import mask_path, project_dir, rel_to_project
 router = APIRouter(prefix="/api/projects/{project_id}/annotations", tags=["annotations"])
 
 
+class SkipRanges(BaseModel):
+    ranges: list[tuple[int, int]]
+
+
 class FrameAnnotationUpdate(BaseModel):
     locked: bool | None = None
 
@@ -129,7 +133,18 @@ def save_manual_bbox(project_id: str, payload: ManualBBoxRequest, video_id: str 
 
 @router.get("/tracks")
 def get_tracks(project_id: str, video_id: str | None = Query(default=None)) -> dict:
-    return {"objects": annotation_store.tracks(project_id, video_service.active_video_id(project_id, video_id))}
+    resolved_video_id = video_service.active_video_id(project_id, video_id)
+    return {"objects": annotation_store.tracks(project_id, resolved_video_id), "skip": annotation_store.skip_ranges(project_id, resolved_video_id)}
+
+
+@router.put("/skip")
+def set_skip_ranges(project_id: str, payload: SkipRanges, video_id: str | None = Query(default=None)) -> dict:
+    """label_ui_kit: frames left out of the YOLO export; masks and propagation are not affected."""
+    resolved_video_id = video_service.active_video_id(project_id, video_id)
+    video = video_service.video_info(project_id, resolved_video_id)
+    if not video:
+        raise HTTPException(404, "Video not found")
+    return {"skip": annotation_store.set_skip_ranges(project_id, payload.ranges, int(video.get("frame_count") or 0), resolved_video_id)}
 
 
 @router.get("/{frame_index}")

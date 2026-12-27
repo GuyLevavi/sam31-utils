@@ -27,6 +27,7 @@ class ImportRunRequest(BaseModel):
 
 class VideoStatusRequest(BaseModel):
     label_status: str | None = None
+    split: str | None = None
 
 
 @router.get("/api/podfs/list")
@@ -92,7 +93,10 @@ def video_stats(project_id: str) -> dict:
 @router.patch("/api/projects/{project_id}/videos/{video_id}")
 def set_video_status(project_id: str, video_id: str, payload: VideoStatusRequest) -> dict:
     try:
-        pod_import.set_label_status(video_service, project_id, video_id, payload.label_status)
+        if "split" in payload.model_fields_set:
+            pod_import.set_split(video_service, project_id, video_id, payload.split)
+        if "label_status" in payload.model_fields_set:
+            pod_import.set_label_status(video_service, project_id, video_id, payload.label_status)
         return {"videos": pod_import.video_stats(video_service, annotation_store, project_id)}
     except KeyError as exc:
         raise HTTPException(404, "Video not found") from exc

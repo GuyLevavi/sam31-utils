@@ -39,6 +39,8 @@ Labeler highlights:
 - **Click-first.** Left click adds to the current object, right click makes a new one, Shift+click cuts away, the wheel switches objects. Text or a box finds every instance.
 - **Propagation.** Forward, backward or both. Only missing or out-of-date frames are tracked; stop and continue at any time.
 - **Timeline per object.** Shows what is tracked, what a later click made out of date, and the frames you clicked on.
+- **Lost objects.** Click an object again after a modality switch: same ID, fresh tracker, and the gap is filled backwards.
+- **YOLO dataset.** Every clip marked Done in one export, with train/val per clip, a fixed class list and skipped ranges.
 - **Export.** COCO-video, mask PNGs or project JSON, saved on the pod and downloadable.
 - **Video status.** To do / In progress / Done per clip, labelled-frame counts, progress per project.
 - **Keyboard shortcuts.** Press `?` in the app.

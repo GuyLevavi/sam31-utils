@@ -267,6 +267,12 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
         object_id = int(created["object_id"])
         created_object_id = object_id
     try:
+        if payload.points and created_object_id is None and not payload.retrack and _prompted.get(payload.session_id or '', {}).get(object_id) \
+                and annotation_store.is_lost(project_id, object_id, payload.frame_index, resolved_video_id):
+            # SAM lost the object before this frame, typically at an RGB/IR switch. On a frame it has already tracked SAM
+            # takes a click as a mere correction and keeps following the old look, so give the object a fresh tracker here.
+            sam_service.remove_object(project_id, payload.session_id, object_id)
+            forget_prompts(payload.session_id, object_id)
         results = sam_service.segment_frame(
             project_id=project_id,
             session_id=payload.session_id,
@@ -364,7 +370,7 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
                 raise RuntimeError("These objects are not tracked in the current SAM session. Click on each one once, then propagate.")
             low, high = sorted((max(0, payload.start_frame), max(0, payload.end_frame)))
             need = annotation_store.frames_to_track(project_id, object_ids, low, high, payload.redo, resolved_video_id)
-            plan = build_plan(need, tracked, payload.direction)
+            plan = build_plan(need, tracked, payload.direction, annotation_store.frames_to_refill(project_id, object_ids, resolved_video_id))
             publish({"type": "plan", "total": sum(len(item) for item in plan), "object_ids": sorted({o for item in plan for o in item.objects}),
                      "passes": [[list(item.objects), item.start, item.end] for item in plan],
                      "untracked": [int(v) for v in wanted if int(v) not in object_ids]})

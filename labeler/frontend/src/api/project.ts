@@ -144,10 +144,16 @@ export async function removeVideo(projectId: string, videoId: string) {
 }
 
 export type LabelStatus = "todo" | "in_progress" | "done";
-export interface VideoStats { annotated_frames: number; objects: number; frame_count: number; label_status: LabelStatus; label_status_manual: boolean }
+export interface VideoStats { annotated_frames: number; objects: number; frame_count: number; label_status: LabelStatus; label_status_manual: boolean; split: Split }
+export type Split = "train" | "val";
 
 export async function getVideoStats(projectId: string) {
   const { data } = await api.get(`/projects/${projectId}/videos/stats`);
+  return (data as { videos: Record<string, VideoStats> }).videos;
+}
+
+export async function setVideoSplit(projectId: string, videoId: string, split: Split) {
+  const { data } = await api.patch(`/projects/${projectId}/videos/${videoId}`, { split });
   return (data as { videos: Record<string, VideoStats> }).videos;
 }
 

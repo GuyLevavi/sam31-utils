@@ -46,7 +46,9 @@ click on things → `G` to propagate → fix with more clicks on any frame → E
 | Shift+scroll, Ctrl+scroll, middle-drag | step frames, zoom at the cursor, move the picture |
 
 Every click runs SAM at once; there is no Segment button and no batch mode any more. The session starts by itself.
-Type a **Class** first to name the next objects.
+**Classes:** pick the class of the next objects in **New objects** (top left). `Shift+1` to `Shift+6` or the list in the
+timeline row change the selected object. Default list: person, car, truck, bus, two_wheeler, other_vehicle. To change it:
+`set -gx LABEL_UI_CLASSES person,car,...` before `start_primary.sh`; the order is the class number in YOLO.
 
 **Timeline:** one row per object. Solid = mask, striped = out of date since a later click, empty = not tracked,
 black marks = frames you clicked on. Drag the top edge to give it more room; `F2` / `F3` hide the side panels.
@@ -54,9 +56,15 @@ black marks = frames you clicked on. Drag the top edge to give it more room; `F2
 **Propagate (`G`, again to stop)** only tracks what is missing or striped:
 - A new object is tracked on its own; the others are not run again. After Stop it continues where it stopped.
 - Click on a bad frame and the masks after it turn striped; Propagate redoes those, up to the next frame you clicked on.
+- **Lost object** (for example after an RGB/IR switch): go to a frame where you see it, keep it selected and left click it.
+  It keeps its number, its tracker starts again from that click, and Propagate fills forward and also back to where it was
+  lost. A click on an object that still has a mask corrects the mask as before.
 - Frames you clicked on, drew or locked are never overwritten. A mask you delete counts as missing and is filled again.
 - **Redo** tracks the range again even where masks exist. `Shift+G` runs the selected object only.
 - After a session is released (10 idle minutes, restart) dots turn grey: click each object once near where its bar ends.
+
+**Skip frames (`X`):** press it on the first bad frame and again on the last one (`Esc` cancels); on a skipped frame it
+removes that range. Masks stay and tracking still runs through; only the YOLO export leaves these frames out.
 
 **Text / box** (`T` / `Q`) finds *every* match on this frame and **restarts SAM tracking**: earlier objects keep their
 masks but stop propagating until you click on them again. So use text first, propagate, then add single objects by click.
@@ -69,7 +77,16 @@ since v7, the full-size masks on the GPU (`SAM_EVICT_FRAME_OUTPUTS`).
 so keep the file in place. Otherwise videos are converted to JPEG frames (`LABEL_UI_FRAME_SOURCE=jpeg` forces that).
 **Pseudo-labels** from the batch pipeline (`pipeline/sam31_video.py` runs, see `docs/PIPELINE.md` in the repo):
 open the video, **Import pseudo-labels**, tick the run folder; tracks arrive as objects named by class to correct.
-**Video status:** To do / In progress / Done with labelled frames and objects; set Done in its dropdown.
+**Video status:** To do / In progress / Done with labelled frames and objects; set Done in its dropdown. The list next to
+it puts the clip in **train** or **val**; keep all clips of one flight on the same side.
+
+**YOLO dataset:** right panel (`F3`) → **Export YOLO dataset**. It takes every clip marked Done, every 5th frame by default,
+and writes `images/`, `labels/`, `data.yaml` and `report.json` to `<project>/exports/yolo_<date>_<time>/` on the pod.
+- Boxes come from the masks; small loose specks are ignored. Frames without objects get an empty label file.
+- Left out, with counts in the panel: skipped frames, out-of-date frames, frames an object was not tracked on. Before its
+  first mask an object counts as not there yet, so click objects where they first appear or propagate **Both ways**.
+- Where SAM reports an object as gone, the frame is exported without it. Check such gaps before you set Done.
+- It stops if a labelled object has no class from the list.
 
 Pod folders shown in "Add from pod": `$HOME`, `/data`, `/datasets`, `/mnt`, `/workspace`, `/scratch` (those that exist).
 Other places: `set -gx LABEL_UI_MEDIA_ROOTS /path/a:/path/b` before `start_primary.sh`. Exports are written on the pod

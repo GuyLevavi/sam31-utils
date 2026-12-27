@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.deps import export_jobs, settings
 from app.utils.paths import project_dir
@@ -11,12 +11,13 @@ router = APIRouter(prefix="/api/projects/{project_id}", tags=["exports"])
 class ExportRequest(BaseModel):
     format: str
     video_id: str | None = None
+    stride: int = Field(default=5, ge=1, le=1000)  # YOLO export: every Nth frame
 
 
 @router.post("/export", status_code=202)
 def export(project_id: str, payload: ExportRequest) -> dict:
     try:
-        return export_jobs.submit(project_id, payload.format, payload.video_id)
+        return export_jobs.submit(project_id, payload.format, payload.video_id, payload.stride)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
