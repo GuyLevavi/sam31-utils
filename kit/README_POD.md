@@ -45,11 +45,16 @@ click on things → `G` to propagate → fix with more clicks on any frame → E
 | press the wheel on a mask | select that object (again: the next one where masks overlap) |
 | type a number | select that object; for 12 type `1` and `2` quickly |
 | scroll | previous / next object |
+| `Alt+←` / `Alt+→` | previous / next frame where the selected object was clicked on, drawn or found (also `[` `]`) |
 | Shift+scroll, Ctrl+scroll, middle-drag | step frames, zoom at the cursor, move the picture |
 
 Every click runs SAM at once; there is no Segment button and no batch mode any more. The session starts by itself.
 **Looks:** the last digit of an object's number is its color and the tens are its line style (#3 yellow solid, #13 yellow
 dashed, #23 yellow dotted). The selected one has a white outline and corner marks. `L` hides the other numbers.
+
+**Gaps in the numbers:** after deleting objects, **Renumber** at the top of the objects bar moves the higher numbers down.
+Masks, classes, clicks and start/end stay with their object; color and line style follow the new number. Mask files keep their
+folder name, and exports use the new numbers. Reload other tabs that show the clip. Not available with `SAM_TRACK_FROM_MASKS=false`.
 
 **Classes:** pick the class of the next objects in **New objects** (top). `Shift+1` to `Shift+6` or the list in the
 timeline row change the selected object. Default list: person, car, truck, bus, two_wheeler, other_vehicle. To change it:
@@ -83,6 +88,17 @@ removes that range. Masks stay and tracking still runs through; only the YOLO ex
 limit of 16 and 16 objects cost little more than one. It goes fastest when the objects were clicked on the same frame. SAM
 keeps only the last 16 frames, so memory does not grow with the length of the clip. `SAM_TRACK_FROM_MASKS=false` goes back to
 SAM's own session tracking (at most 16 objects, all lost when the session ends).
+
+**Speed and memory (v12):** while Propagate runs, the bar shows frames per second, GPU memory and RAM. The terminal prints the
+same twice a minute, and `vsl/performance.csv` in the data folder gets a line every 5 s (once a minute when idle). Each line is on
+disk before the next, so the last ones survive a crash. To read it:
+```bash
+bash scripts/performance.sh            # every run with fps and highest memory use, and the last measurements before each crash
+bash scripts/performance.sh --watch    # live
+```
+RAM is what the pod cannot give back (file cache left out), for the whole container; `labeler` is the labeler's own share. GPU
+memory is what `nvidia-smi` reports, other programs included. `save%` is the share of time spent writing masks.
+To compare settings, run the same objects and range with **Redo** and compare the lines.
 
 **As a Run:ai training job (full GPU, no VS Code):** stop the labeler in the workspace, then submit a job with the same image
 and volumes and this command (`<kit>` as an absolute path):

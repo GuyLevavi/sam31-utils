@@ -1,7 +1,21 @@
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/annotations.py w1patched/backend/app/api/annotations.py
 --- w1en_snapshot/app/api/annotations.py	2026-12-27 08:10:09.150347479 +0000
-+++ w1patched/backend/app/api/annotations.py	2026-12-27 15:59:33.653397883 +0000
-@@ -20,6 +20,10 @@
++++ w1patched/backend/app/api/annotations.py	2026-12-27 16:37:30.379466186 +0000
+@@ -5,6 +5,7 @@
+ from pydantic import BaseModel
+ 
+ from app.api.deps import annotation_store, settings, video_service
++from app.api.numbers import keeps_numbers
+ from app.schemas.annotation import BatchDeleteAnnotationsRequest, ManualBBoxRequest, ManualMaskRequest, ManualPolygonRequest
+ from app.utils.mask import (
+     area_from_mask,
+@@ -15,11 +16,15 @@
+     read_mask_png,
+     save_mask_png,
+ )
+-from app.utils.paths import mask_path, project_dir, rel_to_project
++from app.utils.paths import project_dir, rel_to_project
+ 
  router = APIRouter(prefix="/api/projects/{project_id}/annotations", tags=["annotations"])
  
  
@@ -12,7 +26,58 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/annotations.py w1patched
  class FrameAnnotationUpdate(BaseModel):
      locked: bool | None = None
  
-@@ -127,6 +131,37 @@
+@@ -30,6 +35,7 @@
+ 
+ 
+ @router.post("/mask")
++@keeps_numbers
+ def save_manual_mask(project_id: str, payload: ManualMaskRequest, video_id: str | None = Query(default=None)) -> dict:
+     if payload.format != "png_base64":
+         raise HTTPException(status_code=400, detail="Only png_base64 masks are implemented in phase 4")
+@@ -37,7 +43,7 @@
+     mask = mask_from_base64_png(payload.mask)
+     obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
+     object_id = int(obj["object_id"])
+-    path = mask_path(settings.projects_dir, project_id, object_id, payload.frame_index, resolved_video_id)
++    path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[object_id]
+     save_mask_png(mask, path)
+     root = project_dir(settings.projects_dir, project_id)
+     ann = {
+@@ -56,6 +62,7 @@
+ 
+ 
+ @router.post("/polygon")
++@keeps_numbers
+ def save_manual_polygon(project_id: str, payload: ManualPolygonRequest, video_id: str | None = Query(default=None)) -> dict:
+     root = project_dir(settings.projects_dir, project_id)
+     project = root / "project.json"
+@@ -71,7 +78,7 @@
+     )
+     obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
+     object_id = int(obj["object_id"])
+-    path = mask_path(settings.projects_dir, project_id, object_id, payload.frame_index, resolved_video_id)
++    path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[object_id]
+     save_mask_png(mask, path)
+     ann = {
+         "object_id": object_id,
+@@ -89,6 +96,7 @@
+ 
+ 
+ @router.post("/bbox")
++@keeps_numbers
+ def save_manual_bbox(project_id: str, payload: ManualBBoxRequest, video_id: str | None = Query(default=None)) -> dict:
+     root = project_dir(settings.projects_dir, project_id)
+     project = root / "project.json"
+@@ -110,7 +118,7 @@
+     mask[top:bottom, left:right] = True
+     obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
+     object_id = int(obj["object_id"])
+-    path = mask_path(settings.projects_dir, project_id, object_id, payload.frame_index, resolved_video_id)
++    path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[object_id]
+     save_mask_png(mask, path)
+     ann = {
+         "object_id": object_id,
+@@ -127,6 +135,37 @@
      return {**ann, "mask_url": _mask_url(project_id, object_id, payload.frame_index, resolved_video_id), "object": obj}
  
  
@@ -50,9 +115,25 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/annotations.py w1patched
  @router.get("/{frame_index}")
  def get_frame_annotations(project_id: str, frame_index: int, video_id: str | None = Query(default=None)) -> dict:
      root = project_dir(settings.projects_dir, project_id)
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/deps.py w1patched/backend/app/api/deps.py
+--- w1en_snapshot/app/api/deps.py	2026-12-27 08:10:09.150364902 +0000
++++ w1patched/backend/app/api/deps.py	2026-12-27 16:37:30.379493925 +0000
+@@ -1,6 +1,7 @@
+ from app.config import get_settings
+ from app.services.annotation_store import AnnotationStore
+ from app.services.export_jobs import ExportJobs
++from app.services.performance import PerformanceMonitor
+ from app.services.sam_pool import SAMPool
+ from app.services.video_service import VideoService
+ 
+@@ -12,3 +13,4 @@
+ account_store = video_service.account_store
+ 
+ export_jobs = ExportJobs(settings.projects_dir)
++performance = PerformanceMonitor(settings.projects_dir / "performance.csv")
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/exports.py w1patched/backend/app/api/exports.py
 --- w1en_snapshot/app/api/exports.py	2026-12-27 08:10:09.150370452 +0000
-+++ w1patched/backend/app/api/exports.py	2026-12-27 15:59:33.653614602 +0000
++++ w1patched/backend/app/api/exports.py	2026-12-27 16:37:30.379738568 +0000
 @@ -1,6 +1,6 @@
  from fastapi import APIRouter, HTTPException
  from fastapi.responses import FileResponse
@@ -82,15 +163,54 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/exports.py w1patched/bac
          raise HTTPException(status_code=404, detail="File not found")
 -    return FileResponse(file_path)
 +    return FileResponse(file_path, filename=file_path.name, media_type="application/zip" if file_path.suffix == ".zip" else None)
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/numbers.py w1patched/backend/app/api/numbers.py
+--- w1en_snapshot/app/api/numbers.py	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/backend/app/api/numbers.py	2026-12-27 16:37:30.379946787 +0000
+@@ -0,0 +1,34 @@
++"""label_ui_kit: object numbers may only change while nothing is working with them."""
++import threading
++from collections import Counter
++from contextlib import contextmanager
++from functools import wraps
++
++_lock = threading.Lock()
++_users: Counter = Counter()  # project -> requests that hold on to object numbers
++
++
++class NumbersInUse(RuntimeError):
++    pass
++
++
++def keeps_numbers(endpoint):
++    """For endpoints that look an object number up and write under it later."""
++    @wraps(endpoint)
++    def wrapped(project_id, *args, **kwargs):
++        with _lock:
++            _users[project_id] += 1
++        try:
++            return endpoint(project_id, *args, **kwargs)
++        finally:
++            with _lock:
++                _users[project_id] -= 1
++    return wrapped
++
++
++@contextmanager
++def changing_numbers(project_id: str):
++    with _lock:
++        if _users[project_id] > 0:
++            raise NumbersInUse('Something is still being saved in this project. Try again in a moment.')
++        yield
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/podfs.py w1patched/backend/app/api/podfs.py
 --- w1en_snapshot/app/api/podfs.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/api/podfs.py	2026-12-27 15:59:33.653623468 +0000
-@@ -0,0 +1,104 @@
++++ w1patched/backend/app/api/podfs.py	2026-12-27 16:37:30.379766706 +0000
+@@ -0,0 +1,106 @@
 +"""label_ui_kit: browse the pod filesystem and add videos/frame folders from it (nothing is uploaded)."""
 +from fastapi import APIRouter, HTTPException, Query
 +from pydantic import BaseModel
 +
 +from app.api.deps import annotation_store, sam_service, video_service
++from app.api.numbers import keeps_numbers
 +from app.services import pod_import, run_import
 +
 +router = APIRouter(tags=["pod-files"])
@@ -154,6 +274,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/podfs.py w1patched/backe
 +
 +
 +@router.post("/api/projects/{project_id}/import_run")
++@keeps_numbers
 +def import_pipeline_run(project_id: str, payload: ImportRunRequest, video_id: str | None = Query(default=None)) -> dict:
 +    """Load SAM 3.1 pseudo-labels from a pipeline run into the (active) video, for review."""
 +    try:
@@ -192,7 +313,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/podfs.py w1patched/backe
 +        raise HTTPException(400, str(exc)) from exc
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/backend/app/api/projects.py
 --- w1en_snapshot/app/api/projects.py	2026-12-27 08:10:09.150376799 +0000
-+++ w1patched/backend/app/api/projects.py	2026-12-27 15:59:33.653633751 +0000
++++ w1patched/backend/app/api/projects.py	2026-12-27 16:37:30.379776847 +0000
 @@ -2,6 +2,7 @@
  
  from fastapi import APIRouter, HTTPException, Query, Request
@@ -257,18 +378,27 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/ba
  @router.delete("/{project_id}/objects/{object_id}")
  def delete_object(
      project_id: str,
-@@ -182,6 +208,7 @@
+@@ -182,11 +208,12 @@
          try:
              sam_service.remove_object(project_id, session_id, object_id)
              sam_removed = True
 +            forget_prompts(session_id, object_id)
          except Exception as exc:
              sam_warning = str(exc)
-     annotation_store.delete_object(project_id, object_id, video_id)
+-    annotation_store.delete_object(project_id, object_id, video_id)
+     resolved_video_id = video_service.active_video_id(project_id, video_id)
+-    root = project_dir(settings.projects_dir, project_id)
+-    base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
+-    shutil.rmtree(base / "masks" / f"object_{object_id}", ignore_errors=True)
++    mask_file = annotation_store.mask_files(project_id, 0, resolved_video_id).get(object_id)
++    annotation_store.delete_object(project_id, object_id, resolved_video_id)
++    if mask_file:
++        shutil.rmtree(mask_file.parent, ignore_errors=True)
+     return {"ok": True, "sam_removed": sam_removed, "sam_warning": sam_warning}
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend/app/api/sam.py
 --- w1en_snapshot/app/api/sam.py	2026-12-27 08:10:09.150386191 +0000
-+++ w1patched/backend/app/api/sam.py	2026-12-27 15:59:33.653647531 +0000
-@@ -3,9 +3,14 @@
++++ w1patched/backend/app/api/sam.py	2026-12-27 16:37:30.379793714 +0000
+@@ -3,27 +3,119 @@
  import queue
  import asyncio
  import threading
@@ -283,7 +413,12 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  
  import numpy as np
  from fastapi import APIRouter, HTTPException, Query, Request
-@@ -16,14 +21,97 @@
+ from fastapi.responses import StreamingResponse
+ from pydantic import BaseModel
+ 
+-from app.api.deps import annotation_store, sam_service, settings, video_service, account_store
++from app.api.deps import annotation_store, export_jobs, performance, sam_service, settings, video_service, account_store
++from app.api.numbers import NumbersInUse, changing_numbers, keeps_numbers
  from app.services.sam_pool import GPUCapacityError
  from app.services.gpu_resources import GPUResourceError
  from app.services.gpu_settings import GPUSettings
@@ -291,8 +426,9 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  from app.api.auth import admin_user
  from app.schemas.sam import PropagateRequest, SegmentRequest
 -from app.utils.mask import area_from_mask, bbox_from_mask, polygons_from_mask, save_mask_png
+-from app.utils.paths import mask_path, project_dir, rel_to_project
 +from app.utils.mask import area_from_mask, bbox_from_mask, polygons_from_mask, read_mask_png, save_mask_png
- from app.utils.paths import mask_path, project_dir, rel_to_project
++from app.utils.paths import project_dir, rel_to_project
  
  logger = logging.getLogger(__name__)
  router = APIRouter(prefix="/api/projects/{project_id}/sam", tags=["sam"])
@@ -320,6 +456,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 +    points: list[dict]
 +    mask: np.ndarray | None
 +    annotation: dict | None
++    state: tuple | None = None  # whether that mask was out of date
 +
 +
 +CORRECTIONS_KEPT = 200
@@ -351,7 +488,8 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 +    known = _corrections.get(key)
 +    if not (known and annotation and annotation.get('is_keyframe') and any(p in known.points for p in points)):
 +        path = project_dir(settings.projects_dir, project_id) / annotation['mask_path'] if annotation else None
-+        known = Correction([], read_mask_png(path) if path and path.is_file() else None, annotation)
++        known = Correction([], read_mask_png(path) if path and path.is_file() else None, annotation,
++                           annotation_store.track_state(project_id, object_id, frame_index, video_id))
 +    _corrections[key] = replace(known, points=points)
 +    _corrections.move_to_end(key)
 +    while len(_corrections) > CORRECTIONS_KEPT:
@@ -365,6 +503,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 +    if known and known.mask is not None and not known.annotation.get('is_keyframe'):
 +        save_mask_png(known.mask, project_dir(settings.projects_dir, project_id) / known.annotation['mask_path'])
 +        annotation_store.save_frame_object(project_id, frame_index, known.annotation, is_keyframe=False, video_id=video_id)
++        annotation_store.restore_track_state(project_id, object_id, frame_index, known.state, video_id)
 +
 +
 +def still_tracked(project_id: str, session_id: str | None, video_id: str | None, object_id: int) -> bool:
@@ -383,7 +522,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  
  
  class BackendSwitchRequest(BaseModel):
-@@ -36,6 +124,7 @@
+@@ -36,6 +128,7 @@
  
  class CancelPropagationRequest(BaseModel):
      session_id: str
@@ -391,7 +530,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  
  
  class ResetSessionRequest(BaseModel):
-@@ -147,6 +236,8 @@
+@@ -147,6 +240,8 @@
  @router.get('/session')
  def current_session(project_id: str, request: Request, video_id: str | None = Query(default=None)) -> dict:
      session = sam_service.find_video_session(project_id, _session_frames(project_id, video_id), owner_id=request.state.user['id'])
@@ -400,7 +539,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
      return {'session': session, 'backend': (session or {}).get('backend', sam_service.backend_name()),
              'device': (session or {}).get('device', sam_service.device_name())}
  
-@@ -168,9 +259,10 @@
+@@ -168,9 +263,10 @@
      except Exception as exc:
          raise HTTPException(status_code=400, detail=str(exc)) from exc
      session = sam_service.find_video_session(project_id, str(base / "frames"), owner_id=request.state.user["id"]) or {}
@@ -412,7 +551,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
          "backend": session.get("backend", sam_service.backend_name()),
          "device": session.get("device", sam_service.device_name()),
          "video_supported": sam_service.is_video_supported(),
-@@ -184,6 +276,8 @@
+@@ -184,6 +280,8 @@
      _check_video_session(project_id, payload.session_id, video_id)
      try:
          sam_service.reset_session(project_id, payload.session_id)
@@ -421,7 +560,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
      except Exception as exc:
          raise HTTPException(status_code=400, detail=str(exc)) from exc
      return {"ok": True, "session_id": payload.session_id}
-@@ -193,6 +287,8 @@
+@@ -193,27 +291,50 @@
  def close_session(project_id: str, payload: ResetSessionRequest) -> dict:
      try:
          sam_service.close_session(project_id, payload.session_id)
@@ -430,7 +569,13 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
      except Exception as exc:
          raise HTTPException(status_code=400, detail=str(exc)) from exc
      return {"ok": True}
-@@ -205,15 +301,35 @@
+ 
+ 
+ @router.post("/segment")
++@keeps_numbers
+ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Query(default=None)) -> dict:
+     _check_video_session(project_id, payload.session_id, video_id)
+     root = project_dir(settings.projects_dir, project_id)
      resolved_video_id = video_service.active_video_id(project_id, video_id)
      base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
      image_path = base / "frames" / f"{payload.frame_index:06d}.jpg"
@@ -468,7 +613,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
          results = sam_service.segment_frame(
              project_id=project_id,
              session_id=payload.session_id,
-@@ -222,8 +338,11 @@
+@@ -222,8 +343,11 @@
              object_id=object_id,
              text=payload.text,
              box=payload.box,
@@ -481,7 +626,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
          )
      except Exception as exc:
          logger.exception('SAM segmentation failed: project=%s video=%s session=%s frame=%s object=%s',
-@@ -235,8 +354,12 @@
+@@ -235,8 +359,12 @@
          if created_object_id is not None:
              annotation_store.delete_object(project_id, created_object_id, resolved_video_id)
          raise HTTPException(status_code=400, detail="SAM returned no masks for this prompt. Select only one prompt type, then try a larger box or a positive point near the object center.")
@@ -494,7 +639,16 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
      objects = {}
      for result in results:
          result_object_id = int(result["object_id"])
-@@ -255,114 +378,138 @@
+@@ -247,7 +375,7 @@
+             payload.frame_index,
+             resolved_video_id,
+         )
+-        path = mask_path(settings.projects_dir, project_id, result["object_id"], payload.frame_index, resolved_video_id)
++        path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[result_object_id]
+         save_mask_png(result["mask"], path)
+         ann = _annotation(project_id, result, path, is_keyframe=True)
+         annotation_store.save_frame_object(project_id, payload.frame_index, ann, is_keyframe=True, video_id=resolved_video_id)
+@@ -255,114 +383,184 @@
          if resolved_video_id:
              overlay_url = f"{overlay_url}?video_id={resolved_video_id}"
          objects[str(result["object_id"])] = {**ann, "mask_url": _mask_url(project_id, result["object_id"], payload.frame_index, resolved_video_id), "overlay_url": overlay_url, "object": obj}
@@ -538,6 +692,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 +            raise HTTPException(409, "SAM is still finishing the previous propagation; try again in a moment.")
 +        _runs[key] = run
 +    events: queue.Queue[dict] = queue.Queue(maxsize=64)
++    measured = None
 +
 +    def publish(event: dict, last: bool = False) -> None:
 +        # Never wait on the browser once stopped: a frozen tab or a stalled proxy used to block SAM here for good.
@@ -551,7 +706,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 +                if time.monotonic() - run.client_seen > CLIENT_TIMEOUT:
 +                    run.cancel.set()
  
-     def worker() -> None:
+-    def worker() -> None:
 -        output_frames: set[int] = set()
 -
 -        def save_propagated_frame(frame: dict) -> None:
@@ -560,7 +715,14 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 -            saved = _save_propagated_frame(project_id, frame, resolved_video_id)
 -            output_frames.add(int(saved["frame_index"]))
 -            publish({"type": "frame", "frame": saved})
--
++    def report(row: dict) -> None:
++        try:
++            events.put_nowait({"type": "speed", **row})
++        except queue.Full:
++            pass
+ 
++    def worker() -> None:
++        nonlocal measured
          try:
 -            sam_service.propagate_in_video(
 -                project_id,
@@ -595,6 +757,9 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 +            publish({"type": "plan", "total": sum(len(item) for item in plan), "object_ids": sorted({o for item in plan for o in item.objects}),
 +                     "passes": [[list(item.objects), item.start, item.end] for item in plan],
 +                     "untracked": [int(v) for v in wanted if int(v) not in object_ids]})
++            if plan:
++                clip = (video_service.video_info(project_id, resolved_video_id) or {}).get('name') or project_id
++                measured = performance.begin(clip, len({o for item in plan for o in item.objects}), sum(len(item) for item in plan), report)
 +            for item in plan:
 +                if run.cancel.is_set():
 +                    break
@@ -622,6 +787,8 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 +        with _runs_lock:
 +            if _runs.get(key) is run:
 +                _runs.pop(key)
++        if measured:
++            final['speed'] = performance.end(measured, final['type'] if final['type'] != 'error' else f"error: {final['detail']}"[:200])
 +        publish(final, last=True)
 +
 +    def save(item: Pass, need: dict[int, set[int]], frame: dict) -> None:
@@ -629,8 +796,11 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 +            return
 +        frame_index = int(frame["frame_index"])
 +        object_ids = [o for o in item.objects if frame_index in need[o]]
++        began = time.monotonic()
 +        if object_ids:
 +            _save_propagated_frame(project_id, frame_index, frame.get("objects") or [], object_ids, resolved_video_id)
++        if measured:
++            measured.frame(time.monotonic() - began)
 +        publish({"type": "frame", "frame_index": frame_index, "object_ids": object_ids})
  
      async def stream():
@@ -658,6 +828,34 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 -    return StreamingResponse(stream(), media_type="application/x-ndjson")
 +    threading.Thread(target=worker, daemon=True).start()
 +    return StreamingResponse(stream(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
++
++
++@router.post("/renumber")
++def renumber_objects(project_id: str, payload: ResetSessionRequest, video_id: str | None = Query(default=None)) -> dict:
++    """Close gaps in the object numbers. Refused while anything runs that remembers the old numbers."""
++    resolved_video_id = video_service.active_video_id(project_id, video_id)
++    if not sam_service.tracks_from_masks():
++        raise HTTPException(409, "Numbers cannot change while SAM's own session does the tracking (SAM_TRACK_FROM_MASKS=false).")
++    if export_jobs.active(project_id):
++        raise HTTPException(409, "An export is running. Try again when it is finished.")
++    with _runs_lock:
++        if any(key.startswith(_propagation_cancel_key(project_id, '', resolved_video_id)) and _active_run(key) for key in list(_runs)):
++            raise HTTPException(409, "Propagation is running. Stop it first.")
++        try:
++            with changing_numbers(project_id):
++                numbers = annotation_store.renumber(project_id, resolved_video_id)
++        except NumbersInUse as exc:
++            raise HTTPException(409, str(exc)) from exc
++        corrections = {key: known for key, known in _corrections.items() if key[:2] == (project_id, resolved_video_id)}
++        for key in corrections:
++            del _corrections[key]
++        for key, known in corrections.items():
++            if key[2] in numbers:  # a deleted object's number now belongs to another one
++                number = numbers[key[2]]
++                _corrections[(*key[:2], number, key[3])] = replace(known, annotation=known.annotation and {**known.annotation, 'object_id': number, 'track_id': number})
++        if payload.session_id in _unlinked:
++            _unlinked[payload.session_id] = {numbers[old] for old in _unlinked[payload.session_id] if old in numbers}
++    return {"moved": {old: new for old, new in numbers.items() if old != new}, "objects": list(annotation_store.object_records(project_id, resolved_video_id).values())}
  
  
  @router.post("/propagate/cancel")
@@ -683,8 +881,10 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 -    for result in frame["objects"]:
 -        path = mask_path(settings.projects_dir, project_id, result["object_id"], frame["frame_index"], video_id)
 +def _save_propagated_frame(project_id: str, frame_index: int, results: list[dict], object_ids: list[int], video_id: str | None) -> None:
++    files = annotation_store.mask_files(project_id, frame_index, video_id)
++
 +    def store(result: dict) -> dict:
-+        path = mask_path(settings.projects_dir, project_id, result["object_id"], frame_index, video_id)
++        path = files[int(result["object_id"])]
          save_mask_png(result["mask"], path)
 -        ann = _annotation(project_id, result, path, is_keyframe=False)
 -        annotations.append(ann)
@@ -693,7 +893,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 -    return {"frame_index": frame["frame_index"], "objects": objects}
 +        return _annotation(project_id, result, path, is_keyframe=False)
 +
-+    annotations = list(_savers.map(store, [result for result in results if int(result["object_id"]) in object_ids]))
++    annotations = list(_savers.map(store, [result for result in results if int(result["object_id"]) in object_ids and int(result["object_id"]) in files]))
 +    found = {int(ann["object_id"]) for ann in annotations}
 +    annotation_store.save_tracked_frame(project_id, frame_index, annotations, [o for o in object_ids if o not in found], video_id)
  
@@ -701,7 +901,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  def _merge_results_for_object(results: list[dict], object_id: int) -> dict:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/videos.py w1patched/backend/app/api/videos.py
 --- w1en_snapshot/app/api/videos.py	2026-12-27 08:10:09.150424361 +0000
-+++ w1patched/backend/app/api/videos.py	2026-12-27 15:59:33.653693346 +0000
++++ w1patched/backend/app/api/videos.py	2026-12-27 16:37:30.379808957 +0000
 @@ -1,5 +1,5 @@
  from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 -from fastapi.responses import FileResponse
@@ -763,7 +963,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/videos.py w1patched/back
      frame = annotation_store.frame_annotations(project_id, frame_index, resolved_video_id)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/classes.py w1patched/backend/app/classes.py
 --- w1en_snapshot/app/classes.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/classes.py	2026-12-27 15:59:33.653071835 +0000
++++ w1patched/backend/app/classes.py	2026-12-27 16:37:30.378890265 +0000
 @@ -0,0 +1,10 @@
 +"""label_ui_kit: the classes an object can have, in YOLO order (the position is the class id)."""
 +import os
@@ -777,7 +977,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/classes.py w1patched/backend
 +    return list(dict.fromkeys(name for name in names if name))
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/config.py w1patched/backend/app/config.py
 --- w1en_snapshot/app/config.py	2026-12-27 08:10:09.150433563 +0000
-+++ w1patched/backend/app/config.py	2026-12-27 15:59:33.654863341 +0000
++++ w1patched/backend/app/config.py	2026-12-27 16:37:30.380050919 +0000
 @@ -16,7 +16,10 @@
      sam_device: str
      sam_frame_cache_size: int = 8
@@ -802,16 +1002,18 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/config.py w1patched/backend/
          sam_device=os.getenv("SAM_DEVICE", os.getenv("SAM_CUDA_DEVICE", "cuda:0")),
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/app/main.py
 --- w1en_snapshot/app/main.py	2026-12-27 08:10:09.150442279 +0000
-+++ w1patched/backend/app/main.py	2026-12-27 15:59:33.654875722 +0000
-@@ -8,7 +8,8 @@
++++ w1patched/backend/app/main.py	2026-12-27 16:37:30.380061109 +0000
+@@ -8,8 +8,9 @@
  from fastapi.middleware.cors import CORSMiddleware
  from fastapi.staticfiles import StaticFiles
  
 -from app.api import annotations, auth, exports, projects, sam, videos
+-from app.api.deps import sam_service, account_store, video_service, export_jobs
 +from app.classes import yolo_classes
 +from app.api import annotations, auth, exports, podfs, projects, sam, videos
- from app.api.deps import sam_service, account_store, video_service, export_jobs
++from app.api.deps import sam_service, account_store, video_service, export_jobs, performance
  from app.config import get_settings
+ 
  
 @@ -61,7 +62,9 @@
          if request.method == "GET" and re.match(r"^/api/projects/[^/]+/frames/\d+$", path) and response.status_code == 200:
@@ -824,7 +1026,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/ap
      return response
  
  
-@@ -72,6 +75,7 @@
+@@ -72,13 +75,20 @@
  app.include_router(sam.router)
  app.include_router(annotations.router)
  app.include_router(exports.router)
@@ -832,7 +1034,20 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/ap
  
  
  
-@@ -89,6 +93,7 @@
++@app.on_event("startup")
++def start_monitor() -> None:
++    performance.start()
++
++
+ @app.on_event("shutdown")
+ def stop_export_workers() -> None:
+     export_jobs.shutdown()
+     sam_service.shutdown()
++    performance.stop()
+ 
+ 
+ @app.get("/api/health")
+@@ -89,6 +99,7 @@
          "sam_device": sam_service.device_name(),
          "sam_devices": sam_service.available_devices(),
          "sam_fallback_error": sam_service.fallback_error(),
@@ -840,7 +1055,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/ap
      }
  
  
-@@ -117,3 +122,20 @@
+@@ -117,3 +128,20 @@
          elif path.startswith(_prefix + "/"):
              scope = dict(scope, path=path[len(_prefix):], root_path=scope.get("root_path", "") + _prefix)
      await _inner(scope, receive, send)
@@ -863,7 +1078,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/ap
 +    _logging.getLogger("uvicorn.access").addFilter(_QuietPolls())
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/schemas/sam.py w1patched/backend/app/schemas/sam.py
 --- w1en_snapshot/app/schemas/sam.py	2026-12-27 08:10:09.150472968 +0000
-+++ w1patched/backend/app/schemas/sam.py	2026-12-27 15:59:33.655073646 +0000
++++ w1patched/backend/app/schemas/sam.py	2026-12-27 16:37:30.380294193 +0000
 @@ -17,6 +17,7 @@
      text: str | None = None
      box: list[float] | None = None
@@ -879,7 +1094,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/schemas/sam.py w1patched/bac
 +    redo: bool = False  # label_ui_kit: also re-track frames that already have a mask
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_database.py w1patched/backend/app/services/annotation_database.py
 --- w1en_snapshot/app/services/annotation_database.py	2026-12-27 08:10:09.150503211 +0000
-+++ w1patched/backend/app/services/annotation_database.py	2026-12-27 15:59:33.655745866 +0000
++++ w1patched/backend/app/services/annotation_database.py	2026-12-27 16:37:30.380444775 +0000
 @@ -29,6 +29,11 @@
                      data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else default
                      replace(db, data)
@@ -894,7 +1109,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_database
      finally:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py w1patched/backend/app/services/annotation_store.py
 --- w1en_snapshot/app/services/annotation_store.py	2026-12-27 08:10:09.150510236 +0000
-+++ w1patched/backend/app/services/annotation_store.py	2026-12-27 15:59:33.655842544 +0000
++++ w1patched/backend/app/services/annotation_store.py	2026-12-27 16:37:30.380525334 +0000
 @@ -6,12 +6,22 @@
  from threading import RLock
  
@@ -933,7 +1148,81 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
      def revision(self, project_id: str, video_id: str | None = None) -> tuple[int, int]:
          with self._database(project_id, video_id):
              pass
-@@ -116,14 +134,301 @@
+@@ -96,11 +114,73 @@
+                 'object_id': object_id, 'track_id': object_id,
+                 'category': category or f'object {object_id}', 'color': color_for_object(object_id),
+                 'visible': True, 'locked': False, 'created_frame': frame_index}
++            if not row:
++                taken = {self._folder(json.loads(data)) for (data,) in db.execute('SELECT data FROM objects')}
++                folder, copy = self._folder(obj), 1
++                while folder in taken:  # an object keeps its folder when it gets another number
++                    copy += 1
++                    folder = f'object_{object_id}_{copy}'
++                obj['folder'] = folder
+             if category:
+                 obj['category'] = category
+             db.execute('INSERT OR REPLACE INTO objects VALUES (?,?)', (object_id, database.dump(obj)))
+             return obj
+ 
++    def track_state(self, project_id: str, object_id: int, frame_index: int, video_id: str | None = None) -> tuple | None:
++        with self._database(project_id, video_id) as db:
++            return db.execute('SELECT state,origin FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index)).fetchone()
++
++    def restore_track_state(self, project_id: str, object_id: int, frame_index: int, state: tuple | None, video_id: str | None = None) -> None:
++        """A mask that was out of date when it was corrected is still out of date when it comes back."""
++        if state:
++            with self._database(project_id, video_id) as db:
++                db.execute('INSERT OR REPLACE INTO track_state VALUES (?,?,?,?)', (object_id, frame_index, *state))
++
++    # ---- label_ui_kit: closing gaps in the object numbers ----
++    @staticmethod
++    def _folder(obj: dict[str, Any]) -> str:
++        return obj.get('folder') or f"object_{obj['object_id']}"
++
++    def mask_files(self, project_id: str, frame_index: int, video_id: str | None = None) -> dict[int, Path]:
++        """Where the mask of each object on this frame is written."""
++        masks = video_dir(self.projects_dir, project_id, video_id) / 'masks'
++        return {int(k): masks / self._folder(obj) / f'{frame_index:06d}.png' for k, obj in self.object_records(project_id, video_id).items()}
++
++    @serialized
++    def renumber(self, project_id: str, video_id: str | None = None) -> dict[int, int]:
++        """Give the objects the numbers 1 to N, in the same order. Returns old -> new for every object.
++
++        One database transaction; mask files stay where they are, because each object remembers its folder."""
++        with self._database(project_id, video_id) as db:
++            db.execute('BEGIN IMMEDIATE')
++            records = {object_id: json.loads(data) for object_id, data in db.execute('SELECT id,data FROM objects ORDER BY id')}
++            numbers = {old: new for new, old in enumerate(records, 1)}
++            moved = {old: new for old, new in numbers.items() if old != new}
++            for table in ('keyframes', 'track_state', 'outside'):  # leftovers of deleted objects must not end up with another one
++                db.execute(f'DELETE FROM {table} WHERE object_id NOT IN (SELECT id FROM objects)')
++            for old, new in moved.items():  # ascending, so the new number is always free by now
++                obj = records[old]
++                changed = {**obj, 'object_id': new, 'track_id': new, 'folder': self._folder(obj)}
++                if obj.get('category') == f'object {old}':
++                    changed['category'] = f'object {new}'
++                if tuple(obj.get('color') or ()) == color_for_object(old):
++                    changed['color'] = color_for_object(new)
++                db.execute('UPDATE objects SET id=?, data=? WHERE id=?', (new, database.dump(changed), old))
++                for table in ('keyframes', 'track_state'):
++                    db.execute(f'UPDATE {table} SET object_id=? WHERE object_id=?', (new, old))
++                for table in ('frames', 'outside'):
++                    rows = [(new, database.dump({**json.loads(data), 'object_id': new, 'track_id': new}), frame, old)
++                            for frame, data in db.execute(f'SELECT frame,data FROM {table} WHERE object_id=?', (old,))]
++                    db.executemany(f'UPDATE {table} SET object_id=?, data=? WHERE frame=? AND object_id=?', rows)
++            prompts = [(prompt_id, json.loads(data)) for prompt_id, data in db.execute('SELECT id,data FROM prompts')]
++            for prompt_id, prompt in prompts:
++                old = prompt.get('object_id')
++                if old in moved:
++                    db.execute('UPDATE prompts SET data=? WHERE id=?', (database.dump({**prompt, 'object_id': moved[old]}), prompt_id))
++                elif old is not None and old not in records:
++                    db.execute('DELETE FROM prompts WHERE id=?', (prompt_id,))
++        return numbers
++
+     @serialized
+     def add_prompt(self, project_id: str, prompt: dict[str, Any], video_id: str | None = None) -> None:
+         with self._database(project_id, video_id) as db:
+@@ -116,14 +196,301 @@
              db.execute('BEGIN IMMEDIATE')
              for annotation in annotations:
                  object_id = int(annotation['object_id'])
@@ -1235,7 +1524,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
      @serialized
      def update_frame_object(self, project_id: str, frame_index: int, object_id: int, patch: dict[str, Any], video_id: str | None = None) -> dict[str, Any]:
          with self._database(project_id, video_id) as db:
-@@ -154,6 +459,7 @@
+@@ -154,6 +521,7 @@
              if keyframe["frame_index"] != frame_index or keyframe["object_id"] != object_id
          ]
          self.save(project_id, data, video_id)
@@ -1243,7 +1532,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
          self._delete_mask_file(project_id, annotation)
          return True
  
-@@ -170,6 +476,7 @@
+@@ -170,6 +538,7 @@
          data["keyframes"] = [k for k in data.get("keyframes", []) if k["object_id"] != object_id]
          data["prompts"] = [p for p in data.get("prompts", []) if p.get("object_id") != object_id]
          self.save(project_id, data, video_id)
@@ -1251,7 +1540,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
          return True
  
      @serialized
-@@ -246,6 +553,10 @@
+@@ -246,6 +615,10 @@
  
          deleted_object_ids = self._drop_unreferenced_objects(data)
          self.save(project_id, data, video_id)
@@ -1262,7 +1551,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
          for annotation in deleted_annotations:
              self._delete_mask_file(project_id, annotation)
          return {
-@@ -293,6 +604,7 @@
+@@ -293,6 +666,7 @@
          data["keyframes"] = [k for k in data.get("keyframes", []) if k["object_id"] != object_id]
          data["prompts"] = [p for p in data.get("prompts", []) if p.get("object_id") != object_id]
          self.save(project_id, data, video_id)
@@ -1272,7 +1561,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
  
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_jobs.py w1patched/backend/app/services/export_jobs.py
 --- w1en_snapshot/app/services/export_jobs.py	2026-12-27 08:10:09.150521143 +0000
-+++ w1patched/backend/app/services/export_jobs.py	2026-12-27 15:59:33.655940956 +0000
++++ w1patched/backend/app/services/export_jobs.py	2026-12-27 16:37:30.380659446 +0000
 @@ -13,7 +13,7 @@
  
  from app.utils.project_registry import project_root
@@ -1322,9 +1611,21 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_jobs.py w1pa
              if len(self._jobs) >= 200:
                  for old_id, (_, old_path) in list(self._jobs.items()):
                      if not old_path.exists() or json.loads(old_path.read_text(encoding='utf-8'))['status'] in TERMINAL:
+@@ -131,6 +131,11 @@
+                 self._processes.pop(job_id, None)
+             spec.unlink(missing_ok=True)
+ 
++    def active(self, project_id: str) -> bool:
++        with self._lock:
++            return any(job_id in self._processes or (path.exists() and json.loads(path.read_text(encoding='utf-8'))['status'] not in TERMINAL)
++                       for job_id, (owner, path) in self._jobs.items() if owner == project_id)
++
+     @contextmanager
+     def project_deletion(self, project_id: str):
+         with self._lock:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_service.py w1patched/backend/app/services/export_service.py
 --- w1en_snapshot/app/services/export_service.py	2026-12-27 08:10:09.150529327 +0000
-+++ w1patched/backend/app/services/export_service.py	2026-12-27 15:59:33.656121374 +0000
++++ w1patched/backend/app/services/export_service.py	2026-12-27 16:37:30.380735381 +0000
 @@ -56,7 +56,7 @@
                          pass
                      stat = (base / 'annotations.sqlite3').stat()
@@ -1334,7 +1635,51 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_service.py w
                  cache = root / 'exports' / f'{export_format}-{fingerprint}.zip'
                  if cache.exists():
                      self._report(99, 'Reusing existing export')
-@@ -178,13 +178,16 @@
+@@ -96,11 +96,11 @@
+             return out
+         if export_format == 'mask_png':
+             self._report(3, 'Counting mask files')
+-            masks = list((base / 'masks').rglob('*.png'))
++            masks = self._mask_files(root, base, self._data(root, base))
+             out = out_dir / 'mask_png.zip'
+             with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+-                for index, mask in enumerate(masks):
+-                    archive.write(mask, mask.relative_to(root).as_posix(), compress_type=zipfile.ZIP_STORED)
++                for index, (mask, name) in enumerate(masks):
++                    archive.write(mask, f'{base.relative_to(root).as_posix()}/{name}' if base != root else name, compress_type=zipfile.ZIP_STORED)
+                     self._report(5 + 90 * (index + 1) / len(masks), f'Packing mask {index + 1}/{len(masks)}')
+             return out
+         if export_format == 'coco_video_json':
+@@ -146,9 +146,9 @@
+                 archive.writestr(f'{prefix}/coco_video.json', json.dumps({'videos': [record], 'annotations': annotations}, ensure_ascii=False, indent=2))
+                 for annotation in annotations:
+                     merged_annotations.append({**annotation, 'id': len(merged_annotations) + 1})
+-                masks = list((base / 'masks').rglob('*.png'))
+-                for mask_index, mask in enumerate(masks):
+-                    archive.write(mask, f'{prefix}/{mask.relative_to(base).as_posix()}', compress_type=zipfile.ZIP_STORED)
++                masks = self._mask_files(root, base, data)
++                for mask_index, (mask, name) in enumerate(masks):
++                    archive.write(mask, f'{prefix}/{name}', compress_type=zipfile.ZIP_STORED)
+                     self._report(middle + (high - middle) * (mask_index + 1) / len(masks),
+                                  f'video {index + 1}/{len(videos)}: packing mask {mask_index + 1}/{len(masks)}')
+                 summary.append({'video_id': video.get('video_id'), 'name': video.get('name'),
+@@ -159,6 +159,15 @@
+         self._report(95, 'All videos packed')
+         return out
+ 
++    @staticmethod
++    def _mask_files(root: Path, base: Path, data: dict) -> list[tuple[Path, str]]:
++        """Masks in use and their names in an archive. Files on disk may belong to frames an object was taken off, and
++        their folder keeps the number the object had first."""
++        files = [(root / annotation['mask_path'], f'masks/object_{object_id}/{int(frame):06d}.png')
++                 for frame, content in data.get('frames', {}).items() for object_id, annotation in content.get('objects', {}).items()
++                 if annotation.get('mask_path')]
++        return [(path, name) for path, name in files if path.is_file()]
++
+     def _coco_video_record(self, video: dict) -> dict:
+         video_id = video.get("video_id") or "legacy"
+         return {
+@@ -178,13 +187,16 @@
          total = sum(len(frame.get('objects', {})) for frame in data.get('frames', {}).values())
          annotations = []
          video_id = video.get('video_id') or 'legacy'
@@ -1354,7 +1699,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_service.py w
          return annotations
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_worker.py w1patched/backend/app/services/export_worker.py
 --- w1en_snapshot/app/services/export_worker.py	2026-12-27 08:10:09.150536837 +0000
-+++ w1patched/backend/app/services/export_worker.py	2026-12-27 15:59:33.656192038 +0000
++++ w1patched/backend/app/services/export_worker.py	2026-12-27 16:37:30.380824348 +0000
 @@ -29,11 +29,17 @@
      try:
          projects_dir = Path(spec['projects_dir'])
@@ -1376,7 +1721,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_worker.py w1
      write_status(path, status)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/frame_loader.py w1patched/backend/app/services/frame_loader.py
 --- w1en_snapshot/app/services/frame_loader.py	2026-12-27 08:10:09.150542537 +0000
-+++ w1patched/backend/app/services/frame_loader.py	2026-12-27 15:59:33.656281865 +0000
++++ w1patched/backend/app/services/frame_loader.py	2026-12-27 16:37:30.380950864 +0000
 @@ -15,17 +15,25 @@
                              key=lambda p: int(p.stem))
          if not self.paths:
@@ -1446,9 +1791,238 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/frame_loader.py w1p
      """Adapt the checked-in SAM loaders without replacing official init_state.
  
      The caller must serialize model operations while module loader references
+diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/performance.py w1patched/backend/app/services/performance.py
+--- w1en_snapshot/app/services/performance.py	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/backend/app/services/performance.py	2026-12-27 16:37:30.382081552 +0000
+@@ -0,0 +1,225 @@
++"""label_ui_kit: how fast propagation runs and how much memory the GPU and the pod use.
++
++One thread measures every 5 s while something is tracked and once a minute otherwise. Each measurement is a line in
++performance.csv in the labels folder, on disk before the next one starts, so the last lines before a crash are there.
++scripts/performance.py sums the file up. Standard library only; it must never disturb the labeler."""
++import csv
++import logging
++import os
++import subprocess
++import sys
++import threading
++import time
++from collections import deque
++from datetime import datetime
++from pathlib import Path
++from typing import Any, Callable
++
++logger = logging.getLogger(__name__)
++
++RUN_SECONDS, IDLE_SECONDS, PRINT_SECONDS = 5, 60, 30
++MAX_BYTES = 5_000_000  # then the file starts over; the one before is kept as performance.old.csv
++GB = 2 ** 30
++MEMORY = ('gpu_used_gb', 'gpu_total_gb', 'gpu_sam_gb', 'gpu_busy_pct', 'ram_used_gb', 'ram_limit_gb', 'ram_labeler_gb')
++FIELDS = ('time', 'event', 'clip', 'objects', 'frames', 'frames_planned', 'seconds', 'fps', 'fps_now', 'saving_pct', *MEMORY, 'note')
++
++
++def gpu_memory() -> dict[str, float]:
++    out: dict[str, float] = {}
++    try:
++        text = subprocess.run(['nvidia-smi', '--query-gpu=memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits'],
++                              capture_output=True, text=True, timeout=5, check=True).stdout
++        rows = [[_number(value) for value in line.split(',')] for line in text.splitlines()]
++        used, total, busy = max((row for row in rows if len(row) == 3 and row[0] is not None and row[1]), key=lambda row: row[0])
++        out = {'gpu_used_gb': used / 1024, 'gpu_total_gb': total / 1024}
++        if busy is not None:
++            out['gpu_busy_pct'] = busy
++    except (OSError, ValueError, subprocess.SubprocessError):
++        pass
++    torch = sys.modules.get('torch')  # without a GPU pool SAM runs in this process
++    try:
++        if torch is not None and torch.cuda.is_initialized():
++            out['gpu_sam_gb'] = torch.cuda.memory_reserved() / GB
++            if 'gpu_used_gb' not in out:
++                free, total = torch.cuda.mem_get_info()
++                out.update(gpu_used_gb=(total - free) / GB, gpu_total_gb=total / GB)
++    except Exception:
++        logger.debug('no GPU numbers from torch', exc_info=True)
++    return out
++
++
++def ram() -> dict[str, float]:
++    """RAM that cannot be given back: file cache is left out, because it makes way by itself."""
++    out: dict[str, float] = {}
++    for stat, limit, names in (('/sys/fs/cgroup/memory.stat', '/sys/fs/cgroup/memory.max', ('anon', 'shmem')),
++                               ('/sys/fs/cgroup/memory/memory.stat', '/sys/fs/cgroup/memory/memory.limit_in_bytes', ('total_rss', 'total_shmem'))):
++        try:
++            values = dict(line.split() for line in Path(stat).read_text().splitlines())
++            out['ram_used_gb'] = sum(int(values.get(name, 0)) for name in names) / GB
++        except (OSError, ValueError):
++            continue
++        try:
++            out['ram_limit_gb'] = int(Path(limit).read_text()) / GB
++        except (OSError, ValueError):  # "max": no limit
++            pass
++        break
++    try:
++        machine = {line.split(':')[0]: int(line.split()[1]) / 2 ** 20 for line in Path('/proc/meminfo').read_text().splitlines()}
++        out.setdefault('ram_used_gb', machine['MemTotal'] - machine['MemAvailable'])
++        out['ram_limit_gb'] = min(out.get('ram_limit_gb', machine['MemTotal']), machine['MemTotal'])
++    except (OSError, ValueError, KeyError, IndexError):
++        pass
++    out['ram_labeler_gb'] = _own_ram()
++    return out
++
++
++def _own_ram() -> float:
++    """This process and everything it started."""
++    parents, sizes = {}, {}
++    for entry in Path('/proc').glob('[0-9]*/status'):
++        try:
++            values = dict(line.split(':', 1) for line in entry.read_text().splitlines() if ':' in line)
++            pid = int(values['Pid'])
++            parents[pid] = int(values['PPid'])
++            sizes[pid] = sum(int(values.get(name, '0').split()[0]) for name in ('RssAnon', 'RssShmem')) / 2 ** 20
++        except (OSError, ValueError, KeyError):
++            continue
++    ours = {os.getpid()}
++    while more := {pid for pid, parent in parents.items() if parent in ours} - ours:
++        ours |= more
++    return sum(sizes.get(pid, 0) for pid in ours)
++
++
++def _number(text: str) -> float | None:
++    try:
++        return float(text)
++    except ValueError:  # "[N/A]", on part of a GPU
++        return None
++
++
++class Run:
++    """One propagation being measured."""
++
++    def __init__(self, clip: str, objects: int, planned: int, report: Callable[[dict], None]):
++        self.clip, self.objects, self.planned, self.report = clip, objects, planned, report
++        self.began = time.monotonic()
++        self.times: deque[float] = deque([self.began], maxlen=100)
++        self.frames, self.saving, self.peak = 0, 0.0, {}
++
++    def frame(self, saving: float) -> None:
++        self.frames += 1
++        self.saving += saving
++        self.times.append(time.monotonic())
++
++    def speed(self) -> dict[str, Any]:
++        now, times = time.monotonic(), list(self.times)
++        recent = [t for t in times if now - t <= 10]
++        since = recent[0] if len(recent) == len(times) or len(recent) > 1 else now - 10
++        seconds = max(now - self.began, 1e-3)
++        return {'clip': self.clip, 'objects': self.objects, 'frames': self.frames, 'frames_planned': self.planned, 'seconds': seconds,
++                'fps': self.frames / seconds, 'fps_now': (len(recent) - 1) / max(now - since, 1e-3) if len(recent) > 1 else 0.0,
++                'saving_pct': 100 * self.saving / seconds}
++
++    def seen(self, memory: dict[str, float]) -> None:
++        for name, value in memory.items():
++            self.peak[name] = max(value, self.peak.get(name, value))
++
++
++class PerformanceMonitor:
++    def __init__(self, path: Path):
++        self.path = path
++        self._runs: list[Run] = []
++        self._lock = threading.Lock()
++        self._writing = threading.Lock()
++        self._wake = threading.Event()
++        self._stopping = False
++        self._thread: threading.Thread | None = None
++        self._printed = 0.0
++
++    def start(self) -> None:
++        if self._thread:
++            return
++        self._thread = threading.Thread(target=self._loop, name='performance', daemon=True)
++        self._thread.start()
++
++    def stop(self) -> None:
++        self._stopping = True
++        self._wake.set()
++        if self._thread:
++            self._thread.join(6)
++            self._write({'event': 'stop'})
++
++    def begin(self, clip: str, objects: int, planned: int, report: Callable[[dict], None]) -> Run:
++        run = Run(clip, objects, planned, report)
++        with self._lock:
++            self._runs.append(run)
++        self._wake.set()
++        return run
++
++    def end(self, run: Run, note: str) -> dict[str, Any]:
++        """Take a last measurement; the memory numbers are the highest of the run."""
++        with self._lock:
++            if run in self._runs:
++                self._runs.remove(run)
++        try:
++            speed = run.speed()
++            run.seen({**gpu_memory(), **ram()})
++            row = {**speed, **run.peak}
++            self._write({'event': 'done', 'note': note, **row})
++            self._print('propagation ended', row)
++            return row
++        except Exception:
++            logger.warning('performance not recorded', exc_info=True)
++            return {}
++
++    def _loop(self) -> None:
++        self._measure('start')
++        while not self._stopping:
++            with self._lock:
++                busy = bool(self._runs)
++            self._wake.wait(RUN_SECONDS if busy else IDLE_SECONDS)
++            self._wake.clear()
++            if not self._stopping:
++                self._measure('idle')
++
++    def _measure(self, event: str) -> None:
++        try:
++            memory = {**gpu_memory(), **ram()}
++            with self._lock:
++                runs = list(self._runs)
++            if not runs or event == 'start':
++                self._write({'event': event, **memory})
++            for run in runs:
++                run.seen(memory)
++                row = {**run.speed(), **memory}
++                self._write({'event': 'running', **row})
++                run.report(row)
++                if time.monotonic() - self._printed >= PRINT_SECONDS:
++                    self._printed = time.monotonic()
++                    self._print('propagation', row)
++        except Exception:
++            logger.warning('performance not recorded', exc_info=True)
++
++    @staticmethod
++    def _print(what: str, row: dict) -> None:
++        value = lambda name: f'{row[name]:.1f}' if name in row else '?'
++        print(f"[performance] {what}: {row['frames']}/{row['frames_planned']} frames, {row['objects']} objects, {row['fps']:.1f} fps"
++              f" | GPU {value('gpu_used_gb')} of {value('gpu_total_gb')} GB | RAM {value('ram_used_gb')} of {value('ram_limit_gb')} GB"
++              f" (labeler {value('ram_labeler_gb')})", flush=True)
++
++    def _write(self, row: dict) -> None:
++        with self._writing:
++            try:
++                if self.path.exists() and self.path.stat().st_size > MAX_BYTES:
++                    self.path.replace(self.path.with_suffix('.old.csv'))
++                fresh = not self.path.exists()
++                with self.path.open('a', newline='', encoding='utf-8') as file:
++                    writer = csv.DictWriter(file, FIELDS, extrasaction='ignore')
++                    if fresh:
++                        writer.writeheader()
++                    writer.writerow({'time': datetime.now().astimezone().isoformat(timespec='seconds'),
++                                     **{k: round(v, 2) if isinstance(v, float) else v for k, v in row.items()}})
++                    file.flush()
++                    os.fsync(file.fileno())
++            except OSError:
++                logger.warning('cannot write %s', self.path, exc_info=True)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1patched/backend/app/services/pod_import.py
 --- w1en_snapshot/app/services/pod_import.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/pod_import.py	2026-12-27 15:59:33.656402431 +0000
++++ w1patched/backend/app/services/pod_import.py	2026-12-27 16:37:30.381069791 +0000
 @@ -0,0 +1,391 @@
 +"""label_ui_kit: add videos that already live on the pod filesystem (no browser upload).
 +
@@ -1843,7 +2417,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1pat
 +    return video
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/propagation_plan.py w1patched/backend/app/services/propagation_plan.py
 --- w1en_snapshot/app/services/propagation_plan.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/propagation_plan.py	2026-12-27 15:59:33.656567360 +0000
++++ w1patched/backend/app/services/propagation_plan.py	2026-12-27 16:37:30.381238007 +0000
 @@ -0,0 +1,91 @@
 +"""label_ui_kit: work out which frames of which objects still need propagating.
 +
@@ -1938,7 +2512,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/propagation_plan.py
 +    return groups
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/run_import.py w1patched/backend/app/services/run_import.py
 --- w1en_snapshot/app/services/run_import.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/run_import.py	2026-12-27 15:59:33.657027635 +0000
++++ w1patched/backend/app/services/run_import.py	2026-12-27 16:37:30.381980597 +0000
 @@ -0,0 +1,170 @@
 +"""Import a pipeline run (``pipeline/sam31_video.py`` output) into a labeler video as pseudo-labels.
 +
@@ -1960,7 +2534,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/run_import.py w1pat
 +
 +from app.services.annotation_store import AnnotationStore
 +from app.utils.mask import area_from_mask, bbox_from_mask, polygons_from_mask, save_mask_png
-+from app.utils.paths import mask_path, project_dir, rel_to_project
++from app.utils.paths import project_dir, rel_to_project
 +from app.utils.rle import decode_rle
 +
 +SOURCE = "sam31_pseudo"
@@ -2091,7 +2665,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/run_import.py w1pat
 +                store.ensure_object(project_id, id_map[key], name, frame, video_id)
 +                result.objects[key] = {"object_id": id_map[key], "category": name, "frames": 0}
 +            oid = id_map[key]
-+            path = mask_path(projects_dir, project_id, oid, frame, video_id)
++            path = store.mask_files(project_id, frame, video_id)[oid]
 +            save_mask_png(mask, path)
 +            annotations.append({
 +                "object_id": oid, "track_id": oid, "frame_index": frame,
@@ -2112,7 +2686,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/run_import.py w1pat
 +    return result
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_pool.py w1patched/backend/app/services/sam_pool.py
 --- w1en_snapshot/app/services/sam_pool.py	2026-12-27 08:10:09.150571146 +0000
-+++ w1patched/backend/app/services/sam_pool.py	2026-12-27 15:59:33.656650359 +0000
++++ w1patched/backend/app/services/sam_pool.py	2026-12-27 16:37:30.381252508 +0000
 @@ -371,6 +371,13 @@
              return self._rpc(lease, 'propagate_in_video', project_id, lease.native_id, object_ids,
                               start_frame, end_frame, direction, video_id, on_frame=on_frame, should_cancel=should_cancel)
@@ -2129,7 +2703,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_pool.py w1patch
              return super().remove_object(project_id, session_id, object_id)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1patched/backend/app/services/sam_service.py
 --- w1en_snapshot/app/services/sam_service.py	2026-12-27 08:10:09.150582212 +0000
-+++ w1patched/backend/app/services/sam_service.py	2026-12-27 15:59:33.656694251 +0000
++++ w1patched/backend/app/services/sam_service.py	2026-12-27 16:37:30.381439038 +0000
 @@ -15,8 +15,10 @@
  
  from app.config import Settings
@@ -2666,7 +3240,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
              raise FileNotFoundError(image_path)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_state.py w1patched/backend/app/services/sam_state.py
 --- w1en_snapshot/app/services/sam_state.py	2026-12-27 08:10:09.150597089 +0000
-+++ w1patched/backend/app/services/sam_state.py	2026-12-27 15:59:33.656794184 +0000
++++ w1patched/backend/app/services/sam_state.py	2026-12-27 16:37:30.381535994 +0000
 @@ -82,3 +82,36 @@
      get_state._vsl_mux_device_guard = True
      controller.get_state = get_state
@@ -2706,7 +3280,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_state.py w1patc
 +    return done
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_tracker.py w1patched/backend/app/services/sam_tracker.py
 --- w1en_snapshot/app/services/sam_tracker.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/sam_tracker.py	2026-12-27 15:59:33.657150712 +0000
++++ w1patched/backend/app/services/sam_tracker.py	2026-12-27 16:37:30.382066789 +0000
 @@ -0,0 +1,127 @@
 +"""label_ui_kit: click segmentation and propagation on the SAM 3.1 multiplex model, driven by masks instead of a session.
 +
@@ -2837,7 +3411,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_tracker.py w1pa
 +    return keep[parts]
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_worker.py w1patched/backend/app/services/sam_worker.py
 --- w1en_snapshot/app/services/sam_worker.py	2026-12-27 08:10:09.150602708 +0000
-+++ w1patched/backend/app/services/sam_worker.py	2026-12-27 15:59:33.656811598 +0000
++++ w1patched/backend/app/services/sam_worker.py	2026-12-27 16:37:30.381665949 +0000
 @@ -52,11 +52,11 @@
              was_cancelled = False
              try:
@@ -2854,7 +3428,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_worker.py w1pat
                  if service.backend_name() == 'mock':
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_service.py w1patched/backend/app/services/video_service.py
 --- w1en_snapshot/app/services/video_service.py	2026-12-27 08:10:09.150609347 +0000
-+++ w1patched/backend/app/services/video_service.py	2026-12-27 15:59:33.656887805 +0000
++++ w1patched/backend/app/services/video_service.py	2026-12-27 16:37:30.381754286 +0000
 @@ -90,7 +90,8 @@
          path = self.project_json_path(project_id)
          if not path.exists():
@@ -2915,7 +3489,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_service.py w1
              self._apply_active_video(project, video)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_source.py w1patched/backend/app/services/video_source.py
 --- w1en_snapshot/app/services/video_source.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/video_source.py	2026-12-27 15:59:33.656949313 +0000
++++ w1patched/backend/app/services/video_source.py	2026-12-27 16:37:30.381772668 +0000
 @@ -0,0 +1,173 @@
 +"""label_ui_kit: read video frames on demand with torchcodec instead of storing every frame as a JPEG.
 +
@@ -3092,7 +3666,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_source.py w1p
 +        return False
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/yolo_export.py w1patched/backend/app/services/yolo_export.py
 --- w1en_snapshot/app/services/yolo_export.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/yolo_export.py	2026-12-27 15:59:33.657012475 +0000
++++ w1patched/backend/app/services/yolo_export.py	2026-12-27 16:37:30.381910393 +0000
 @@ -0,0 +1,152 @@
 +"""label_ui_kit: export every clip marked Done as one YOLO detection dataset, in a folder on the pod.
 +
@@ -3248,7 +3822,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/yolo_export.py w1pa
 +    return decode
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/utils/mask.py w1patched/backend/app/utils/mask.py
 --- w1en_snapshot/app/utils/mask.py	2026-12-27 08:10:09.150674910 +0000
-+++ w1patched/backend/app/utils/mask.py	2026-12-27 15:59:33.660267129 +0000
++++ w1patched/backend/app/utils/mask.py	2026-12-27 16:37:30.382309533 +0000
 @@ -10,7 +10,7 @@
  def save_mask_png(mask: np.ndarray, path: Path) -> None:
      path.parent.mkdir(parents=True, exist_ok=True)
@@ -3310,7 +3884,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/utils/mask.py w1patched/back
      for mask, color_rgb, bbox in masks:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/utils/rle.py w1patched/backend/app/utils/rle.py
 --- w1en_snapshot/app/utils/rle.py	2026-12-27 08:10:09.150696807 +0000
-+++ w1patched/backend/app/utils/rle.py	2026-12-27 15:59:33.660460246 +0000
++++ w1patched/backend/app/utils/rle.py	2026-12-27 16:37:30.382550968 +0000
 @@ -12,3 +12,39 @@
          if pixels[0]:
              counts.insert(0, 0)

@@ -211,9 +211,9 @@ def delete_object(
             forget_prompts(session_id, object_id)
         except Exception as exc:
             sam_warning = str(exc)
-    annotation_store.delete_object(project_id, object_id, video_id)
     resolved_video_id = video_service.active_video_id(project_id, video_id)
-    root = project_dir(settings.projects_dir, project_id)
-    base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
-    shutil.rmtree(base / "masks" / f"object_{object_id}", ignore_errors=True)
+    mask_file = annotation_store.mask_files(project_id, 0, resolved_video_id).get(object_id)
+    annotation_store.delete_object(project_id, object_id, resolved_video_id)
+    if mask_file:
+        shutil.rmtree(mask_file.parent, ignore_errors=True)
     return {"ok": True, "sam_removed": sam_removed, "sam_warning": sam_warning}

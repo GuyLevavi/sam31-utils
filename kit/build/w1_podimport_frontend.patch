@@ -1,7 +1,7 @@
 diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
 --- w1en_snapshot/src/App.tsx	2026-12-27 08:10:09.151817506 +0000
-+++ w1patched/frontend/src/App.tsx	2026-12-27 15:59:33.647233581 +0000
-@@ -1,34 +1,131 @@
++++ w1patched/frontend/src/App.tsx	2026-12-27 16:37:30.372312990 +0000
+@@ -1,34 +1,133 @@
  import AccountGate from "./components/AccountGate";
  import AnnotationPanel from "./components/AnnotationPanel";
 -import { useEffect } from "react";
@@ -24,6 +24,7 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
 +import { toggleAbsent, toggleEnd, toggleStart } from "./store/absentStore";
 +import { cancelSkip, toggleSkip } from "./store/skipStore";
  import { useProjectStore } from "./store/projectStore";
++import { usePropagationStore } from "./store/propagationStore";
 +import { useTrackStore } from "./store/trackStore";
 +import { updateObject } from "./api/project";
 +import { say } from "./utils/say";
@@ -56,6 +57,12 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
 +        if (event.key === "Escape" || event.key === "?") { event.preventDefault(); setHelp(undefined); }
 +        return;
 +      }
++      if (usePropagationStore.getState().renumbering) { event.preventDefault(); return; }
++      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
++        event.preventDefault();  // also with a field in focus: the browser would leave the page
++        if (!document.querySelector("[data-project-management], .account-modal")) jumpToKeyframe(event.key === "ArrowLeft" ? -1 : 1);
++        return;
++      }
        if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
 +      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
 +        const tool = useAnnotationStore.getState().tool;  // the outline and polygon tools undo their own steps
@@ -82,12 +89,7 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
 +        state.setFrameIndex(last);
 +      } else if (event.key === "[" || event.key === "]") {
 +        event.preventDefault();
-+        const selected = useProjectStore.getState().selectedObjectId;
-+        const frames = selected === undefined ? state.annotatedFrames : useTrackStore.getState().tracks[selected]?.keys ?? [];
-+        const target = event.key === "["
-+          ? [...frames].reverse().find(frame => frame < state.frameIndex)
-+          : frames.find(frame => frame > state.frameIndex);
-+        if (target !== undefined) state.setFrameIndex(Math.min(last, target));
++        jumpToKeyframe(event.key === "[" ? -1 : 1);
 +      } else if (event.key === "Enter") {
 +        if (event.target instanceof HTMLButtonElement) return;
 +        event.preventDefault();
@@ -143,7 +145,7 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
        } else if (event.code === "Space") {
          event.preventDefault();
          state.togglePlaying();
-@@ -37,10 +134,10 @@
+@@ -37,10 +136,10 @@
          state.setTool("box");
        } else if (key === "w") {
          event.preventDefault();
@@ -157,7 +159,7 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
        } else if (key === "v") {
          event.preventDefault();
          state.setTool("view");
-@@ -58,24 +155,52 @@
+@@ -58,24 +157,62 @@
  
    return (
      <div className="app-shell">
@@ -189,6 +191,16 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
    );
  }
  
++/** Go to the next or previous frame where the selected object was clicked on, drawn or found; with none selected, to any frame with masks. */
++function jumpToKeyframe(direction: -1 | 1) {
++  const { frameIndex, annotatedFrames, setFrameIndex } = useAnnotationStore.getState();
++  const selected = useProjectStore.getState().selectedObjectId;
++  const frames = selected === undefined ? annotatedFrames : useTrackStore.getState().tracks[selected]?.keys ?? [];
++  const target = direction < 0 ? [...frames].reverse().find(frame => frame < frameIndex) : frames.find(frame => frame > frameIndex);
++  if (target !== undefined) setFrameIndex(target);
++  else if (selected !== undefined) say(`#${selected} has no clicked frame ${direction < 0 ? "before" : "after"} this one.`);
++}
++
 +const DIGIT_GAP = 800;  // ms between digits of one object number
 +let typed = { digits: "", at: 0 };
 +
@@ -224,7 +236,7 @@ diff -ruN w1en_snapshot/src/App.tsx w1patched/frontend/src/App.tsx
  }
 diff -ruN w1en_snapshot/src/api/annotation.ts w1patched/frontend/src/api/annotation.ts
 --- w1en_snapshot/src/api/annotation.ts	2026-12-27 08:10:09.151844854 +0000
-+++ w1patched/frontend/src/api/annotation.ts	2026-12-27 15:59:33.647379410 +0000
++++ w1patched/frontend/src/api/annotation.ts	2026-12-27 16:37:30.372421561 +0000
 @@ -4,10 +4,12 @@
  const MAX_CACHED_FRAME_ANNOTATIONS = 240;
  const frameAnnotationCache = new Map<string, { annotation: FrameAnnotation; lastUsed: number }>();
@@ -309,7 +321,7 @@ diff -ruN w1en_snapshot/src/api/annotation.ts w1patched/frontend/src/api/annotat
    invalidateFrameAnnotations(projectId, frameIndex, videoId);
 diff -ruN w1en_snapshot/src/api/export.ts w1patched/frontend/src/api/export.ts
 --- w1en_snapshot/src/api/export.ts	2026-12-27 08:10:09.151867432 +0000
-+++ w1patched/frontend/src/api/export.ts	2026-12-27 15:59:33.647637127 +0000
++++ w1patched/frontend/src/api/export.ts	2026-12-27 16:37:30.372807485 +0000
 @@ -8,12 +8,12 @@
    status: "queued" | "running" | "completed" | "failed" | "cancelled";
    progress: number;
@@ -328,7 +340,7 @@ diff -ruN w1en_snapshot/src/api/export.ts w1patched/frontend/src/api/export.ts
  
 diff -ruN w1en_snapshot/src/api/health.ts w1patched/frontend/src/api/health.ts
 --- w1en_snapshot/src/api/health.ts	2026-12-27 08:10:09.151878684 +0000
-+++ w1patched/frontend/src/api/health.ts	2026-12-27 15:59:33.647797533 +0000
++++ w1patched/frontend/src/api/health.ts	2026-12-27 16:37:30.373013526 +0000
 @@ -8,6 +8,7 @@
      sam_device: string;
      sam_devices: SamDevice[];
@@ -339,7 +351,7 @@ diff -ruN w1en_snapshot/src/api/health.ts w1patched/frontend/src/api/health.ts
  
 diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
 --- w1en_snapshot/src/api/project.ts	2026-12-27 08:10:09.151884333 +0000
-+++ w1patched/frontend/src/api/project.ts	2026-12-27 15:59:33.647907098 +0000
++++ w1patched/frontend/src/api/project.ts	2026-12-27 16:37:30.373117825 +0000
 @@ -65,6 +65,12 @@
    return data as { ok: boolean; object_id: number; session_id: string };
  }
@@ -415,8 +427,27 @@ diff -ruN w1en_snapshot/src/api/project.ts w1patched/frontend/src/api/project.ts
 +}
 diff -ruN w1en_snapshot/src/api/sam.ts w1patched/frontend/src/api/sam.ts
 --- w1en_snapshot/src/api/sam.ts	2026-12-27 08:10:09.151891142 +0000
-+++ w1patched/frontend/src/api/sam.ts	2026-12-27 15:59:33.647984324 +0000
-@@ -57,89 +57,62 @@
++++ w1patched/frontend/src/api/sam.ts	2026-12-27 16:37:30.373223953 +0000
+@@ -1,5 +1,6 @@
+ import axios from "axios";
+ import type { SegmentPayload } from "../types/sam";
++import type { normalizeObject } from "../utils/project";
+ import { api } from "./client";
+ 
+ export async function startSession(projectId: string, videoId?: string) {
+@@ -27,6 +28,11 @@
+   return data as { ok: boolean; session_id: string };
+ }
+ 
++export async function renumberObjects(projectId: string, sessionId?: string, videoId?: string) {
++  const { data } = await api.post(`/projects/${projectId}/sam/renumber`, { session_id: sessionId ?? "" }, { params: videoId ? { video_id: videoId } : undefined });
++  return data as { moved: Record<number, number>; objects: Parameters<typeof normalizeObject>[0][] };
++}
++
+ export async function switchBackend(backend: string) {
+   const { data } = await api.post("/sam/backend", { backend });
+   return data as BackendSwitchResult;
+@@ -57,89 +63,67 @@
  export async function propagate(
    projectId: string,
    payload: Record<string, unknown>,
@@ -424,8 +455,8 @@ diff -ruN w1en_snapshot/src/api/sam.ts w1patched/frontend/src/api/sam.ts
 -  options?: { onFrame?: (frame: PropagatedFrame) => void; signal?: AbortSignal }
 -) {
 +  videoId: string | undefined,
-+  options: { onPlan: (plan: PropagatePlan) => void; onFrame: (frameIndex: number) => void; signal: AbortSignal }
-+): Promise<{ cancelled: boolean }> {
++  options: { onPlan: (plan: PropagatePlan) => void; onFrame: (frameIndex: number) => void; onSpeed: (speed: Speed) => void; signal: AbortSignal }
++): Promise<{ cancelled: boolean; speed?: Speed }> {
    const params = videoId ? `?video_id=${encodeURIComponent(videoId)}` : "";
    const response = await fetch(`api/projects/${projectId}/sam/propagate${params}`, {
      method: "POST",
@@ -437,15 +468,15 @@ diff -ruN w1en_snapshot/src/api/sam.ts w1patched/frontend/src/api/sam.ts
 -  if (!response.ok) {
 -    const errorText = await response.text();
 -    throw new Error(errorText || response.statusText);
+-  }
+-  if (!response.body) {
+-    return response.json();
 +  if (!response.ok || !response.body) {
 +    const text = await response.text();
 +    let detail = text;
 +    try { detail = JSON.parse(text).detail ?? text; } catch { /* not JSON */ }
 +    throw new Error(detail || response.statusText);
    }
--  if (!response.body) {
--    return response.json();
--  }
 -
 -  const frames: PropagatedFrame[] = [];
 -  let backend = "";
@@ -476,11 +507,12 @@ diff -ruN w1en_snapshot/src/api/sam.ts w1patched/frontend/src/api/sam.ts
 -        throw new Error(event.detail);
 +      if (event.type === "frame") options.onFrame(event.frame_index);
 +      else if (event.type === "plan") options.onPlan(event);
++      else if (event.type === "speed") options.onSpeed(event);
 +      else if (event.type === "error") throw new Error(event.detail);
 +      else if (event.type === "done" || event.type === "cancelled") {
 +        // Do not wait for EOF: a proxy may keep the connection open after the last event.
 +        void reader.cancel().catch(() => undefined);
-+        return { cancelled: event.type === "cancelled" };
++        return { cancelled: event.type === "cancelled", speed: event.speed };
        }
      }
    }
@@ -521,21 +553,25 @@ diff -ruN w1en_snapshot/src/api/sam.ts w1patched/frontend/src/api/sam.ts
 -  objects: Record<string, unknown>;
 -}
 +export interface PropagatePlan { total: number; object_ids: number[]; untracked: number[] }
++
++/** Measured on the server; memory in GB, left out where the pod does not tell. In the result of a run it is the highest value. */
++export interface Speed { fps?: number; fps_now?: number; seconds?: number; gpu_used_gb?: number; gpu_total_gb?: number; ram_used_gb?: number; ram_limit_gb?: number; ram_labeler_gb?: number }
  
  type PropagateEvent =
 -  | { type: "frame"; frame: PropagatedFrame }
 -  | { type: "done"; backend: string; frames: PropagatedFrame[] }
 -  | { type: "cancelled"; backend: string; frames: PropagatedFrame[] }
++  | ({ type: "speed" } & Speed)
 +  | ({ type: "plan" } & PropagatePlan)
 +  | { type: "frame"; frame_index: number; object_ids: number[] }
 +  | { type: "heartbeat" }
-+  | { type: "done" | "cancelled"; backend: string }
++  | { type: "done" | "cancelled"; backend: string; speed?: Speed }
    | { type: "error"; detail: string };
  
  interface BackendSwitchResult {
 diff -ruN w1en_snapshot/src/components/AccountGate.tsx w1patched/frontend/src/components/AccountGate.tsx
 --- w1en_snapshot/src/components/AccountGate.tsx	2026-12-27 08:10:09.151911408 +0000
-+++ w1patched/frontend/src/components/AccountGate.tsx	2026-12-27 15:59:33.648017031 +0000
++++ w1patched/frontend/src/components/AccountGate.tsx	2026-12-27 16:37:30.373265327 +0000
 @@ -56,6 +56,12 @@
      <button className="primary" disabled={busy}>{busy ? "Working…" : setup ? "Create admin and log in" : "Log in"}</button>
    </form>;
@@ -551,7 +587,7 @@ diff -ruN w1en_snapshot/src/components/AccountGate.tsx w1patched/frontend/src/co
      <h2>{setup ? "Create the admin account" : "Log in to video labeling"}</h2>
 diff -ruN w1en_snapshot/src/components/AnnotationPanel.tsx w1patched/frontend/src/components/AnnotationPanel.tsx
 --- w1en_snapshot/src/components/AnnotationPanel.tsx	2026-12-27 08:10:09.151930292 +0000
-+++ w1patched/frontend/src/components/AnnotationPanel.tsx	2026-12-27 15:59:33.648198000 +0000
++++ w1patched/frontend/src/components/AnnotationPanel.tsx	2026-12-27 16:37:30.373531690 +0000
 @@ -1,163 +1,58 @@
  import { Lock, Trash2, Unlock } from "lucide-react";
  import { useEffect, useMemo, useState } from "react";
@@ -846,7 +882,7 @@ diff -ruN w1en_snapshot/src/components/AnnotationPanel.tsx w1patched/frontend/sr
              </div>
 diff -ruN w1en_snapshot/src/components/CanvasBar.tsx w1patched/frontend/src/components/CanvasBar.tsx
 --- w1en_snapshot/src/components/CanvasBar.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/CanvasBar.tsx	2026-12-27 15:59:33.649778187 +0000
++++ w1patched/frontend/src/components/CanvasBar.tsx	2026-12-27 16:37:30.375129446 +0000
 @@ -0,0 +1,72 @@
 +// label_ui_kit: the strip above the picture: what is selected, what the mouse does now, and zoom. It is not laid over
 +// the picture, so it hides no targets.
@@ -922,7 +958,7 @@ diff -ruN w1en_snapshot/src/components/CanvasBar.tsx w1patched/frontend/src/comp
 +}
 diff -ruN w1en_snapshot/src/components/ClassBar.tsx w1patched/frontend/src/components/ClassBar.tsx
 --- w1en_snapshot/src/components/ClassBar.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/ClassBar.tsx	2026-12-27 15:59:33.649844683 +0000
++++ w1patched/frontend/src/components/ClassBar.tsx	2026-12-27 16:37:30.375199087 +0000
 @@ -0,0 +1,22 @@
 +import { useClassStore } from "../store/classStore";
 +import { setNewClass, useClickStore } from "../store/clickStore";
@@ -948,7 +984,7 @@ diff -ruN w1en_snapshot/src/components/ClassBar.tsx w1patched/frontend/src/compo
 +}
 diff -ruN w1en_snapshot/src/components/ClassSelect.tsx w1patched/frontend/src/components/ClassSelect.tsx
 --- w1en_snapshot/src/components/ClassSelect.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/ClassSelect.tsx	2026-12-27 15:59:33.649603630 +0000
++++ w1patched/frontend/src/components/ClassSelect.tsx	2026-12-27 16:37:30.375002072 +0000
 @@ -0,0 +1,13 @@
 +import { useClassStore } from "../store/classStore";
 +
@@ -965,14 +1001,15 @@ diff -ruN w1en_snapshot/src/components/ClassSelect.tsx w1patched/frontend/src/co
 +}
 diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/components/Dock.tsx
 --- w1en_snapshot/src/components/Dock.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/Dock.tsx	2026-12-27 15:59:33.648366807 +0000
-@@ -0,0 +1,198 @@
++++ w1patched/frontend/src/components/Dock.tsx	2026-12-27 16:37:30.373672591 +0000
+@@ -0,0 +1,202 @@
 +// label_ui_kit: playback, propagation and one timeline row per object.
 +import { Scissors } from "lucide-react";
 +import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 +import type { PointerEvent as ReactPointerEvent } from "react";
 +import { useAnnotationStore } from "../store/annotationStore";
 +import { useProjectStore } from "../store/projectStore";
++import { closeNumberGaps } from "../store/renumberStore";
 +import { pendingStart, toggleSkip, useSkipStore } from "../store/skipStore";
 +import { inRanges, loadTracks, useTrackStore } from "../store/trackStore";
 +import HelpTip from "./HelpTip";
@@ -1060,6 +1097,8 @@ diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/component
 +  const tracked = useMemo(() => new Set(sessionId ? sessionObjectIds : []), [sessionId, sessionObjectIds]);
 +  if (!project || project.frameCount === 0) return null;
 +
++  const gaps = objects.every(object => object.objectId > 0) && objects.some(object => object.objectId > objects.length);
++
 +  function resize(event: ReactPointerEvent) {
 +    event.preventDefault();
 +    const from = event.clientY;
@@ -1133,6 +1172,7 @@ diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/component
 +          <div className="dock-head-label">
 +            Objects <span className="dock-count">{objects.length}</span>
 +            {below > 0 && <button className="dock-more" title="Scroll down to them. Drag the top edge of this bar to see more rows at once." onClick={() => body.current?.scrollBy({ top: body.current.clientHeight - 2 * ROW_HEIGHT, behavior: "smooth" })}>{below} more ↓</button>}
++            {gaps && <button className="dock-reset" title="Deleting objects left gaps in the numbers. Move the higher numbers down; masks, classes and clicks stay with their object." onClick={() => void closeNumberGaps()}>Renumber 1–{objects.length}</button>}
 +            <HelpTip topic="timeline" title="objects bar" />
 +            {zoomed && <button className="dock-reset" title="Show the whole clip" onClick={() => setView({ start: 0, end: last })}>{view.start}–{view.end} ✕</button>}
 +          </div>
@@ -1167,7 +1207,7 @@ diff -ruN w1en_snapshot/src/components/Dock.tsx w1patched/frontend/src/component
 +}
 diff -ruN w1en_snapshot/src/components/ExportPanel.tsx w1patched/frontend/src/components/ExportPanel.tsx
 --- w1en_snapshot/src/components/ExportPanel.tsx	2026-12-27 08:10:09.151949393 +0000
-+++ w1patched/frontend/src/components/ExportPanel.tsx	2026-12-27 15:59:33.648441551 +0000
++++ w1patched/frontend/src/components/ExportPanel.tsx	2026-12-27 16:37:30.373756429 +0000
 @@ -3,6 +3,7 @@
  import axios from "axios";
  import { exportProject, getExportJob, type ExportJob } from "../api/export";
@@ -1230,7 +1270,7 @@ diff -ruN w1en_snapshot/src/components/ExportPanel.tsx w1patched/frontend/src/co
      {error && <span className="status-line" role="alert">{error}</span>}
 diff -ruN w1en_snapshot/src/components/HelpTip.tsx w1patched/frontend/src/components/HelpTip.tsx
 --- w1en_snapshot/src/components/HelpTip.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/HelpTip.tsx	2026-12-27 15:59:33.648747595 +0000
++++ w1patched/frontend/src/components/HelpTip.tsx	2026-12-27 16:37:30.373906431 +0000
 @@ -0,0 +1,13 @@
 +// label_ui_kit: the "?" beside a panel. It opens the help window at the page about that panel.
 +import type { HelpTopic } from "./HelpWindow";
@@ -1247,8 +1287,8 @@ diff -ruN w1en_snapshot/src/components/HelpTip.tsx w1patched/frontend/src/compon
 +}
 diff -ruN w1en_snapshot/src/components/HelpWindow.tsx w1patched/frontend/src/components/HelpWindow.tsx
 --- w1en_snapshot/src/components/HelpWindow.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/HelpWindow.tsx	2026-12-27 15:59:33.649758351 +0000
-@@ -0,0 +1,282 @@
++++ w1patched/frontend/src/components/HelpWindow.tsx	2026-12-27 16:37:30.375261232 +0000
+@@ -0,0 +1,286 @@
 +// label_ui_kit: all instructions in one large window, one page per topic. On-screen hints stay short and point here.
 +import { X } from "lucide-react";
 +import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -1347,7 +1387,7 @@ diff -ruN w1en_snapshot/src/components/HelpWindow.tsx w1patched/frontend/src/com
 +        [<><K>A</K> <K>D</K></>, "Previous, next frame (also ← →)"],
 +        [<><K>Shift</K> + <K>A</K> <K>D</K></>, "10 frames"],
 +        [<><K>Home</K> <K>End</K></>, "First, last frame"],
-+        [<><K>[</K> <K>]</K></>, "Previous, next frame you clicked on"],
++        [<><K>Alt</K> + <K>←</K> <K>→</K></>, "Previous, next clicked frame of the selected object (also [ ])"],
 +        [<K>Space</K>, "Play or pause"],
 +      ]} /></section>
 +      <section><h3>Objects</h3><Keys rows={[
@@ -1400,7 +1440,7 @@ diff -ruN w1en_snapshot/src/components/HelpWindow.tsx w1patched/frontend/src/com
 +        [<Lane kind="stale" />, <><b>Striped:</b> out of date, because you clicked on an earlier frame. Propagate redoes it.</>],
 +        [<Lane kind="lost" />, <><b>Thin grey line:</b> SAM looked and did not find the object.</>],
 +        [<Lane kind="none" />, <><b>Blank:</b> not done yet.</>],
-+        [<Lane kind="key" />, <><b>Diamond:</b> a frame you clicked on or drew.</>],
++        [<Lane kind="key" />, <><b>Diamond:</b> a frame you clicked on or drew. <K>Alt</K> + <K>←</K> <K>→</K> jumps between them.</>],
 +        [<Lane kind="absent" />, <><b>Grey hatching:</b> not in the picture, set by you. The dark line is its start or end.</>],
 +        [<Lane kind="skip" />, <><b>Red hatching:</b> skipped, left out of the export.</>],
 +      ]} />
@@ -1410,6 +1450,8 @@ diff -ruN w1en_snapshot/src/components/HelpWindow.tsx w1patched/frontend/src/com
 +        <li><b>Drag the top edge</b> for more rows. "4 more ↓" means rows are hidden below.</li>
 +        <li><K>Ctrl</K> + <K>Scroll</K> zooms in time, <K>Shift</K> + <K>Scroll</K> moves along.</li>
 +      </ul>
++      <h3>Gaps in the numbers</h3>
++      <p>Deleting #3 leaves #4 as #4. Press <b>Renumber</b> at the top of the bar to move the higher numbers down. Masks, classes and clicks stay with their object; its color and line style follow the new number. If this clip is open in another tab, reload that tab.</p>
 +      <h3>In each row</h3>
 +      <ul>
 +        <li><b>Green dot:</b> Propagate includes this object.</li>
@@ -1427,6 +1469,8 @@ diff -ruN w1en_snapshot/src/components/HelpWindow.tsx w1patched/frontend/src/com
 +        [<b>From, to</b>, "The frames to work on."],
 +        [<b>Redo</b>, "Track again where masks already exist."],
 +      ]} />
++      <h3>Speed and memory</h3>
++      <p>While it runs you see frames per second, GPU memory and RAM. The result shows the average speed and the highest memory use. Every run is also kept on the pod, with the last measurements before a crash: <code>bash scripts/performance.sh</code> in the kit folder.</p>
 +      <h3>Good to know</h3>
 +      <ul>
 +        <li><b>Stop at any time</b> with <K>G</K>. What is done is kept, and the next run carries on from there.</li>
@@ -1533,7 +1577,7 @@ diff -ruN w1en_snapshot/src/components/HelpWindow.tsx w1patched/frontend/src/com
 +}
 diff -ruN w1en_snapshot/src/components/MaskLayer.tsx w1patched/frontend/src/components/MaskLayer.tsx
 --- w1en_snapshot/src/components/MaskLayer.tsx	2026-12-27 08:10:09.151963819 +0000
-+++ w1patched/frontend/src/components/MaskLayer.tsx	2026-12-27 15:59:33.648854441 +0000
++++ w1patched/frontend/src/components/MaskLayer.tsx	2026-12-27 16:37:30.374070517 +0000
 @@ -1,10 +1,11 @@
  import { useEffect, useMemo, useRef, useState } from "react";
  import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
@@ -1709,7 +1753,7 @@ diff -ruN w1en_snapshot/src/components/MaskLayer.tsx w1patched/frontend/src/comp
    const tagName = target.tagName.toLowerCase();
 diff -ruN w1en_snapshot/src/components/ObjectMark.tsx w1patched/frontend/src/components/ObjectMark.tsx
 --- w1en_snapshot/src/components/ObjectMark.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/ObjectMark.tsx	2026-12-27 15:59:33.649654272 +0000
++++ w1patched/frontend/src/components/ObjectMark.tsx	2026-12-27 16:37:30.375052761 +0000
 @@ -0,0 +1,12 @@
 +import { dashArray, lookOf } from "../utils/look";
 +
@@ -1829,7 +1873,7 @@ diff -ruN w1en_snapshot/src/components/ObjectPanel.tsx w1patched/frontend/src/co
 -}
 diff -ruN w1en_snapshot/src/components/ObjectRow.tsx w1patched/frontend/src/components/ObjectRow.tsx
 --- w1en_snapshot/src/components/ObjectRow.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/ObjectRow.tsx	2026-12-27 15:59:33.648924138 +0000
++++ w1patched/frontend/src/components/ObjectRow.tsx	2026-12-27 16:37:30.374195611 +0000
 @@ -0,0 +1,148 @@
 +import { Eye, EyeOff, Link2Off, Trash2 } from "lucide-react";
 +import { memo, useEffect, useRef } from "react";
@@ -1981,7 +2025,7 @@ diff -ruN w1en_snapshot/src/components/ObjectRow.tsx w1patched/frontend/src/comp
 +}
 diff -ruN w1en_snapshot/src/components/Playback.tsx w1patched/frontend/src/components/Playback.tsx
 --- w1en_snapshot/src/components/Playback.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/Playback.tsx	2026-12-27 15:59:33.649010329 +0000
++++ w1patched/frontend/src/components/Playback.tsx	2026-12-27 16:37:30.374274195 +0000
 @@ -0,0 +1,121 @@
 +import { ChevronLeft, ChevronRight, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 +import { useEffect } from "react";
@@ -2106,7 +2150,7 @@ diff -ruN w1en_snapshot/src/components/Playback.tsx w1patched/frontend/src/compo
 +}
 diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/components/PodBrowser.tsx
 --- w1en_snapshot/src/components/PodBrowser.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/PodBrowser.tsx	2026-12-27 15:59:33.649113491 +0000
++++ w1patched/frontend/src/components/PodBrowser.tsx	2026-12-27 16:37:30.374357951 +0000
 @@ -0,0 +1,109 @@
 +// label_ui_kit: pick videos / frame folders that already live on the pod. Nothing is uploaded.
 +import axios from "axios";
@@ -2219,7 +2263,7 @@ diff -ruN w1en_snapshot/src/components/PodBrowser.tsx w1patched/frontend/src/com
 +}
 diff -ruN w1en_snapshot/src/components/ProjectManager.tsx w1patched/frontend/src/components/ProjectManager.tsx
 --- w1en_snapshot/src/components/ProjectManager.tsx	2026-12-27 08:10:09.151983125 +0000
-+++ w1patched/frontend/src/components/ProjectManager.tsx	2026-12-27 15:59:33.649200166 +0000
++++ w1patched/frontend/src/components/ProjectManager.tsx	2026-12-27 16:37:30.374469691 +0000
 @@ -113,8 +113,8 @@
        {deleted && <p className="project-manager-hint">Projects in the trash keep their videos, annotations and exports; restore to keep labeling.</p>}
        <div className="project-manager-table" aria-busy={loading}>
@@ -2257,7 +2301,7 @@ diff -ruN w1en_snapshot/src/components/ProjectManager.tsx w1patched/frontend/src
  }
 diff -ruN w1en_snapshot/src/components/ProjectPanel.tsx w1patched/frontend/src/components/ProjectPanel.tsx
 --- w1en_snapshot/src/components/ProjectPanel.tsx	2026-12-27 08:10:09.151992622 +0000
-+++ w1patched/frontend/src/components/ProjectPanel.tsx	2026-12-27 15:59:33.649285903 +0000
++++ w1patched/frontend/src/components/ProjectPanel.tsx	2026-12-27 16:37:30.374563808 +0000
 @@ -1,11 +1,13 @@
  import axios from "axios";
 -import { normalizeProject, applyProjectPayload, defaultProjectName } from "../utils/project";
@@ -2793,12 +2837,12 @@ diff -ruN w1en_snapshot/src/components/PromptPanel.tsx w1patched/frontend/src/co
 -}
 diff -ruN w1en_snapshot/src/components/PropagateBar.tsx w1patched/frontend/src/components/PropagateBar.tsx
 --- w1en_snapshot/src/components/PropagateBar.tsx	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/components/PropagateBar.tsx	2026-12-27 15:59:33.649347206 +0000
-@@ -0,0 +1,68 @@
++++ w1patched/frontend/src/components/PropagateBar.tsx	2026-12-27 16:37:30.374679693 +0000
+@@ -0,0 +1,69 @@
 +import { Repeat, Square } from "lucide-react";
 +import { useEffect, useRef, useState } from "react";
 +import { useAnnotationStore } from "../store/annotationStore";
-+import { isRunning, startPropagation, stopPropagation, usePropagationStore, type Direction } from "../store/propagationStore";
++import { isRunning, memoryText, startPropagation, stopPropagation, usePropagationStore, type Direction } from "../store/propagationStore";
 +import { useProjectStore } from "../store/projectStore";
 +import { countFrames, useTrackStore } from "../store/trackStore";
 +import HelpTip from "./HelpTip";
@@ -2809,7 +2853,7 @@ diff -ruN w1en_snapshot/src/components/PropagateBar.tsx w1patched/frontend/src/c
 +  const linked = useAnnotationStore((state) => state.sessionObjectIds);
 +  const objects = useProjectStore((state) => state.objects);
 +  const tracked = linked.filter(id => objects.some(object => object.objectId === id));  // deleting masks can delete an object
-+  const { run, stopping, frame, done, total, message } = usePropagationStore();
++  const { run, stopping, frame, done, total, message, speed } = usePropagationStore();
 +  const last = Math.max(0, (project?.frameCount ?? 1) - 1);
 +  const [direction, setDirection] = useState<Direction>(() => { try { return (localStorage.getItem("propagateDirection") as Direction) || "forward"; } catch { return "forward"; } });
 +  const [start, setStart] = useState(0);
@@ -2848,6 +2892,7 @@ diff -ruN w1en_snapshot/src/components/PropagateBar.tsx w1patched/frontend/src/c
 +      {run ? <div className="propagate-progress">
 +        <progress value={total ? done : undefined} max={total || undefined} />
 +        <span>{total ? `${Math.min(100, Math.floor(100 * done / total))}% · frame ${frame}` : ""}{elsewhere ? ` · ${run.label}` : ""}</span>
++        {speed && <span className="propagate-speed" title="Speed over the last seconds, and memory in use now on the GPU and in the pod. The record is in performance.csv in the labels folder.">{(speed.fps_now ?? 0).toFixed(1)} fps ·{memoryText(speed)}</span>}
 +      </div> : <>
 +        <select aria-label="Direction" value={direction} onChange={(event) => setDirection(event.target.value as Direction)}>
 +          <option value="forward">Forward</option>
@@ -3225,7 +3270,7 @@ diff -ruN w1en_snapshot/src/components/ToolPanel.tsx w1patched/frontend/src/comp
 -}
 diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/components/TopControls.tsx
 --- w1en_snapshot/src/components/TopControls.tsx	2026-12-27 08:10:09.152024113 +0000
-+++ w1patched/frontend/src/components/TopControls.tsx	2026-12-27 15:59:33.649430496 +0000
++++ w1patched/frontend/src/components/TopControls.tsx	2026-12-27 16:37:30.374798853 +0000
 @@ -1,17 +1,42 @@
  import { isCurrentProject } from "../utils/project";
 -import { BoxSelect, CircleMinus, CirclePlus, MousePointer2, PencilLine, Play, RectangleHorizontal, RotateCcw, Power } from "lucide-react";
@@ -3398,7 +3443,7 @@ diff -ruN w1en_snapshot/src/components/TopControls.tsx w1patched/frontend/src/co
  }
 diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/components/VideoCanvas.tsx
 --- w1en_snapshot/src/components/VideoCanvas.tsx	2026-12-27 08:10:09.152032514 +0000
-+++ w1patched/frontend/src/components/VideoCanvas.tsx	2026-12-27 15:59:33.649529517 +0000
++++ w1patched/frontend/src/components/VideoCanvas.tsx	2026-12-27 16:37:30.374918771 +0000
 @@ -1,14 +1,19 @@
 -import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 -import axios from "axios";
@@ -3969,7 +4014,7 @@ diff -ruN w1en_snapshot/src/components/VideoCanvas.tsx w1patched/frontend/src/co
        <span className="box-handle top-right" onPointerDown={(event) => onDragStart?.(event, "top-right")} />
 diff -ruN w1en_snapshot/src/store/absentStore.ts w1patched/frontend/src/store/absentStore.ts
 --- w1en_snapshot/src/store/absentStore.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/store/absentStore.ts	2026-12-27 15:59:33.650336970 +0000
++++ w1patched/frontend/src/store/absentStore.ts	2026-12-27 16:37:30.376136360 +0000
 @@ -0,0 +1,79 @@
 +// label_ui_kit: frames where an object is not in the picture: before its start, after its end, or single frames.
 +// Propagate never tracks it there. Masks on those frames are put aside by the server and return if this is taken back.
@@ -4052,7 +4097,7 @@ diff -ruN w1en_snapshot/src/store/absentStore.ts w1patched/frontend/src/store/ab
 +}
 diff -ruN w1en_snapshot/src/store/annotationStore.ts w1patched/frontend/src/store/annotationStore.ts
 --- w1en_snapshot/src/store/annotationStore.ts	2026-12-27 08:10:09.152057259 +0000
-+++ w1patched/frontend/src/store/annotationStore.ts	2026-12-27 15:59:33.649938892 +0000
++++ w1patched/frontend/src/store/annotationStore.ts	2026-12-27 16:37:30.375367207 +0000
 @@ -1,15 +1,8 @@
  import { create } from "zustand";
 -import type { BoxPrompt, PointPrompt } from "../types/annotation";
@@ -4276,7 +4321,7 @@ diff -ruN w1en_snapshot/src/store/annotationStore.ts w1patched/frontend/src/stor
  }
 diff -ruN w1en_snapshot/src/store/classStore.ts w1patched/frontend/src/store/classStore.ts
 --- w1en_snapshot/src/store/classStore.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/store/classStore.ts	2026-12-27 15:59:33.650396107 +0000
++++ w1patched/frontend/src/store/classStore.ts	2026-12-27 16:37:30.376210265 +0000
 @@ -0,0 +1,34 @@
 +// label_ui_kit: the fixed class list (from the server) and the class of the selected or next object.
 +import { create } from "zustand";
@@ -4314,8 +4359,8 @@ diff -ruN w1en_snapshot/src/store/classStore.ts w1patched/frontend/src/store/cla
 +}
 diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/clickStore.ts
 --- w1en_snapshot/src/store/clickStore.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/store/clickStore.ts	2026-12-27 15:59:33.650113976 +0000
-@@ -0,0 +1,254 @@
++++ w1patched/frontend/src/store/clickStore.ts	2026-12-27 16:37:30.375709670 +0000
+@@ -0,0 +1,262 @@
 +// label_ui_kit: click-to-segment. Every click is sent to SAM at once; clicks made while SAM is busy are
 +// shown straight away and sent together. SAM needs all points of an object on a frame each time, so the
 +// full set is kept per object and frame. An object made by a click has a negative id until SAM returns.
@@ -4543,6 +4588,14 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +  });
 +}
 +
++/** The objects got other numbers. */
++export function moveClicks(now: (objectId: number) => number) {
++  const move = (sets: PointSets): PointSets => Object.fromEntries(Object.entries(sets).map(([id, frames]) => [now(Number(id)), frames]));
++  confirmed = move(confirmed);
++  history = history.map(job => ({ ...job, objectId: now(job.objectId) }));
++  useClickStore.setState((state) => ({ points: move(state.points) }));
++}
++
 +function upsertObject(object: TrackedObject, replaces: number) {
 +  useProjectStore.setState((state) => ({
 +    objects: state.objects.some(item => item.objectId === replaces) ? state.objects.map(item => item.objectId === replaces ? object : item)
@@ -4572,11 +4625,11 @@ diff -ruN w1en_snapshot/src/store/clickStore.ts w1patched/frontend/src/store/cli
 +}
 diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/store/propagationStore.ts
 --- w1en_snapshot/src/store/propagationStore.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/store/propagationStore.ts	2026-12-27 15:59:33.650270873 +0000
-@@ -0,0 +1,98 @@
++++ w1patched/frontend/src/store/propagationStore.ts	2026-12-27 16:37:30.375901317 +0000
+@@ -0,0 +1,109 @@
 +// label_ui_kit: one propagation at a time, run outside React so drawing can never hold up the stream or Stop.
 +import { create } from "zustand";
-+import { cancelPropagation, propagate, type PropagatePlan } from "../api/sam";
++import { cancelPropagation, propagate, type PropagatePlan, type Speed } from "../api/sam";
 +import { invalidateFrameAnnotations, invalidateVideoAnnotations } from "../api/annotation";
 +import { isCurrentProject } from "../utils/project";
 +import { requestError } from "../utils/say";
@@ -4587,14 +4640,21 @@ diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/sto
 +export type Direction = "forward" | "backward" | "bidirectional";
 +
 +interface Run { projectId: string; videoId?: string; sessionId: string; label: string; controller: AbortController }
-+interface PropagationState { run?: Run; stopping: boolean; frame: number; done: number; total: number; message: string }
++interface PropagationState { run?: Run; renumbering?: boolean; stopping: boolean; frame: number; done: number; total: number; message: string; speed?: Speed }
 +
 +export const usePropagationStore = create<PropagationState>(() => ({ stopping: false, frame: 0, done: 0, total: 0, message: "" }));
 +const set = usePropagationStore.setState;
-+export const isRunning = () => Boolean(usePropagationStore.getState().run);
++export const isRunning = () => Boolean(usePropagationStore.getState().run) || Boolean(usePropagationStore.getState().renumbering);
 +
 +const PAINT_MS = 200;    // the page is updated at most this often, however fast frames arrive
 +const TRACKS_MS = 1500;
++
++/** " GPU 18.2 of 40 GB, RAM 9.1 of 64 GB", as far as known. */
++export function memoryText(speed: Speed): string {
++  const part = (name: string, used?: number, total?: number) => used === undefined ? [] : [`${name} ${used.toFixed(1)}${total ? ` of ${Math.round(total)}` : ""} GB`];
++  const parts = [...part("GPU", speed.gpu_used_gb, speed.gpu_total_gb), ...part("RAM", speed.ram_used_gb, speed.ram_limit_gb)];
++  return parts.length ? ` ${parts.join(", ")}` : "";
++}
 +
 +export async function startPropagation(options: { objectIds: number[]; untracked: number[]; start: number; end: number; direction: Direction; redo: boolean }) {
 +  const project = useProjectStore.getState().project;
@@ -4603,7 +4663,7 @@ diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/sto
 +  if (!options.objectIds.length) { set({ message: options.untracked.length ? "None of these objects is tracked now. Click each one once, then propagate." : "Nothing to propagate yet: click on an object first." }); return; }
 +  const label = project.videos.find(video => video.videoId === project.activeVideoId)?.name ?? project.name;
 +  const run: Run = { projectId: project.projectId, videoId: project.activeVideoId, sessionId, label, controller: new AbortController() };
-+  set({ run, stopping: false, frame: options.start, done: 0, total: 0, message: "Checking what is missing…" });
++  set({ run, stopping: false, frame: options.start, done: 0, total: 0, speed: undefined, message: "Checking what is missing…" });
 +
 +  const fresh = new Set<number>();
 +  const covered = new Set<number>();  // a frame is done twice when some objects run forward over it and others backward
@@ -4624,6 +4684,7 @@ diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/sto
 +  };
 +
 +  let message: string;
++  let speed: Speed | undefined;
 +  try {
 +    const result = await propagate(run.projectId, { session_id: sessionId, object_ids: options.objectIds, start_frame: options.start,
 +      end_frame: options.end, direction: options.direction, mode: "auto", redo: options.redo }, run.videoId, {
@@ -4632,6 +4693,7 @@ diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/sto
 +        plan = value;
 +        if (usePropagationStore.getState().run === run) set({ total: value.total, message: value.total ? `${value.object_ids.length} object${value.object_ids.length === 1 ? "" : "s"} to track` : "" });
 +      },
++      onSpeed: (speed) => { if (usePropagationStore.getState().run === run) set({ speed }); },
 +      onFrame: (frame) => {
 +        done += 1;
 +        fresh.add(frame);
@@ -4639,10 +4701,12 @@ diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/sto
 +        timer ??= window.setTimeout(paint, PAINT_MS);
 +      }
 +    });
++    speed = result.speed;
 +    if (result.cancelled) message = `Stopped after ${covered.size} frames. Propagate again to continue from here.`;
 +    else if (plan?.total === 0) message = `Nothing left to do ${options.direction === "forward" ? "after" : options.direction === "backward" ? "before" : "around"} the clicks in this range. Tick Redo to track it again.`;
 +    else message = `Done: ${covered.size} frames.`;
 +    const skipped = [...options.untracked, ...(plan?.untracked ?? [])];
++    if (speed?.fps && speed.seconds) message += ` ${speed.fps.toFixed(1)} fps, ${Math.round(speed.seconds)} s.${memoryText(speed)}`;
 +    if (skipped.length) message += ` Skipped, not tracked now: ${skipped.map(id => `#${id}`).join(", ")} (click them once first).`;
 +  } catch (error) {
 +    message = run.controller.signal.aborted ? `Stopped after ${covered.size} frames. Propagate again to continue from here.` : requestError(error, "Propagation failed.");
@@ -4672,9 +4736,55 @@ diff -ruN w1en_snapshot/src/store/propagationStore.ts w1patched/frontend/src/sto
 +  }
 +  run.controller.abort();
 +}
+diff -ruN w1en_snapshot/src/store/renumberStore.ts w1patched/frontend/src/store/renumberStore.ts
+--- w1en_snapshot/src/store/renumberStore.ts	1970-01-01 00:00:00.000000000 +0000
++++ w1patched/frontend/src/store/renumberStore.ts	2026-12-27 16:37:30.376312181 +0000
+@@ -0,0 +1,42 @@
++// label_ui_kit: close the gaps that deleted objects leave in the numbers. Masks, classes, clicks and undo stay with their object.
++import { invalidateVideoAnnotations } from "../api/annotation";
++import { renumberObjects } from "../api/sam";
++import { isCurrentProject, normalizeObject } from "../utils/project";
++import { requestError, say } from "../utils/say";
++import { useAnnotationStore } from "./annotationStore";
++import { moveClicks, useClickStore } from "./clickStore";
++import { useProjectStore } from "./projectStore";
++import { isRunning, usePropagationStore } from "./propagationStore";
++import { loadTracks } from "./trackStore";
++
++export async function closeNumberGaps() {
++  const { project, objects } = useProjectStore.getState();
++  if (!project) return;
++  if (isRunning()) { say("Propagation is running. Stop it first (G); nothing done so far is lost."); return; }
++  if (useClickStore.getState().busy.length) { say("SAM is still working on your click. Try again in a moment."); return; }
++  const moves = objects.map(item => item.objectId).sort((a, b) => a - b).flatMap((id, index) => id === index + 1 ? [] : [`#${id} → #${index + 1}`]);
++  const shown = moves.length > 12 ? [...moves.slice(0, 11), `and ${moves.length - 11} more`] : moves;
++  if (!window.confirm(`Close the gaps in the object numbers?\n\n${shown.join("\n")}\n\nMasks, classes and clicks stay with their object. Its color and line style follow the new number. This cannot be undone.`)) return;
++
++  const { projectId, activeVideoId } = project;
++  // nothing may use an old number while the server hands out new ones
++  usePropagationStore.setState({ renumbering: true });
++  document.body.inert = true;
++  try {
++    const { moved, objects: renumbered } = await renumberObjects(projectId, useAnnotationStore.getState().sessionId, activeVideoId);
++    invalidateVideoAnnotations(projectId, activeVideoId);
++    if (!isCurrentProject(projectId, activeVideoId)) return;
++    const now = (id: number) => moved[id] ?? id;
++    moveClicks(now);
++    useProjectStore.setState((state) => ({ objects: renumbered.map(normalizeObject), selectedObjectId: state.selectedObjectId === undefined ? undefined : now(state.selectedObjectId) }));
++    useAnnotationStore.setState((state) => ({ sessionObjectIds: state.sessionObjectIds.map(now) }));
++    await loadTracks();
++    useAnnotationStore.getState().refreshOverlay();
++    say(`Objects are numbered 1 to ${renumbered.length}.`);
++  } catch (error) {
++    say(requestError(error));
++  } finally {
++    document.body.inert = false;
++    usePropagationStore.setState({ renumbering: false });
++  }
++}
 diff -ruN w1en_snapshot/src/store/skipStore.ts w1patched/frontend/src/store/skipStore.ts
 --- w1en_snapshot/src/store/skipStore.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/store/skipStore.ts	2026-12-27 15:59:33.650439732 +0000
++++ w1patched/frontend/src/store/skipStore.ts	2026-12-27 16:37:30.376260428 +0000
 @@ -0,0 +1,56 @@
 +// label_ui_kit: frame ranges left out of the YOLO export. X starts a range, X again ends it; X inside a range removes it.
 +import { create } from "zustand";
@@ -4734,7 +4844,7 @@ diff -ruN w1en_snapshot/src/store/skipStore.ts w1patched/frontend/src/store/skip
 +}
 diff -ruN w1en_snapshot/src/store/trackStore.ts w1patched/frontend/src/store/trackStore.ts
 --- w1en_snapshot/src/store/trackStore.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/store/trackStore.ts	2026-12-27 15:59:33.650325427 +0000
++++ w1patched/frontend/src/store/trackStore.ts	2026-12-27 16:37:30.376036653 +0000
 @@ -0,0 +1,57 @@
 +// label_ui_kit: which frames each object has a mask on, as ranges, plus the clicks saved for it.
 +import { create } from "zustand";
@@ -4795,7 +4905,7 @@ diff -ruN w1en_snapshot/src/store/trackStore.ts w1patched/frontend/src/store/tra
 +}
 diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
 --- w1en_snapshot/src/styles.css	2026-12-27 08:10:09.152072782 +0000
-+++ w1patched/frontend/src/styles.css	2026-12-27 15:59:33.651559034 +0000
++++ w1patched/frontend/src/styles.css	2026-12-27 16:37:30.377436307 +0000
 @@ -41,51 +41,6 @@
    overflow: hidden;
  }
@@ -5277,7 +5387,7 @@ diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
  .account-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #101622; color: #dce3ef; }
  .account-card {
    width: min(460px, 92vw);
-@@ -1613,3 +1222,190 @@
+@@ -1613,3 +1222,191 @@
    .account-manager-editor fieldset { grid-template-columns: 1fr; }
    .account-manager-footer { flex-wrap: wrap; }
  }
@@ -5428,6 +5538,7 @@ diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
 +.propagate-bar .command, .propagate-bar .primary { flex: none; font-size: 12px; gap: 6px; min-height: 26px; padding: 0 10px; }
 +.propagate-progress { align-items: center; display: flex; flex: none; font-variant-numeric: tabular-nums; gap: 8px; white-space: nowrap; }
 +.propagate-progress progress { accent-color: #0f766e; height: 8px; width: 180px; }
++.propagate-speed { color: #64748b; }
 +.propagate-message { color: #0f655f; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 +.dock-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: scroll; position: relative; }
 +.dock-head { background: #f4f7f8; border-bottom: 1px solid #d6dde0; display: flex; height: 24px; position: sticky; top: 0; z-index: 4; }
@@ -5470,7 +5581,7 @@ diff -ruN w1en_snapshot/src/styles.css w1patched/frontend/src/styles.css
 +@media (max-width: 1150px) { .top-field.find input { width: 120px; } }
 diff -ruN w1en_snapshot/src/types/project.ts w1patched/frontend/src/types/project.ts
 --- w1en_snapshot/src/types/project.ts	2026-12-27 08:10:09.152112490 +0000
-+++ w1patched/frontend/src/types/project.ts	2026-12-27 15:59:33.650824084 +0000
++++ w1patched/frontend/src/types/project.ts	2026-12-27 16:37:30.376503526 +0000
 @@ -7,6 +7,13 @@
    height: number;
    frameCount: number;
@@ -5487,7 +5598,7 @@ diff -ruN w1en_snapshot/src/types/project.ts w1patched/frontend/src/types/projec
  export interface ProjectInfo {
 diff -ruN w1en_snapshot/src/types/sam.ts w1patched/frontend/src/types/sam.ts
 --- w1en_snapshot/src/types/sam.ts	2026-12-27 08:10:09.152118002 +0000
-+++ w1patched/frontend/src/types/sam.ts	2026-12-27 15:59:33.650873769 +0000
++++ w1patched/frontend/src/types/sam.ts	2026-12-27 16:37:30.376552355 +0000
 @@ -8,4 +8,5 @@
    text?: string;
    box?: BoxPrompt;
@@ -5503,7 +5614,7 @@ diff -ruN w1en_snapshot/src/utils/color.ts w1patched/frontend/src/utils/color.ts
 -}
 diff -ruN w1en_snapshot/src/utils/hit.ts w1patched/frontend/src/utils/hit.ts
 --- w1en_snapshot/src/utils/hit.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/utils/hit.ts	2026-12-27 15:59:33.651417134 +0000
++++ w1patched/frontend/src/utils/hit.ts	2026-12-27 16:37:30.377207140 +0000
 @@ -0,0 +1,28 @@
 +import type { MaskPolygon } from "../types/annotation";
 +
@@ -5535,7 +5646,7 @@ diff -ruN w1en_snapshot/src/utils/hit.ts w1patched/frontend/src/utils/hit.ts
 +}
 diff -ruN w1en_snapshot/src/utils/look.ts w1patched/frontend/src/utils/look.ts
 --- w1en_snapshot/src/utils/look.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/utils/look.ts	2026-12-27 15:59:33.650897108 +0000
++++ w1patched/frontend/src/utils/look.ts	2026-12-27 16:37:30.376601182 +0000
 @@ -0,0 +1,27 @@
 +// label_ui_kit: how an object is drawn everywhere. The last digit of its number picks the color and the tens pick
 +// the line style, so #3, #13 and #23 are all yellow but solid, dashed and dotted: 50 looks in all.
@@ -5566,7 +5677,7 @@ diff -ruN w1en_snapshot/src/utils/look.ts w1patched/frontend/src/utils/look.ts
 +}
 diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/project.ts
 --- w1en_snapshot/src/utils/project.ts	2026-12-27 08:10:09.152148754 +0000
-+++ w1patched/frontend/src/utils/project.ts	2026-12-27 15:59:33.651132032 +0000
++++ w1patched/frontend/src/utils/project.ts	2026-12-27 16:37:30.376950231 +0000
 @@ -5,6 +5,7 @@
  interface RawVideo {
    video_id?: string; name?: string; relative_path?: string;
@@ -5634,7 +5745,7 @@ diff -ruN w1en_snapshot/src/utils/project.ts w1patched/frontend/src/utils/projec
  export function defaultProjectName(): string {
 diff -ruN w1en_snapshot/src/utils/samSession.ts w1patched/frontend/src/utils/samSession.ts
 --- w1en_snapshot/src/utils/samSession.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/utils/samSession.ts	2026-12-27 15:59:33.651260192 +0000
++++ w1patched/frontend/src/utils/samSession.ts	2026-12-27 16:37:30.377066705 +0000
 @@ -0,0 +1,68 @@
 +import { getProject } from "../api/project";
 +import { invalidateFrameAnnotations } from "../api/annotation";
@@ -5706,7 +5817,7 @@ diff -ruN w1en_snapshot/src/utils/samSession.ts w1patched/frontend/src/utils/sam
 +}
 diff -ruN w1en_snapshot/src/utils/say.ts w1patched/frontend/src/utils/say.ts
 --- w1en_snapshot/src/utils/say.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/utils/say.ts	2026-12-27 15:59:33.651316041 +0000
++++ w1patched/frontend/src/utils/say.ts	2026-12-27 16:37:30.377124323 +0000
 @@ -0,0 +1,10 @@
 +/** Show a short message in the status line (and briefly over the video). */
 +export function say(message: string) {
@@ -5720,7 +5831,7 @@ diff -ruN w1en_snapshot/src/utils/say.ts w1patched/frontend/src/utils/say.ts
 +}
 diff -ruN w1en_snapshot/src/utils/tags.ts w1patched/frontend/src/utils/tags.ts
 --- w1en_snapshot/src/utils/tags.ts	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/frontend/src/utils/tags.ts	2026-12-27 15:59:33.651473924 +0000
++++ w1patched/frontend/src/utils/tags.ts	2026-12-27 16:37:30.377326709 +0000
 @@ -0,0 +1,36 @@
 +// label_ui_kit: where the number of each object goes on the picture.
 +export type Box = [number, number, number, number];  // left, top, right, bottom

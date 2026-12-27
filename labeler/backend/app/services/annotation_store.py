@@ -114,10 +114,72 @@ class AnnotationStore:
                 'object_id': object_id, 'track_id': object_id,
                 'category': category or f'object {object_id}', 'color': color_for_object(object_id),
                 'visible': True, 'locked': False, 'created_frame': frame_index}
+            if not row:
+                taken = {self._folder(json.loads(data)) for (data,) in db.execute('SELECT data FROM objects')}
+                folder, copy = self._folder(obj), 1
+                while folder in taken:  # an object keeps its folder when it gets another number
+                    copy += 1
+                    folder = f'object_{object_id}_{copy}'
+                obj['folder'] = folder
             if category:
                 obj['category'] = category
             db.execute('INSERT OR REPLACE INTO objects VALUES (?,?)', (object_id, database.dump(obj)))
             return obj
+
+    def track_state(self, project_id: str, object_id: int, frame_index: int, video_id: str | None = None) -> tuple | None:
+        with self._database(project_id, video_id) as db:
+            return db.execute('SELECT state,origin FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index)).fetchone()
+
+    def restore_track_state(self, project_id: str, object_id: int, frame_index: int, state: tuple | None, video_id: str | None = None) -> None:
+        """A mask that was out of date when it was corrected is still out of date when it comes back."""
+        if state:
+            with self._database(project_id, video_id) as db:
+                db.execute('INSERT OR REPLACE INTO track_state VALUES (?,?,?,?)', (object_id, frame_index, *state))
+
+    # ---- label_ui_kit: closing gaps in the object numbers ----
+    @staticmethod
+    def _folder(obj: dict[str, Any]) -> str:
+        return obj.get('folder') or f"object_{obj['object_id']}"
+
+    def mask_files(self, project_id: str, frame_index: int, video_id: str | None = None) -> dict[int, Path]:
+        """Where the mask of each object on this frame is written."""
+        masks = video_dir(self.projects_dir, project_id, video_id) / 'masks'
+        return {int(k): masks / self._folder(obj) / f'{frame_index:06d}.png' for k, obj in self.object_records(project_id, video_id).items()}
+
+    @serialized
+    def renumber(self, project_id: str, video_id: str | None = None) -> dict[int, int]:
+        """Give the objects the numbers 1 to N, in the same order. Returns old -> new for every object.
+
+        One database transaction; mask files stay where they are, because each object remembers its folder."""
+        with self._database(project_id, video_id) as db:
+            db.execute('BEGIN IMMEDIATE')
+            records = {object_id: json.loads(data) for object_id, data in db.execute('SELECT id,data FROM objects ORDER BY id')}
+            numbers = {old: new for new, old in enumerate(records, 1)}
+            moved = {old: new for old, new in numbers.items() if old != new}
+            for table in ('keyframes', 'track_state', 'outside'):  # leftovers of deleted objects must not end up with another one
+                db.execute(f'DELETE FROM {table} WHERE object_id NOT IN (SELECT id FROM objects)')
+            for old, new in moved.items():  # ascending, so the new number is always free by now
+                obj = records[old]
+                changed = {**obj, 'object_id': new, 'track_id': new, 'folder': self._folder(obj)}
+                if obj.get('category') == f'object {old}':
+                    changed['category'] = f'object {new}'
+                if tuple(obj.get('color') or ()) == color_for_object(old):
+                    changed['color'] = color_for_object(new)
+                db.execute('UPDATE objects SET id=?, data=? WHERE id=?', (new, database.dump(changed), old))
+                for table in ('keyframes', 'track_state'):
+                    db.execute(f'UPDATE {table} SET object_id=? WHERE object_id=?', (new, old))
+                for table in ('frames', 'outside'):
+                    rows = [(new, database.dump({**json.loads(data), 'object_id': new, 'track_id': new}), frame, old)
+                            for frame, data in db.execute(f'SELECT frame,data FROM {table} WHERE object_id=?', (old,))]
+                    db.executemany(f'UPDATE {table} SET object_id=?, data=? WHERE frame=? AND object_id=?', rows)
+            prompts = [(prompt_id, json.loads(data)) for prompt_id, data in db.execute('SELECT id,data FROM prompts')]
+            for prompt_id, prompt in prompts:
+                old = prompt.get('object_id')
+                if old in moved:
+                    db.execute('UPDATE prompts SET data=? WHERE id=?', (database.dump({**prompt, 'object_id': moved[old]}), prompt_id))
+                elif old is not None and old not in records:
+                    db.execute('DELETE FROM prompts WHERE id=?', (prompt_id,))
+        return numbers
 
     @serialized
     def add_prompt(self, project_id: str, prompt: dict[str, Any], video_id: str | None = None) -> None:

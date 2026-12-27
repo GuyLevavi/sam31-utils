@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from app.api.deps import annotation_store, sam_service, video_service
+from app.api.numbers import keeps_numbers
 from app.services import pod_import, run_import
 
 router = APIRouter(tags=["pod-files"])
@@ -66,6 +67,7 @@ def remove_video(project_id: str, video_id: str) -> dict:
 
 
 @router.post("/api/projects/{project_id}/import_run")
+@keeps_numbers
 def import_pipeline_run(project_id: str, payload: ImportRunRequest, video_id: str | None = Query(default=None)) -> dict:
     """Load SAM 3.1 pseudo-labels from a pipeline run into the (active) video, for review."""
     try:

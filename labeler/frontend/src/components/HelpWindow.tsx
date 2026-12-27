@@ -96,7 +96,7 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         [<><K>A</K> <K>D</K></>, "Previous, next frame (also ← →)"],
         [<><K>Shift</K> + <K>A</K> <K>D</K></>, "10 frames"],
         [<><K>Home</K> <K>End</K></>, "First, last frame"],
-        [<><K>[</K> <K>]</K></>, "Previous, next frame you clicked on"],
+        [<><K>Alt</K> + <K>←</K> <K>→</K></>, "Previous, next clicked frame of the selected object (also [ ])"],
         [<K>Space</K>, "Play or pause"],
       ]} /></section>
       <section><h3>Objects</h3><Keys rows={[
@@ -149,7 +149,7 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         [<Lane kind="stale" />, <><b>Striped:</b> out of date, because you clicked on an earlier frame. Propagate redoes it.</>],
         [<Lane kind="lost" />, <><b>Thin grey line:</b> SAM looked and did not find the object.</>],
         [<Lane kind="none" />, <><b>Blank:</b> not done yet.</>],
-        [<Lane kind="key" />, <><b>Diamond:</b> a frame you clicked on or drew.</>],
+        [<Lane kind="key" />, <><b>Diamond:</b> a frame you clicked on or drew. <K>Alt</K> + <K>←</K> <K>→</K> jumps between them.</>],
         [<Lane kind="absent" />, <><b>Grey hatching:</b> not in the picture, set by you. The dark line is its start or end.</>],
         [<Lane kind="skip" />, <><b>Red hatching:</b> skipped, left out of the export.</>],
       ]} />
@@ -159,6 +159,8 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         <li><b>Drag the top edge</b> for more rows. "4 more ↓" means rows are hidden below.</li>
         <li><K>Ctrl</K> + <K>Scroll</K> zooms in time, <K>Shift</K> + <K>Scroll</K> moves along.</li>
       </ul>
+      <h3>Gaps in the numbers</h3>
+      <p>Deleting #3 leaves #4 as #4. Press <b>Renumber</b> at the top of the bar to move the higher numbers down. Masks, classes and clicks stay with their object; its color and line style follow the new number. If this clip is open in another tab, reload that tab.</p>
       <h3>In each row</h3>
       <ul>
         <li><b>Green dot:</b> Propagate includes this object.</li>
@@ -176,6 +178,8 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         [<b>From, to</b>, "The frames to work on."],
         [<b>Redo</b>, "Track again where masks already exist."],
       ]} />
+      <h3>Speed and memory</h3>
+      <p>While it runs you see frames per second, GPU memory and RAM. The result shows the average speed and the highest memory use. Every run is also kept on the pod, with the last measurements before a crash: <code>bash scripts/performance.sh</code> in the kit folder.</p>
       <h3>Good to know</h3>
       <ul>
         <li><b>Stop at any time</b> with <K>G</K>. What is done is kept, and the next run carries on from there.</li>

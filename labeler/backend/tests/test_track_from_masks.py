@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from app.api import annotations as annotations_api, projects as projects_api, sam as sam_api
 from app.schemas.sam import PropagateRequest, SegmentRequest
 from app.services.annotation_store import AnnotationStore
+from app.services.performance import PerformanceMonitor
 from app.services.sam_tracker import _inner_point, _without_specks
 from app.utils.mask import read_mask_png
 from tests.test_yolo_labeling import HEIGHT, WIDTH, ProjectCase
@@ -61,6 +62,9 @@ class TrackFromMasksTests(ProjectCase):
             patcher = patch.multiple(api, sam_service=self.sam, annotation_store=self.store, video_service=videos, settings=SimpleNamespace(projects_dir=self.root))
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = patch.object(sam_api, 'performance', PerformanceMonitor(self.root / 'performance.csv'))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         patcher = patch.multiple(annotations_api, annotation_store=self.store, video_service=videos)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -114,6 +118,14 @@ class TrackFromMasksTests(ProjectCase):
         self.assertEqual(self.propagate(0, 30, 'forward'), [([(14, [1, 2])], 21, 30)])
         self.segment(25, [(12, 0)], 1)  # a cut needs no fresh positive click first
         self.assertIsNotNone(self.sam.priors[-1])
+
+    def test_an_outdated_mask_comes_back_outdated(self):
+        self.segment(0, [(15, 1)])
+        self.propagate(0, 9)
+        self.segment(3, [(15, 1)], 1)
+        self.segment(6, [(15, 1)], 1)
+        projects_api.forget_click('p', 1, 6, 'v', 's')
+        self.assertEqual(self.frames('stale'), [(4, 9)])
 
     def test_unlinked_objects_stay_out_until_clicked(self):
         self.segment(0, [(15, 1)])

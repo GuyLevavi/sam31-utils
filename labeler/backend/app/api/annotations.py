@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from app.api.deps import annotation_store, settings, video_service
+from app.api.numbers import keeps_numbers
 from app.schemas.annotation import BatchDeleteAnnotationsRequest, ManualBBoxRequest, ManualMaskRequest, ManualPolygonRequest
 from app.utils.mask import (
     area_from_mask,
@@ -15,7 +16,7 @@ from app.utils.mask import (
     read_mask_png,
     save_mask_png,
 )
-from app.utils.paths import mask_path, project_dir, rel_to_project
+from app.utils.paths import project_dir, rel_to_project
 
 router = APIRouter(prefix="/api/projects/{project_id}/annotations", tags=["annotations"])
 
@@ -34,6 +35,7 @@ def get_annotations(project_id: str, video_id: str | None = Query(default=None))
 
 
 @router.post("/mask")
+@keeps_numbers
 def save_manual_mask(project_id: str, payload: ManualMaskRequest, video_id: str | None = Query(default=None)) -> dict:
     if payload.format != "png_base64":
         raise HTTPException(status_code=400, detail="Only png_base64 masks are implemented in phase 4")
@@ -41,7 +43,7 @@ def save_manual_mask(project_id: str, payload: ManualMaskRequest, video_id: str 
     mask = mask_from_base64_png(payload.mask)
     obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
     object_id = int(obj["object_id"])
-    path = mask_path(settings.projects_dir, project_id, object_id, payload.frame_index, resolved_video_id)
+    path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[object_id]
     save_mask_png(mask, path)
     root = project_dir(settings.projects_dir, project_id)
     ann = {
@@ -60,6 +62,7 @@ def save_manual_mask(project_id: str, payload: ManualMaskRequest, video_id: str 
 
 
 @router.post("/polygon")
+@keeps_numbers
 def save_manual_polygon(project_id: str, payload: ManualPolygonRequest, video_id: str | None = Query(default=None)) -> dict:
     root = project_dir(settings.projects_dir, project_id)
     project = root / "project.json"
@@ -75,7 +78,7 @@ def save_manual_polygon(project_id: str, payload: ManualPolygonRequest, video_id
     )
     obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
     object_id = int(obj["object_id"])
-    path = mask_path(settings.projects_dir, project_id, object_id, payload.frame_index, resolved_video_id)
+    path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[object_id]
     save_mask_png(mask, path)
     ann = {
         "object_id": object_id,
@@ -93,6 +96,7 @@ def save_manual_polygon(project_id: str, payload: ManualPolygonRequest, video_id
 
 
 @router.post("/bbox")
+@keeps_numbers
 def save_manual_bbox(project_id: str, payload: ManualBBoxRequest, video_id: str | None = Query(default=None)) -> dict:
     root = project_dir(settings.projects_dir, project_id)
     project = root / "project.json"
@@ -114,7 +118,7 @@ def save_manual_bbox(project_id: str, payload: ManualBBoxRequest, video_id: str 
     mask[top:bottom, left:right] = True
     obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
     object_id = int(obj["object_id"])
-    path = mask_path(settings.projects_dir, project_id, object_id, payload.frame_index, resolved_video_id)
+    path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[object_id]
     save_mask_png(mask, path)
     ann = {
         "object_id": object_id,

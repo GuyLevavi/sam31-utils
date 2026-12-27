@@ -1,6 +1,6 @@
 // label_ui_kit: one propagation at a time, run outside React so drawing can never hold up the stream or Stop.
 import { create } from "zustand";
-import { cancelPropagation, propagate, type PropagatePlan } from "../api/sam";
+import { cancelPropagation, propagate, type PropagatePlan, type Speed } from "../api/sam";
 import { invalidateFrameAnnotations, invalidateVideoAnnotations } from "../api/annotation";
 import { isCurrentProject } from "../utils/project";
 import { requestError } from "../utils/say";
@@ -11,14 +11,21 @@ import { loadTracks } from "./trackStore";
 export type Direction = "forward" | "backward" | "bidirectional";
 
 interface Run { projectId: string; videoId?: string; sessionId: string; label: string; controller: AbortController }
-interface PropagationState { run?: Run; stopping: boolean; frame: number; done: number; total: number; message: string }
+interface PropagationState { run?: Run; renumbering?: boolean; stopping: boolean; frame: number; done: number; total: number; message: string; speed?: Speed }
 
 export const usePropagationStore = create<PropagationState>(() => ({ stopping: false, frame: 0, done: 0, total: 0, message: "" }));
 const set = usePropagationStore.setState;
-export const isRunning = () => Boolean(usePropagationStore.getState().run);
+export const isRunning = () => Boolean(usePropagationStore.getState().run) || Boolean(usePropagationStore.getState().renumbering);
 
 const PAINT_MS = 200;    // the page is updated at most this often, however fast frames arrive
 const TRACKS_MS = 1500;
+
+/** " GPU 18.2 of 40 GB, RAM 9.1 of 64 GB", as far as known. */
+export function memoryText(speed: Speed): string {
+  const part = (name: string, used?: number, total?: number) => used === undefined ? [] : [`${name} ${used.toFixed(1)}${total ? ` of ${Math.round(total)}` : ""} GB`];
+  const parts = [...part("GPU", speed.gpu_used_gb, speed.gpu_total_gb), ...part("RAM", speed.ram_used_gb, speed.ram_limit_gb)];
+  return parts.length ? ` ${parts.join(", ")}` : "";
+}
 
 export async function startPropagation(options: { objectIds: number[]; untracked: number[]; start: number; end: number; direction: Direction; redo: boolean }) {
   const project = useProjectStore.getState().project;
@@ -27,7 +34,7 @@ export async function startPropagation(options: { objectIds: number[]; untracked
   if (!options.objectIds.length) { set({ message: options.untracked.length ? "None of these objects is tracked now. Click each one once, then propagate." : "Nothing to propagate yet: click on an object first." }); return; }
   const label = project.videos.find(video => video.videoId === project.activeVideoId)?.name ?? project.name;
   const run: Run = { projectId: project.projectId, videoId: project.activeVideoId, sessionId, label, controller: new AbortController() };
-  set({ run, stopping: false, frame: options.start, done: 0, total: 0, message: "Checking what is missing…" });
+  set({ run, stopping: false, frame: options.start, done: 0, total: 0, speed: undefined, message: "Checking what is missing…" });
 
   const fresh = new Set<number>();
   const covered = new Set<number>();  // a frame is done twice when some objects run forward over it and others backward
@@ -48,6 +55,7 @@ export async function startPropagation(options: { objectIds: number[]; untracked
   };
 
   let message: string;
+  let speed: Speed | undefined;
   try {
     const result = await propagate(run.projectId, { session_id: sessionId, object_ids: options.objectIds, start_frame: options.start,
       end_frame: options.end, direction: options.direction, mode: "auto", redo: options.redo }, run.videoId, {
@@ -56,6 +64,7 @@ export async function startPropagation(options: { objectIds: number[]; untracked
         plan = value;
         if (usePropagationStore.getState().run === run) set({ total: value.total, message: value.total ? `${value.object_ids.length} object${value.object_ids.length === 1 ? "" : "s"} to track` : "" });
       },
+      onSpeed: (speed) => { if (usePropagationStore.getState().run === run) set({ speed }); },
       onFrame: (frame) => {
         done += 1;
         fresh.add(frame);
@@ -63,10 +72,12 @@ export async function startPropagation(options: { objectIds: number[]; untracked
         timer ??= window.setTimeout(paint, PAINT_MS);
       }
     });
+    speed = result.speed;
     if (result.cancelled) message = `Stopped after ${covered.size} frames. Propagate again to continue from here.`;
     else if (plan?.total === 0) message = `Nothing left to do ${options.direction === "forward" ? "after" : options.direction === "backward" ? "before" : "around"} the clicks in this range. Tick Redo to track it again.`;
     else message = `Done: ${covered.size} frames.`;
     const skipped = [...options.untracked, ...(plan?.untracked ?? [])];
+    if (speed?.fps && speed.seconds) message += ` ${speed.fps.toFixed(1)} fps, ${Math.round(speed.seconds)} s.${memoryText(speed)}`;
     if (skipped.length) message += ` Skipped, not tracked now: ${skipped.map(id => `#${id}`).join(", ")} (click them once first).`;
   } catch (error) {
     message = run.controller.signal.aborted ? `Stopped after ${covered.size} frames. Propagate again to continue from here.` : requestError(error, "Propagation failed.");

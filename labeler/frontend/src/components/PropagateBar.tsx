@@ -1,7 +1,7 @@
 import { Repeat, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useAnnotationStore } from "../store/annotationStore";
-import { isRunning, startPropagation, stopPropagation, usePropagationStore, type Direction } from "../store/propagationStore";
+import { isRunning, memoryText, startPropagation, stopPropagation, usePropagationStore, type Direction } from "../store/propagationStore";
 import { useProjectStore } from "../store/projectStore";
 import { countFrames, useTrackStore } from "../store/trackStore";
 import HelpTip from "./HelpTip";
@@ -12,7 +12,7 @@ export default function PropagateBar() {
   const linked = useAnnotationStore((state) => state.sessionObjectIds);
   const objects = useProjectStore((state) => state.objects);
   const tracked = linked.filter(id => objects.some(object => object.objectId === id));  // deleting masks can delete an object
-  const { run, stopping, frame, done, total, message } = usePropagationStore();
+  const { run, stopping, frame, done, total, message, speed } = usePropagationStore();
   const last = Math.max(0, (project?.frameCount ?? 1) - 1);
   const [direction, setDirection] = useState<Direction>(() => { try { return (localStorage.getItem("propagateDirection") as Direction) || "forward"; } catch { return "forward"; } });
   const [start, setStart] = useState(0);
@@ -51,6 +51,7 @@ export default function PropagateBar() {
       {run ? <div className="propagate-progress">
         <progress value={total ? done : undefined} max={total || undefined} />
         <span>{total ? `${Math.min(100, Math.floor(100 * done / total))}% · frame ${frame}` : ""}{elsewhere ? ` · ${run.label}` : ""}</span>
+        {speed && <span className="propagate-speed" title="Speed over the last seconds, and memory in use now on the GPU and in the pod. The record is in performance.csv in the labels folder.">{(speed.fps_now ?? 0).toFixed(1)} fps ·{memoryText(speed)}</span>}
       </div> : <>
         <select aria-label="Direction" value={direction} onChange={(event) => setDirection(event.target.value as Direction)}>
           <option value="forward">Forward</option>

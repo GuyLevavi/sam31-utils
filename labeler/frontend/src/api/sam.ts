@@ -1,5 +1,6 @@
 import axios from "axios";
 import type { SegmentPayload } from "../types/sam";
+import type { normalizeObject } from "../utils/project";
 import { api } from "./client";
 
 export async function startSession(projectId: string, videoId?: string) {
@@ -25,6 +26,11 @@ export async function resetSession(projectId: string, sessionId: string, videoId
     { params: videoId ? { video_id: videoId } : undefined }
   );
   return data as { ok: boolean; session_id: string };
+}
+
+export async function renumberObjects(projectId: string, sessionId?: string, videoId?: string) {
+  const { data } = await api.post(`/projects/${projectId}/sam/renumber`, { session_id: sessionId ?? "" }, { params: videoId ? { video_id: videoId } : undefined });
+  return data as { moved: Record<number, number>; objects: Parameters<typeof normalizeObject>[0][] };
 }
 
 export async function switchBackend(backend: string) {
@@ -58,8 +64,8 @@ export async function propagate(
   projectId: string,
   payload: Record<string, unknown>,
   videoId: string | undefined,
-  options: { onPlan: (plan: PropagatePlan) => void; onFrame: (frameIndex: number) => void; signal: AbortSignal }
-): Promise<{ cancelled: boolean }> {
+  options: { onPlan: (plan: PropagatePlan) => void; onFrame: (frameIndex: number) => void; onSpeed: (speed: Speed) => void; signal: AbortSignal }
+): Promise<{ cancelled: boolean; speed?: Speed }> {
   const params = videoId ? `?video_id=${encodeURIComponent(videoId)}` : "";
   const response = await fetch(`api/projects/${projectId}/sam/propagate${params}`, {
     method: "POST",
@@ -86,11 +92,12 @@ export async function propagate(
       const event = JSON.parse(line) as PropagateEvent;
       if (event.type === "frame") options.onFrame(event.frame_index);
       else if (event.type === "plan") options.onPlan(event);
+      else if (event.type === "speed") options.onSpeed(event);
       else if (event.type === "error") throw new Error(event.detail);
       else if (event.type === "done" || event.type === "cancelled") {
         // Do not wait for EOF: a proxy may keep the connection open after the last event.
         void reader.cancel().catch(() => undefined);
-        return { cancelled: event.type === "cancelled" };
+        return { cancelled: event.type === "cancelled", speed: event.speed };
       }
     }
   }
@@ -108,11 +115,15 @@ export async function cancelPropagation(projectId: string, sessionId: string, vi
 
 export interface PropagatePlan { total: number; object_ids: number[]; untracked: number[] }
 
+/** Measured on the server; memory in GB, left out where the pod does not tell. In the result of a run it is the highest value. */
+export interface Speed { fps?: number; fps_now?: number; seconds?: number; gpu_used_gb?: number; gpu_total_gb?: number; ram_used_gb?: number; ram_limit_gb?: number; ram_labeler_gb?: number }
+
 type PropagateEvent =
+  | ({ type: "speed" } & Speed)
   | ({ type: "plan" } & PropagatePlan)
   | { type: "frame"; frame_index: number; object_ids: number[] }
   | { type: "heartbeat" }
-  | { type: "done" | "cancelled"; backend: string }
+  | { type: "done" | "cancelled"; backend: string; speed?: Speed }
   | { type: "error"; detail: string };
 
 interface BackendSwitchResult {

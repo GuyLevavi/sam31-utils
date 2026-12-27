@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
+import { closeNumberGaps } from "../store/renumberStore";
 import { pendingStart, toggleSkip, useSkipStore } from "../store/skipStore";
 import { inRanges, loadTracks, useTrackStore } from "../store/trackStore";
 import HelpTip from "./HelpTip";
@@ -91,6 +92,8 @@ export default function Dock() {
   const tracked = useMemo(() => new Set(sessionId ? sessionObjectIds : []), [sessionId, sessionObjectIds]);
   if (!project || project.frameCount === 0) return null;
 
+  const gaps = objects.every(object => object.objectId > 0) && objects.some(object => object.objectId > objects.length);
+
   function resize(event: ReactPointerEvent) {
     event.preventDefault();
     const from = event.clientY;
@@ -164,6 +167,7 @@ export default function Dock() {
           <div className="dock-head-label">
             Objects <span className="dock-count">{objects.length}</span>
             {below > 0 && <button className="dock-more" title="Scroll down to them. Drag the top edge of this bar to see more rows at once." onClick={() => body.current?.scrollBy({ top: body.current.clientHeight - 2 * ROW_HEIGHT, behavior: "smooth" })}>{below} more ↓</button>}
+            {gaps && <button className="dock-reset" title="Deleting objects left gaps in the numbers. Move the higher numbers down; masks, classes and clicks stay with their object." onClick={() => void closeNumberGaps()}>Renumber 1–{objects.length}</button>}
             <HelpTip topic="timeline" title="objects bar" />
             {zoomed && <button className="dock-reset" title="Show the whole clip" onClick={() => setView({ start: 0, end: last })}>{view.start}–{view.end} ✕</button>}
           </div>

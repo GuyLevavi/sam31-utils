@@ -225,6 +225,14 @@ function adopt(temporary: number, objectId: number) {
   });
 }
 
+/** The objects got other numbers. */
+export function moveClicks(now: (objectId: number) => number) {
+  const move = (sets: PointSets): PointSets => Object.fromEntries(Object.entries(sets).map(([id, frames]) => [now(Number(id)), frames]));
+  confirmed = move(confirmed);
+  history = history.map(job => ({ ...job, objectId: now(job.objectId) }));
+  useClickStore.setState((state) => ({ points: move(state.points) }));
+}
+
 function upsertObject(object: TrackedObject, replaces: number) {
   useProjectStore.setState((state) => ({
     objects: state.objects.some(item => item.objectId === replaces) ? state.objects.map(item => item.objectId === replaces ? object : item)

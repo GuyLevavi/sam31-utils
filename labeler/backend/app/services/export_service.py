@@ -96,11 +96,11 @@ class ExportService:
             return out
         if export_format == 'mask_png':
             self._report(3, 'Counting mask files')
-            masks = list((base / 'masks').rglob('*.png'))
+            masks = self._mask_files(root, base, self._data(root, base))
             out = out_dir / 'mask_png.zip'
             with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
-                for index, mask in enumerate(masks):
-                    archive.write(mask, mask.relative_to(root).as_posix(), compress_type=zipfile.ZIP_STORED)
+                for index, (mask, name) in enumerate(masks):
+                    archive.write(mask, f'{base.relative_to(root).as_posix()}/{name}' if base != root else name, compress_type=zipfile.ZIP_STORED)
                     self._report(5 + 90 * (index + 1) / len(masks), f'Packing mask {index + 1}/{len(masks)}')
             return out
         if export_format == 'coco_video_json':
@@ -146,9 +146,9 @@ class ExportService:
                 archive.writestr(f'{prefix}/coco_video.json', json.dumps({'videos': [record], 'annotations': annotations}, ensure_ascii=False, indent=2))
                 for annotation in annotations:
                     merged_annotations.append({**annotation, 'id': len(merged_annotations) + 1})
-                masks = list((base / 'masks').rglob('*.png'))
-                for mask_index, mask in enumerate(masks):
-                    archive.write(mask, f'{prefix}/{mask.relative_to(base).as_posix()}', compress_type=zipfile.ZIP_STORED)
+                masks = self._mask_files(root, base, data)
+                for mask_index, (mask, name) in enumerate(masks):
+                    archive.write(mask, f'{prefix}/{name}', compress_type=zipfile.ZIP_STORED)
                     self._report(middle + (high - middle) * (mask_index + 1) / len(masks),
                                  f'video {index + 1}/{len(videos)}: packing mask {mask_index + 1}/{len(masks)}')
                 summary.append({'video_id': video.get('video_id'), 'name': video.get('name'),
@@ -158,6 +158,15 @@ class ExportService:
             archive.writestr('coco_all_videos.json', json.dumps({'videos': merged_videos, 'annotations': merged_annotations}, ensure_ascii=False, indent=2))
         self._report(95, 'All videos packed')
         return out
+
+    @staticmethod
+    def _mask_files(root: Path, base: Path, data: dict) -> list[tuple[Path, str]]:
+        """Masks in use and their names in an archive. Files on disk may belong to frames an object was taken off, and
+        their folder keeps the number the object had first."""
+        files = [(root / annotation['mask_path'], f'masks/object_{object_id}/{int(frame):06d}.png')
+                 for frame, content in data.get('frames', {}).items() for object_id, annotation in content.get('objects', {}).items()
+                 if annotation.get('mask_path')]
+        return [(path, name) for path, name in files if path.is_file()]
 
     def _coco_video_record(self, video: dict) -> dict:
         video_id = video.get("video_id") or "legacy"

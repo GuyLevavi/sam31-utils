@@ -17,7 +17,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.api.deps import annotation_store, sam_service, settings, video_service, account_store
+from app.api.deps import annotation_store, export_jobs, performance, sam_service, settings, video_service, account_store
+from app.api.numbers import NumbersInUse, changing_numbers, keeps_numbers
 from app.services.sam_pool import GPUCapacityError
 from app.services.gpu_resources import GPUResourceError
 from app.services.gpu_settings import GPUSettings
@@ -25,7 +26,7 @@ from app.services.propagation_plan import Pass, build_plan, seed_groups
 from app.api.auth import admin_user
 from app.schemas.sam import PropagateRequest, SegmentRequest
 from app.utils.mask import area_from_mask, bbox_from_mask, polygons_from_mask, read_mask_png, save_mask_png
-from app.utils.paths import mask_path, project_dir, rel_to_project
+from app.utils.paths import project_dir, rel_to_project
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/projects/{project_id}/sam", tags=["sam"])
@@ -52,6 +53,7 @@ class Correction:
     points: list[dict]
     mask: np.ndarray | None
     annotation: dict | None
+    state: tuple | None = None  # whether that mask was out of date
 
 
 CORRECTIONS_KEPT = 200
@@ -83,7 +85,8 @@ def _start_correction(project_id: str, video_id: str | None, object_id: int, fra
     known = _corrections.get(key)
     if not (known and annotation and annotation.get('is_keyframe') and any(p in known.points for p in points)):
         path = project_dir(settings.projects_dir, project_id) / annotation['mask_path'] if annotation else None
-        known = Correction([], read_mask_png(path) if path and path.is_file() else None, annotation)
+        known = Correction([], read_mask_png(path) if path and path.is_file() else None, annotation,
+                           annotation_store.track_state(project_id, object_id, frame_index, video_id))
     _corrections[key] = replace(known, points=points)
     _corrections.move_to_end(key)
     while len(_corrections) > CORRECTIONS_KEPT:
@@ -97,6 +100,7 @@ def undo_correction(project_id: str, video_id: str | None, object_id: int, frame
     if known and known.mask is not None and not known.annotation.get('is_keyframe'):
         save_mask_png(known.mask, project_dir(settings.projects_dir, project_id) / known.annotation['mask_path'])
         annotation_store.save_frame_object(project_id, frame_index, known.annotation, is_keyframe=False, video_id=video_id)
+        annotation_store.restore_track_state(project_id, object_id, frame_index, known.state, video_id)
 
 
 def still_tracked(project_id: str, session_id: str | None, video_id: str | None, object_id: int) -> bool:
@@ -295,6 +299,7 @@ def close_session(project_id: str, payload: ResetSessionRequest) -> dict:
 
 
 @router.post("/segment")
+@keeps_numbers
 def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Query(default=None)) -> dict:
     _check_video_session(project_id, payload.session_id, video_id)
     root = project_dir(settings.projects_dir, project_id)
@@ -370,7 +375,7 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
             payload.frame_index,
             resolved_video_id,
         )
-        path = mask_path(settings.projects_dir, project_id, result["object_id"], payload.frame_index, resolved_video_id)
+        path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[result_object_id]
         save_mask_png(result["mask"], path)
         ann = _annotation(project_id, result, path, is_keyframe=True)
         annotation_store.save_frame_object(project_id, payload.frame_index, ann, is_keyframe=True, video_id=resolved_video_id)
@@ -407,6 +412,7 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
             raise HTTPException(409, "SAM is still finishing the previous propagation; try again in a moment.")
         _runs[key] = run
     events: queue.Queue[dict] = queue.Queue(maxsize=64)
+    measured = None
 
     def publish(event: dict, last: bool = False) -> None:
         # Never wait on the browser once stopped: a frozen tab or a stalled proxy used to block SAM here for good.
@@ -419,7 +425,14 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
                 if time.monotonic() - run.client_seen > CLIENT_TIMEOUT:
                     run.cancel.set()
 
+    def report(row: dict) -> None:
+        try:
+            events.put_nowait({"type": "speed", **row})
+        except queue.Full:
+            pass
+
     def worker() -> None:
+        nonlocal measured
         try:
             from_masks = sam_service.tracks_from_masks()
             tracked = _trackable(project_id, payload.session_id, resolved_video_id) if from_masks else _prompted.get(payload.session_id, {})
@@ -435,6 +448,9 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
             publish({"type": "plan", "total": sum(len(item) for item in plan), "object_ids": sorted({o for item in plan for o in item.objects}),
                      "passes": [[list(item.objects), item.start, item.end] for item in plan],
                      "untracked": [int(v) for v in wanted if int(v) not in object_ids]})
+            if plan:
+                clip = (video_service.video_info(project_id, resolved_video_id) or {}).get('name') or project_id
+                measured = performance.begin(clip, len({o for item in plan for o in item.objects}), sum(len(item) for item in plan), report)
             for item in plan:
                 if run.cancel.is_set():
                     break
@@ -457,6 +473,8 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
         with _runs_lock:
             if _runs.get(key) is run:
                 _runs.pop(key)
+        if measured:
+            final['speed'] = performance.end(measured, final['type'] if final['type'] != 'error' else f"error: {final['detail']}"[:200])
         publish(final, last=True)
 
     def save(item: Pass, need: dict[int, set[int]], frame: dict) -> None:
@@ -464,8 +482,11 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
             return
         frame_index = int(frame["frame_index"])
         object_ids = [o for o in item.objects if frame_index in need[o]]
+        began = time.monotonic()
         if object_ids:
             _save_propagated_frame(project_id, frame_index, frame.get("objects") or [], object_ids, resolved_video_id)
+        if measured:
+            measured.frame(time.monotonic() - began)
         publish({"type": "frame", "frame_index": frame_index, "object_ids": object_ids})
 
     async def stream():
@@ -491,6 +512,34 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
     return StreamingResponse(stream(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
 
 
+@router.post("/renumber")
+def renumber_objects(project_id: str, payload: ResetSessionRequest, video_id: str | None = Query(default=None)) -> dict:
+    """Close gaps in the object numbers. Refused while anything runs that remembers the old numbers."""
+    resolved_video_id = video_service.active_video_id(project_id, video_id)
+    if not sam_service.tracks_from_masks():
+        raise HTTPException(409, "Numbers cannot change while SAM's own session does the tracking (SAM_TRACK_FROM_MASKS=false).")
+    if export_jobs.active(project_id):
+        raise HTTPException(409, "An export is running. Try again when it is finished.")
+    with _runs_lock:
+        if any(key.startswith(_propagation_cancel_key(project_id, '', resolved_video_id)) and _active_run(key) for key in list(_runs)):
+            raise HTTPException(409, "Propagation is running. Stop it first.")
+        try:
+            with changing_numbers(project_id):
+                numbers = annotation_store.renumber(project_id, resolved_video_id)
+        except NumbersInUse as exc:
+            raise HTTPException(409, str(exc)) from exc
+        corrections = {key: known for key, known in _corrections.items() if key[:2] == (project_id, resolved_video_id)}
+        for key in corrections:
+            del _corrections[key]
+        for key, known in corrections.items():
+            if key[2] in numbers:  # a deleted object's number now belongs to another one
+                number = numbers[key[2]]
+                _corrections[(*key[:2], number, key[3])] = replace(known, annotation=known.annotation and {**known.annotation, 'object_id': number, 'track_id': number})
+        if payload.session_id in _unlinked:
+            _unlinked[payload.session_id] = {numbers[old] for old in _unlinked[payload.session_id] if old in numbers}
+    return {"moved": {old: new for old, new in numbers.items() if old != new}, "objects": list(annotation_store.object_records(project_id, resolved_video_id).values())}
+
+
 @router.post("/propagate/cancel")
 def cancel_propagation(project_id: str, payload: CancelPropagationRequest, video_id: str | None = Query(default=None)) -> dict:
     """Stop the run. `finished` says whether SAM has let go of the session, so the page need not trust the stream."""
@@ -502,12 +551,14 @@ def cancel_propagation(project_id: str, payload: CancelPropagationRequest, video
 
 
 def _save_propagated_frame(project_id: str, frame_index: int, results: list[dict], object_ids: list[int], video_id: str | None) -> None:
+    files = annotation_store.mask_files(project_id, frame_index, video_id)
+
     def store(result: dict) -> dict:
-        path = mask_path(settings.projects_dir, project_id, result["object_id"], frame_index, video_id)
+        path = files[int(result["object_id"])]
         save_mask_png(result["mask"], path)
         return _annotation(project_id, result, path, is_keyframe=False)
 
-    annotations = list(_savers.map(store, [result for result in results if int(result["object_id"]) in object_ids]))
+    annotations = list(_savers.map(store, [result for result in results if int(result["object_id"]) in object_ids and int(result["object_id"]) in files]))
     found = {int(ann["object_id"]) for ann in annotations}
     annotation_store.save_tracked_frame(project_id, frame_index, annotations, [o for o in object_ids if o not in found], video_id)
 

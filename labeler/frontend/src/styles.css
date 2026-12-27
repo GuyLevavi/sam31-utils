@@ -1369,6 +1369,7 @@ kbd { background: #f4f7f8; border: 1px solid #b9c6cc; border-bottom-width: 2px; 
 .propagate-bar .command, .propagate-bar .primary { flex: none; font-size: 12px; gap: 6px; min-height: 26px; padding: 0 10px; }
 .propagate-progress { align-items: center; display: flex; flex: none; font-variant-numeric: tabular-nums; gap: 8px; white-space: nowrap; }
 .propagate-progress progress { accent-color: #0f766e; height: 8px; width: 180px; }
+.propagate-speed { color: #64748b; }
 .propagate-message { color: #0f655f; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dock-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: scroll; position: relative; }
 .dock-head { background: #f4f7f8; border-bottom: 1px solid #d6dde0; display: flex; height: 24px; position: sticky; top: 0; z-index: 4; }

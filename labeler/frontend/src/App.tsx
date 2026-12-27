@@ -14,6 +14,7 @@ import { undoClick } from "./store/clickStore";
 import { toggleAbsent, toggleEnd, toggleStart } from "./store/absentStore";
 import { cancelSkip, toggleSkip } from "./store/skipStore";
 import { useProjectStore } from "./store/projectStore";
+import { usePropagationStore } from "./store/propagationStore";
 import { useTrackStore } from "./store/trackStore";
 import { updateObject } from "./api/project";
 import { say } from "./utils/say";
@@ -46,6 +47,12 @@ function Workspace() {
         if (event.key === "Escape" || event.key === "?") { event.preventDefault(); setHelp(undefined); }
         return;
       }
+      if (usePropagationStore.getState().renumbering) { event.preventDefault(); return; }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        event.preventDefault();  // also with a field in focus: the browser would leave the page
+        if (!document.querySelector("[data-project-management], .account-modal")) jumpToKeyframe(event.key === "ArrowLeft" ? -1 : 1);
+        return;
+      }
       if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
         const tool = useAnnotationStore.getState().tool;  // the outline and polygon tools undo their own steps
@@ -71,12 +78,7 @@ function Workspace() {
         state.setFrameIndex(last);
       } else if (event.key === "[" || event.key === "]") {
         event.preventDefault();
-        const selected = useProjectStore.getState().selectedObjectId;
-        const frames = selected === undefined ? state.annotatedFrames : useTrackStore.getState().tracks[selected]?.keys ?? [];
-        const target = event.key === "["
-          ? [...frames].reverse().find(frame => frame < state.frameIndex)
-          : frames.find(frame => frame > state.frameIndex);
-        if (target !== undefined) state.setFrameIndex(Math.min(last, target));
+        jumpToKeyframe(event.key === "[" ? -1 : 1);
       } else if (event.key === "Enter") {
         if (event.target instanceof HTMLButtonElement) return;
         event.preventDefault();
@@ -169,6 +171,16 @@ function Workspace() {
       {help && <HelpWindow topic={help} onTopic={setHelp} onClose={() => setHelp(undefined)} />}
     </div>
   );
+}
+
+/** Go to the next or previous frame where the selected object was clicked on, drawn or found; with none selected, to any frame with masks. */
+function jumpToKeyframe(direction: -1 | 1) {
+  const { frameIndex, annotatedFrames, setFrameIndex } = useAnnotationStore.getState();
+  const selected = useProjectStore.getState().selectedObjectId;
+  const frames = selected === undefined ? annotatedFrames : useTrackStore.getState().tracks[selected]?.keys ?? [];
+  const target = direction < 0 ? [...frames].reverse().find(frame => frame < frameIndex) : frames.find(frame => frame > frameIndex);
+  if (target !== undefined) setFrameIndex(target);
+  else if (selected !== undefined) say(`#${selected} has no clicked frame ${direction < 0 ? "before" : "after"} this one.`);
 }
 
 const DIGIT_GAP = 800;  // ms between digits of one object number

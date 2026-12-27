@@ -131,6 +131,11 @@ class ExportJobs:
                 self._processes.pop(job_id, None)
             spec.unlink(missing_ok=True)
 
+    def active(self, project_id: str) -> bool:
+        with self._lock:
+            return any(job_id in self._processes or (path.exists() and json.loads(path.read_text(encoding='utf-8'))['status'] not in TERMINAL)
+                       for job_id, (owner, path) in self._jobs.items() if owner == project_id)
+
     @contextmanager
     def project_deletion(self, project_id: str):
         with self._lock:
