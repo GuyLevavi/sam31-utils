@@ -10,8 +10,9 @@ import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from contextlib import contextmanager
 from functools import partial
-from typing import Iterable
+from typing import Iterable, Iterator
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -38,6 +39,12 @@ class PropagationRun:
     cancel: threading.Event = field(default_factory=threading.Event)
     finished: threading.Event = field(default_factory=threading.Event)
     client_seen: float = field(default_factory=time.monotonic)  # last time the browser took something off the stream
+    # What the user does to objects while it runs. Everything below is guarded by `saving`, held while a frame is saved.
+    saving: threading.RLock = field(default_factory=threading.RLock)
+    ids: set[int] = field(default_factory=set)      # objects it tracks
+    changed: set[int] = field(default_factory=set)  # touched since the last plan: what SAM finds for them now follows the old state
+    left: dict[int, set[int]] = field(default_factory=dict)  # Redo: frames still to be done again
+    marking: int = 0  # clicks waiting for their result
 
 
 CLIENT_TIMEOUT = 45  # seconds without the browser reading before a run is stopped
@@ -59,6 +66,51 @@ class Correction:
 
 CORRECTIONS_KEPT = 200
 _corrections: OrderedDict[tuple, Correction] = OrderedDict()  # (project, video, object, frame)
+
+
+@contextmanager
+def hold_runs(project_id: str, video_id: str | None, object_ids: Iterable[int] = (), join: bool = False, gone: bool = False) -> Iterator[list[PropagationRun]]:
+    """Change saved masks while a propagation of this video may be running: it saves nothing meanwhile, drops what it finds
+    for these objects from here on, and plans them again. join: objects it did not track take part from now on."""
+    prefix = _propagation_cancel_key(project_id, '', video_id)
+    with _runs_lock:
+        runs = [run for key, run in _runs.items() if key.startswith(prefix) and not run.finished.is_set()]
+    for run in runs:
+        run.saving.acquire()
+    try:
+        for run in runs:
+            run.changed.update(object_ids)
+            if join:
+                run.ids.update(object_ids)
+            if gone:
+                run.ids.difference_update(object_ids)
+                for object_id in object_ids:
+                    run.left.pop(object_id, None)
+        yield runs
+    finally:
+        for run in runs:
+            run.saving.release()
+
+
+def join_runs(runs: list[PropagationRun], object_id: int) -> None:
+    """A new object takes part in these runs, which are on hold."""
+    for run in runs:
+        run.ids.add(object_id)
+        run.changed.add(object_id)
+
+
+@contextmanager
+def _marking(project_id: str, video_id: str | None, object_id: int) -> Iterator[None]:
+    """A click on its way: a propagation that gets to its end meanwhile waits for it."""
+    with hold_runs(project_id, video_id, [object_id]) as runs:
+        for run in runs:
+            run.marking += 1
+    try:
+        yield
+    finally:
+        for run in runs:
+            with run.saving:
+                run.marking -= 1
 
 
 def _active_run(key: str) -> PropagationRun | None:
@@ -303,6 +355,9 @@ def close_session(project_id: str, payload: ResetSessionRequest) -> dict:
 @keeps_numbers
 def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Query(default=None)) -> dict:
     _check_video_session(project_id, payload.session_id, video_id)
+    with hold_runs(project_id, video_service.active_video_id(project_id, video_id)) as runs:
+        if runs and not (payload.points and sam_service.marks_while_tracking()):
+            raise HTTPException(409, "Propagation is running. Stop it first (G).")
     root = project_dir(settings.projects_dir, project_id)
     resolved_video_id = video_service.active_video_id(project_id, video_id)
     base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
@@ -329,6 +384,14 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
         created_object_id = object_id
     from_masks = sam_service.tracks_from_masks()
     points = [p.model_dump() for p in payload.points]
+    if not points:
+        return _segment(project_id, payload, resolved_video_id, root, image_path, image_size, object_id, created_object_id, id_base, from_masks, points)
+    with _marking(project_id, resolved_video_id, object_id):
+        return _segment(project_id, payload, resolved_video_id, root, image_path, image_size, object_id, created_object_id, id_base, from_masks, points)
+
+
+def _segment(project_id: str, payload: SegmentRequest, resolved_video_id: str | None, root: Path, image_path: Path, image_size: list[int] | None,
+             object_id: int | None, created_object_id: int | None, id_base: int, from_masks: bool, points: list[dict]) -> dict:
     try:
         if not from_masks and payload.points and created_object_id is None and not payload.retrack and _prompted.get(payload.session_id or '', {}).get(object_id) \
                 and annotation_store.is_lost(project_id, object_id, payload.frame_index, resolved_video_id):
@@ -367,45 +430,50 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
         _remember_prompt(payload.session_id, [object_id], payload.frame_index, session_reset)
         return {"frame_index": payload.frame_index, "objects": {str(object_id): {"object": annotation_store.object_records(project_id, resolved_video_id).get(str(object_id))}}, "session_reset": session_reset}
     objects = {}
-    for result in results:
-        result_object_id = int(result["object_id"])
-        obj = annotation_store.ensure_object(
-            project_id,
-            result_object_id,
-            payload.category or payload.text,
-            payload.frame_index,
-            resolved_video_id,
-        )
-        path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[result_object_id]
-        save_mask_png(result["mask"], path)
-        ann = _annotation(project_id, result, path, is_keyframe=True)
-        annotation_store.save_frame_object(project_id, payload.frame_index, ann, is_keyframe=True, video_id=resolved_video_id)
-        overlay_url = f"api/projects/{project_id}/frames/{payload.frame_index}/overlay"
-        if resolved_video_id:
-            overlay_url = f"{overlay_url}?video_id={resolved_video_id}"
-        objects[str(result["object_id"])] = {**ann, "mask_url": _mask_url(project_id, result["object_id"], payload.frame_index, resolved_video_id), "overlay_url": overlay_url, "object": obj}
-    _remember_prompt(payload.session_id, [int(v) for v in objects], payload.frame_index, session_reset)
-    if payload.points and object_id is not None:
-        annotation_store.mark_corrected(project_id, object_id, payload.frame_index, resolved_video_id)
-    annotation_store.add_prompt(project_id, {
-        "frame_index": payload.frame_index,
-        "object_id": object_id,
-        "prompt_type": "box" if payload.box else ("point" if payload.points else "text"),
-        "box": payload.box,
-        "points": points,
-        "text": payload.text,
-    }, resolved_video_id)
+    with hold_runs(project_id, resolved_video_id, [object_id] if points else [], join=True):
+        for result in results:
+            result_object_id = int(result["object_id"])
+            obj = annotation_store.ensure_object(
+                project_id,
+                result_object_id,
+                payload.category or payload.text,
+                payload.frame_index,
+                resolved_video_id,
+            )
+            path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[result_object_id]
+            save_mask_png(result["mask"], path)
+            ann = _annotation(project_id, result, path, is_keyframe=True)
+            annotation_store.save_frame_object(project_id, payload.frame_index, ann, is_keyframe=True, video_id=resolved_video_id)
+            overlay_url = f"api/projects/{project_id}/frames/{payload.frame_index}/overlay"
+            if resolved_video_id:
+                overlay_url = f"{overlay_url}?video_id={resolved_video_id}"
+            objects[str(result["object_id"])] = {**ann, "mask_url": _mask_url(project_id, result["object_id"], payload.frame_index, resolved_video_id), "overlay_url": overlay_url, "object": obj}
+        _remember_prompt(payload.session_id, [int(v) for v in objects], payload.frame_index, session_reset)
+        if payload.points and object_id is not None:
+            annotation_store.mark_corrected(project_id, object_id, payload.frame_index, resolved_video_id)
+        annotation_store.add_prompt(project_id, {
+            "frame_index": payload.frame_index,
+            "object_id": object_id,
+            "prompt_type": "box" if payload.box else ("point" if payload.points else "text"),
+            "box": payload.box,
+            "points": points,
+            "text": payload.text,
+        }, resolved_video_id)
     return {"frame_index": payload.frame_index, "objects": objects, "session_reset": session_reset}
 
 
-def _plan(project_id: str, payload: PropagateRequest, video_id: str | None) -> tuple[list[Pass], dict[int, set[int]], dict]:
-    """What a propagation with these settings does: its passes, the frames each object needs, and both in short for the page."""
+def _plan(project_id: str, payload: PropagateRequest, video_id: str | None, left: dict[int, set[int]] | None = None) -> tuple[list[Pass], dict[int, set[int]], dict]:
+    """What a propagation with these settings does: its passes, the frames each object needs, and both in short for the page.
+    left: when planning again during Redo, the frames not done again yet; the others count as done."""
     from_masks = sam_service.tracks_from_masks()
     tracked = _trackable(project_id, payload.session_id, video_id) if from_masks else _prompted.get(payload.session_id, {})
     low, high = sorted((max(0, payload.start_frame), max(0, payload.end_frame)))
 
     def passes(anchors: dict[int, Iterable[int]]) -> tuple[list[Pass], dict[int, set[int]]]:
-        need = annotation_store.frames_to_track(project_id, list(anchors), low, high, payload.redo, video_id)
+        need = annotation_store.frames_to_track(project_id, list(anchors), low, high, payload.redo and left is None, video_id)
+        if payload.redo and left is not None:
+            allowed = annotation_store.frames_to_track(project_id, list(anchors), low, high, True, video_id)
+            need = {o: frames | (allowed[o] & left.get(o, set())) for o, frames in need.items()}
         if from_masks:
             need = {o: frames.difference(anchors[o]) for o, frames in need.items()}
         return build_plan(need, anchors, payload.direction, annotation_store.frames_to_refill(project_id, list(anchors), video_id), from_masks), need
@@ -413,11 +481,11 @@ def _plan(project_id: str, payload: PropagateRequest, video_id: str | None) -> t
     wanted = [int(o) for o in payload.object_ids or sorted(tracked)]
     plan, need = passes({o: tracked[o] for o in wanted if tracked.get(o)})
     anchors = annotation_store.anchors(project_id, video_id) if payload.others else {}
-    left, _ = passes({o: anchors[o] for o in payload.others if anchors.get(o) and o not in need})
+    missed, _ = passes({o: anchors[o] for o in payload.others if anchors.get(o) and o not in need})
     return plan, need, {
         "total": sum(len(item) for item in plan), "object_ids": sorted({o for item in plan for o in item.objects}),
         "passes": [[list(item.objects), item.start, item.end] for item in plan],
-        "untracked": sorted({o for o in wanted if o not in need} | {o for item in left for o in item.objects})}
+        "untracked": sorted({o for o in wanted if o not in need} | {o for item in missed for o in item.objects})}
 
 
 @router.post("/propagate/plan")
@@ -464,29 +532,38 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
         nonlocal measured
         try:
             from_masks = sam_service.tracks_from_masks()
-            plan, need, summary = _plan(project_id, payload, resolved_video_id)
-            if not need:
-                raise RuntimeError("These objects have no mask to track from. Click on each one once, then propagate.")
-            publish({"type": "plan", **summary})
-            if plan:
-                performance.refuse()
-                clip = (video_service.video_info(project_id, resolved_video_id) or {}).get('name') or project_id
-                measured = performance.begin(clip, len({o for item in plan for o in item.objects}), sum(len(item) for item in plan), report, run.cancel.set)
-            for index, item in enumerate(plan):
-                if run.cancel.is_set():
-                    break
-                publish({"type": "pass", "index": index})
-                if from_masks:
-                    step = -1 if item.direction == 'backward' else 1
-                    seeds = annotation_store.seed_masks(project_id, list(item.objects), item.start, step, resolved_video_id)
-                    if seeds:
-                        sam_service.track_from_masks(
-                            project_id, payload.session_id, seed_groups(seeds, step), item.start, item.end,
-                            on_frame=partial(save, replace(item, objects=tuple(seeds)), need), should_cancel=run.cancel.is_set)
-                    continue
-                sam_service.propagate_in_video(
-                    project_id, payload.session_id, list(item.objects), item.start, item.end, item.direction, resolved_video_id,
-                    on_frame=partial(save, item, need), should_cancel=run.cancel.is_set)
+            job, first = payload, True
+            while not run.cancel.is_set():
+                with run.saving:
+                    run.changed.clear()
+                plan, need, summary = _plan(project_id, job, resolved_video_id, None if first else run.left)
+                if first and not need:
+                    raise RuntimeError("These objects have no mask to track from. Click on each one once, then propagate.")
+                with run.saving:
+                    if first:
+                        run.ids.update(need)
+                        run.left = {o: set(frames) for o, frames in need.items()} if payload.redo else {}
+                publish({"type": "plan", **summary, **({} if first else {"untracked": []})})
+                if plan and not measured:
+                    performance.refuse()
+                    clip = (video_service.video_info(project_id, resolved_video_id) or {}).get('name') or project_id
+                    measured = performance.begin(clip, len(summary["object_ids"]), summary["total"], report, run.cancel.set)
+                elif measured:
+                    measured.planned = measured.frames + summary["total"]
+                    measured.objects = max(measured.objects, len(run.ids))
+                for index, item in enumerate(plan):
+                    if run.cancel.is_set() or run.changed:  # plan again: an object that was touched may start over with the others
+                        break
+                    publish({"type": "pass", "index": index})
+                    track(item, need, from_masks)
+                deadline = time.monotonic() + 30
+                while run.marking and not run.cancel.is_set() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                with run.saving:
+                    if not run.changed:
+                        break
+                    job = payload.model_copy(update={'object_ids': sorted(run.ids) or [-1], 'others': []})
+                first = False
             final = {"type": "cancelled" if run.cancel.is_set() else "done", "backend": sam_service.backend_name()}
         except Exception as exc:
             traceback.print_exc()
@@ -501,14 +578,32 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
             final['speed'] = performance.end(measured, final['type'] if final['type'] != 'error' else f"error: {final['detail']}"[:200])
         publish(final, last=True)
 
+    def track(item: Pass, need: dict[int, set[int]], from_masks: bool) -> None:
+        def pointless() -> bool:
+            return run.cancel.is_set() or run.changed.issuperset(item.objects)
+        if not from_masks:
+            sam_service.propagate_in_video(
+                project_id, payload.session_id, list(item.objects), item.start, item.end, item.direction, resolved_video_id,
+                on_frame=partial(save, item, need), should_cancel=pointless)
+            return
+        step = -1 if item.direction == 'backward' else 1
+        seeds = annotation_store.seed_masks(project_id, list(item.objects), item.start, step, resolved_video_id)
+        if seeds:
+            sam_service.track_from_masks(
+                project_id, payload.session_id, seed_groups(seeds, step), item.start, item.end,
+                on_frame=partial(save, replace(item, objects=tuple(seeds)), need), should_cancel=pointless)
+
     def save(item: Pass, need: dict[int, set[int]], frame: dict) -> None:
         if run.cancel.is_set():
             return
         frame_index = int(frame["frame_index"])
-        object_ids = [o for o in item.objects if frame_index in need[o]]
         began = time.monotonic()
-        if object_ids:
-            _save_propagated_frame(project_id, frame_index, frame.get("objects") or [], object_ids, resolved_video_id)
+        with run.saving:
+            object_ids = [o for o in item.objects if frame_index in need[o] and o not in run.changed]
+            if object_ids:
+                _save_propagated_frame(project_id, frame_index, frame.get("objects") or [], object_ids, resolved_video_id)
+                for o in object_ids:
+                    run.left.get(o, set()).discard(frame_index)
         if measured:
             measured.frame(time.monotonic() - began)
         publish({"type": "frame", "frame_index": frame_index, "object_ids": object_ids})

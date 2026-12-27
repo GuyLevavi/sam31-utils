@@ -5,7 +5,7 @@ import uuid
 import inspect
 from collections.abc import Callable
 from contextlib import nullcontext, contextmanager
-from functools import wraps
+from functools import partial, wraps
 from threading import RLock
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ import numpy as np
 
 from app.config import Settings
 from app.services.annotation_store import AnnotationStore
+from app.services.guest_calls import GuestCalls
 from app.services.frame_loader import LazyFrameLoader, VideoFrameLoader, lazy_frame_source
 from app.services.video_source import has_frame_images
 from app.services.sam_tracker import MultiplexTracker
@@ -22,15 +23,21 @@ from app.services.sam_state import preserve_prompt_cache, align_multiplex_device
 from app.utils.mask import area_from_mask, bbox_from_mask, read_mask_png
 
 
-def exclusive_inference(method):
+def exclusive_inference(method=None, *, wait: float = 0):
+    """wait: seconds to wait for SAM; a propagation may find it finishing a click."""
+    if method is None:
+        return partial(exclusive_inference, wait=wait)
+
     @wraps(method)
     def wrapped(self, *args, **kwargs):
-        if not self._inference_lock.acquire(blocking=False):
+        if not (self._inference_lock.acquire(timeout=wait) if wait else self._inference_lock.acquire(blocking=False)):
             raise RuntimeError("SAM is busy with another inference operation; retry when it finishes.")
         try:
             return method(self, *args, **kwargs)
         except Exception as exc:
             if 'out of memory' in str(exc).lower() and self._active_backend != 'mock':
+                if self._guests.tracking:  # a click during a propagation: that one goes on
+                    raise RuntimeError('Not enough GPU memory for this click while Propagate runs. Stop it first (G).') from None
                 self._close_real_sessions()
                 self._sessions.clear()
                 raise RuntimeError('CUDA out of memory. The inference session was released; start a new session and use fewer objects or a shorter propagation range.') from None
@@ -43,6 +50,7 @@ def exclusive_inference(method):
 class SAMService:
     def __init__(self, config: Settings, store: AnnotationStore):
         self._inference_lock = RLock()
+        self._guests = GuestCalls(self._inference_lock)
         self.config = config
         self.store = store
         self._model: Any | None = None
@@ -187,8 +195,19 @@ class SAMService:
         self._sessions[session_id] = {'project_id': project_id, 'frames_dir': frames_dir, 'object_ids': []}
         return session_id
 
+    def marks_while_tracking(self) -> bool:
+        """Clicks are possible during a propagation."""
+        return self.tracks_from_masks()
+
+    def segment_frame(self, project_id: str, session_id: str | None, frame_index: int, image_path: str, object_id: int | None, **kwargs: Any) -> list[dict]:
+        def segment() -> list[dict]:
+            return self._segment_frame(project_id, session_id, frame_index, image_path, object_id, **kwargs)
+        if kwargs.get('points') and object_id is not None and self.tracks_from_masks():
+            return self._guests.call(segment)
+        return segment()
+
     @exclusive_inference
-    def segment_frame(
+    def _segment_frame(
         self,
         project_id: str,
         session_id: str | None,
@@ -308,7 +327,7 @@ class SAMService:
             record['mask_tracker'] = MultiplexTracker(self._model.model, self._model._all_inference_states[session_id]['state'])
         return record['mask_tracker']
 
-    @exclusive_inference
+    @exclusive_inference(wait=60)
     def track_from_masks(
         self,
         project_id: str,
@@ -332,8 +351,9 @@ class SAMService:
         else:
             tracked = self._mask_tracker(session_id).track(seeds, start, end)
             context = self._inference_context()
-        with context:
+        with context, self._guests as guests:
             for frame, masks in tracked:
+                guests.serve()
                 if should_cancel and should_cancel():
                     return
                 if masks is not None and on_frame:

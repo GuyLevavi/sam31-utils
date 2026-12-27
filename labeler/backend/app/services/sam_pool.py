@@ -130,6 +130,9 @@ class SAMPool(SAMService):
     def _pooled(self):
         return self.config.sam_gpu_pool and self._active_backend != 'mock'
 
+    def marks_while_tracking(self):
+        return super().marks_while_tracking() and not self._pooled()
+
     def device_name(self):
         return 'Auto-assign GPU' if self._pooled() else super().device_name()
 
