@@ -1320,7 +1320,7 @@ button:disabled,
 .point.waiting { animation: point-wait .7s ease-in-out infinite alternate; }
 @keyframes point-wait { to { opacity: .35; } }
 
-.dock { background: #fff; border-top: 1px solid #c4d0d5; display: flex; flex: none; flex-direction: column; font-size: 12px; min-height: 0; position: relative; }
+.dock { max-height: 70vh; background: #fff; border-top: 1px solid #c4d0d5; display: flex; flex: none; flex-direction: column; font-size: 12px; min-height: 0; position: relative; }
 .dock-resize { cursor: ns-resize; height: 7px; left: 0; position: absolute; right: 0; top: -4px; z-index: 12; }
 .dock-resize:hover { background: rgba(15, 118, 110, .35); }
 .dock-bar { align-items: center; border-bottom: 1px solid #e1e8ea; display: flex; flex: none; gap: 14px; height: 34px; padding: 0 8px; }
@@ -1337,10 +1337,11 @@ button:disabled,
 .propagate-progress { align-items: center; display: flex; flex: none; font-variant-numeric: tabular-nums; gap: 8px; white-space: nowrap; }
 .propagate-progress progress { accent-color: #0f766e; height: 8px; width: 180px; }
 .propagate-message { color: #0f655f; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dock-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: scroll; position: relative; scrollbar-width: thin; }
+.dock-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: scroll; position: relative; }
 .dock-head { background: #f4f7f8; border-bottom: 1px solid #d6dde0; display: flex; height: 24px; position: sticky; top: 0; z-index: 4; }
 .dock-head-label { align-items: center; color: #49606f; display: flex; flex: 0 0 320px; font-weight: 700; gap: 5px; padding: 0 8px; }
 .dock-count { color: #7a8b95; font-weight: 400; }
+.dock-more { background: #e0efed; border-radius: 5px; color: #0f655f; font-size: 11px; font-weight: 400; padding: 1px 7px; }
 .dock-reset { background: #e0efed; border-radius: 5px; color: #0f655f; font-size: 11px; margin-left: auto; padding: 1px 7px; }
 .dock-ruler { cursor: pointer; flex: 1; overflow: hidden; position: relative; touch-action: none; user-select: none; }
 .dock-ruler span { border-left: 1px solid #b6c3c9; color: #657680; font-size: 10px; height: 100%; line-height: 22px; padding-left: 3px; pointer-events: none; position: absolute; }

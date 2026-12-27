@@ -15,6 +15,7 @@ export interface TimeView { start: number; end: number }  // visible frames, inc
 
 const LABEL_WIDTH = 320;
 const MIN_HEIGHT = 96;
+const ROW_HEIGHT = 26;
 
 export default function Dock() {
   const { project, objects, selectedObjectId, setSelectedObjectId } = useProjectStore();
@@ -30,6 +31,7 @@ export default function Dock() {
   const [height, setHeight] = useState(() => { try { return Number(localStorage.getItem("dockHeight")) || 230; } catch { return 230; } });
   const [laneWidth, setLaneWidth] = useState(0);
   const [scrubFrame, setScrubFrame] = useState<number>();
+  const [below, setBelow] = useState(0);  // object rows hidden under the lower edge
   const body = useRef<HTMLDivElement>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -40,10 +42,16 @@ export default function Dock() {
   useLayoutEffect(() => {
     if (!body.current) return;
     const element = body.current;
-    const observer = new ResizeObserver(() => setLaneWidth(Math.max(0, element.clientWidth - LABEL_WIDTH)));
+    const observer = new ResizeObserver(() => { setLaneWidth(Math.max(0, element.clientWidth - LABEL_WIDTH)); countBelow(); });
     observer.observe(element);
     return () => observer.disconnect();
   }, [Boolean(project?.frameCount)]);
+  useLayoutEffect(countBelow, [objects.length]);
+
+  function countBelow() {
+    const element = body.current;
+    if (element) setBelow(Math.max(0, Math.ceil((element.scrollHeight - element.clientHeight - element.scrollTop - 4) / ROW_HEIGHT)));
+  }
 
   // keep the current frame in view when the timeline is zoomed in
   useEffect(() => {
@@ -151,10 +159,11 @@ export default function Dock() {
         </button>
         <PropagateBar />
       </div>
-      <div className="dock-body" ref={body}>
+      <div className="dock-body" ref={body} onScroll={countBelow}>
         <div className="dock-head">
           <div className="dock-head-label">
             Objects <span className="dock-count">{objects.length}</span>
+            {below > 0 && <button className="dock-more" title="Scroll down to them. Drag the top edge of this bar to see more rows at once." onClick={() => body.current?.scrollBy({ top: body.current.clientHeight - 2 * ROW_HEIGHT, behavior: "smooth" })}>{below} more ↓</button>}
             <HelpTip title="Objects and their timelines">
               <ul>
                 <li><b>Solid</b>: the object has a mask. <b>Striped</b>: the mask is out of date because you clicked on an earlier frame since; Propagate redoes it. <b>Thin grey line</b>: SAM looked and did not find it. <b>Blank</b>: not done yet. <b>Diamond</b>: a frame you clicked on or drew.</li>
@@ -179,9 +188,9 @@ export default function Dock() {
         {[...skip, ...(skipStart !== undefined ? [[Math.min(skipStart, shown), Math.max(skipStart, shown)] as const] : [])].map(([from, to]) => {
           const left = Math.max(0, ((from - view.start) / span) * laneWidth);
           const right = Math.min(laneWidth, ((to + 1 - view.start) / span) * laneWidth);
-          return right > left && <div key={`${from}-${to}`} className="dock-skip" style={{ left: LABEL_WIDTH + left, width: right - left, height: 24 + Math.max(1, objects.length) * 26 }} />;
+          return right > left && <div key={`${from}-${to}`} className="dock-skip" style={{ left: LABEL_WIDTH + left, width: right - left, height: 24 + Math.max(1, objects.length) * ROW_HEIGHT }} />;
         })}
-        {playhead >= 0 && playhead <= laneWidth && <div className="dock-playhead" style={{ left: LABEL_WIDTH + playhead, height: 24 + Math.max(1, objects.length) * 26 }}>{scrubFrame !== undefined && <span>{scrubFrame}</span>}</div>}
+        {playhead >= 0 && playhead <= laneWidth && <div className="dock-playhead" style={{ left: LABEL_WIDTH + playhead, height: 24 + Math.max(1, objects.length) * ROW_HEIGHT }}>{scrubFrame !== undefined && <span>{scrubFrame}</span>}</div>}
       </div>
     </footer>
   );

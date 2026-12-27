@@ -42,6 +42,8 @@ click on things → `G` to propagate → fix with more clicks on any frame → E
 | right click | new object |
 | Shift+click | cut away from the selected object |
 | click a point / `Ctrl+Z` | remove that point / undo the last click |
+| press the wheel on a mask | select that object (again: the next one where masks overlap) |
+| type a number | select that object; for 12 type `1` and `2` quickly |
 | scroll | previous / next object |
 | Shift+scroll, Ctrl+scroll, middle-drag | step frames, zoom at the cursor, move the picture |
 
@@ -51,7 +53,7 @@ timeline row change the selected object. Default list: person, car, truck, bus, 
 `set -gx LABEL_UI_CLASSES person,car,...` before `start_primary.sh`; the order is the class number in YOLO.
 
 **Timeline:** one row per object. Solid = mask, striped = out of date since a later click, empty = not tracked,
-black marks = frames you clicked on. Drag the top edge to give it more room; `F2` / `F3` hide the side panels.
+black marks = frames you clicked on. Drag the top edge to give it more room; "4 more ↓" next to **Objects** means rows are hidden below; `F2` / `F3` hide the side panels.
 
 **Propagate (`G`, again to stop)** only tracks what is missing or striped:
 - A new object is tracked on its own; the others are not run again. After Stop it continues where it stopped.

@@ -30,6 +30,7 @@ export async function startPropagation(options: { objectIds: number[]; untracked
   set({ run, stopping: false, frame: options.start, done: 0, total: 0, message: "Checking what is missing…" });
 
   const fresh = new Set<number>();
+  const covered = new Set<number>();  // a frame is done twice when some objects run forward over it and others backward
   let done = 0;
   let timer: number | undefined;
   let tracksAt = Date.now();
@@ -53,21 +54,22 @@ export async function startPropagation(options: { objectIds: number[]; untracked
       signal: run.controller.signal,
       onPlan: (value) => {
         plan = value;
-        if (usePropagationStore.getState().run === run) set({ total: value.total, message: value.total ? `${value.object_ids.length} object${value.object_ids.length === 1 ? "" : "s"}, ${value.total} frames to do` : "" });
+        if (usePropagationStore.getState().run === run) set({ total: value.total, message: value.total ? `${value.object_ids.length} object${value.object_ids.length === 1 ? "" : "s"} to track` : "" });
       },
       onFrame: (frame) => {
         done += 1;
         fresh.add(frame);
+        covered.add(frame);
         timer ??= window.setTimeout(paint, PAINT_MS);
       }
     });
-    if (result.cancelled) message = `Stopped after ${done} frames. Propagate again to continue from here.`;
+    if (result.cancelled) message = `Stopped after ${covered.size} frames. Propagate again to continue from here.`;
     else if (plan?.total === 0) message = `Nothing left to do ${options.direction === "forward" ? "after" : options.direction === "backward" ? "before" : "around"} the clicks in this range. Tick Redo to track it again.`;
-    else message = `Done: ${done} frames.`;
+    else message = `Done: ${covered.size} frames.`;
     const skipped = [...options.untracked, ...(plan?.untracked ?? [])];
     if (skipped.length) message += ` Skipped, not tracked now: ${skipped.map(id => `#${id}`).join(", ")} (click them once first).`;
   } catch (error) {
-    message = run.controller.signal.aborted ? `Stopped after ${done} frames. Propagate again to continue from here.` : requestError(error, "Propagation failed.");
+    message = run.controller.signal.aborted ? `Stopped after ${covered.size} frames. Propagate again to continue from here.` : requestError(error, "Propagation failed.");
   }
   window.clearTimeout(timer);
   invalidateVideoAnnotations(run.projectId, run.videoId);

@@ -14,7 +14,7 @@ import { useAnnotationStore } from "./annotationStore";
 import { setObjectClass } from "./classStore";
 import { useProjectStore } from "./projectStore";
 import { isRunning, usePropagationStore } from "./propagationStore";
-import { countFrames, hasFrame, loadTracks, useTrackStore } from "./trackStore";
+import { countFrames, inRanges, loadTracks, useTrackStore } from "./trackStore";
 
 type PointSets = Record<number, Record<number, PointPrompt[]>>;  // object -> frame -> points
 interface Job { objectId: number; frameIndex: number; scope?: string }
@@ -56,7 +56,7 @@ export function addClick(target: "current" | "new", point: PointPrompt) {
     objectId = addTemporaryObject(frameIndex);
   }
   const existing = useClickStore.getState().points[objectId]?.[frameIndex] ?? [];
-  if (point.label !== 1 && !existing.length && !hasFrame(useTrackStore.getState().tracks[objectId]?.masks, frameIndex)) {
+  if (point.label !== 1 && !existing.length && !inRanges(useTrackStore.getState().tracks[objectId]?.masks, frameIndex)) {
     say("This object has no mask on this frame to cut from. Click on it (positive point) first.");
     return;
   }

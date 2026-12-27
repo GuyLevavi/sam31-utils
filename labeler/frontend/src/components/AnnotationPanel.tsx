@@ -80,7 +80,7 @@ export default function AnnotationPanel() {
       refreshOverlay();
       if (response.deleted) {
         if (response.object_deleted) {
-          const nextObjects = objects.filter((object) => object.objectId !== row.objectId);
+          const nextObjects = useProjectStore.getState().objects.filter((object) => object.objectId !== row.objectId);
           setObjects(nextObjects);
           if (selectedObjectId === row.objectId) setSelectedObjectId(nextObjects[0]?.objectId);
         }
@@ -164,7 +164,7 @@ export default function AnnotationPanel() {
       }, project.activeVideoId);
       if (result.deleted_object_ids.length > 0) {
         const deleted = new Set(result.deleted_object_ids);
-        const nextObjects = objects.filter((object) => !deleted.has(object.objectId));
+        const nextObjects = useProjectStore.getState().objects.filter((object) => !deleted.has(object.objectId));
         setObjects(nextObjects);
         if (selectedObjectId !== undefined && deleted.has(selectedObjectId)) {
           setSelectedObjectId(nextObjects[0]?.objectId);
@@ -189,6 +189,7 @@ function upsertObject(rawObject: any) {
       locked: rawObject.locked,
       createdFrame: rawObject.created_frame
     };
+    const objects = useProjectStore.getState().objects;  // clicks may have added some meanwhile
     setObjects(objects.some((object) => object.objectId === nextObject.objectId)
       ? objects.map((object) => object.objectId === nextObject.objectId ? nextObject : object)
       : [...objects, nextObject]);

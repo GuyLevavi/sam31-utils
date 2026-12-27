@@ -27,7 +27,9 @@ const HOTKEYS: Array<[string, string]> = [
   ["Shift+click", "cut away from the selected object"],
   ["Click a point", "remove it"],
   ["Ctrl+Z", "undo the last click (or the last outline edit in V, polygon point in P)"],
-  ["Scroll", "previous / next object (also Tab, Shift+Tab, 1 … 9)"],
+  ["Wheel press", "select the object under the mouse (again: the next one where masks overlap)"],
+  ["Scroll", "previous / next object (also Tab, Shift+Tab)"],
+  ["Number", "select the object with that number; for 12 type 1 and 2 quickly"],
   ["Shift+scroll", "previous / next frame"],
   ["Ctrl+scroll · 0", "zoom at the cursor · fit to window"],
   ["Middle-drag", "move the picture (also Alt+drag)"],
@@ -121,6 +123,8 @@ function Workspace() {
       } else if (event.key === "Tab") {
         event.preventDefault();
         cycleObject(event.shiftKey ? -1 : 1);
+      } else if (/^[0-9]$/.test(event.key) && !event.shiftKey && typeObjectNumber(event)) {
+        event.preventDefault();
       } else if (event.key === "0") {
         event.preventDefault();
         state.setFit();
@@ -139,9 +143,6 @@ function Workspace() {
       } else if (key === "x") {
         event.preventDefault();
         if (!event.repeat) toggleSkip();
-      } else if (/^[1-9]$/.test(event.key)) {
-        const object = useProjectStore.getState().objects[Number(event.key) - 1];
-        if (object) { event.preventDefault(); useProjectStore.getState().setSelectedObjectId(object.objectId); }
       } else if (key === "h") {
         event.preventDefault();
         void toggleVisible();
@@ -201,6 +202,22 @@ function Workspace() {
       {help && <HotkeyHelp onClose={() => setHelp(false)} />}
     </div>
   );
+}
+
+const DIGIT_GAP = 800;  // ms between digits of one object number
+let typed = { digits: "", at: 0 };
+
+/** Select objects by number: 1 selects #1, a 2 soon after it #12. False if the key means nothing here (0 then fits the picture). */
+function typeObjectNumber(event: KeyboardEvent): boolean {
+  if (event.repeat) return true;
+  const { objects, setSelectedObjectId } = useProjectStore.getState();
+  const known = (digits: string) => objects.some(object => String(object.objectId).startsWith(digits));
+  const longer = event.timeStamp - typed.at < DIGIT_GAP ? typed.digits + event.key : event.key;
+  const digits = known(longer) ? longer : event.key;
+  if (!known(digits)) { typed = { digits: "", at: 0 }; return false; }
+  typed = { digits, at: event.timeStamp };
+  if (objects.some(object => object.objectId === Number(digits))) setSelectedObjectId(Number(digits));
+  return true;
 }
 
 async function toggleVisible() {

@@ -75,7 +75,7 @@ function ObjectRow({ object, index, selected, tracked, track, view, width, frame
     <div ref={row} className={`dock-row ${selected ? "selected" : ""}`}>
       <div className="dock-label" onClick={() => useProjectStore.getState().setSelectedObjectId(object.objectId)}>
         <span className="swatch" style={{ background: rgb(object.color) }} />
-        <span className="dock-id" title={index < 9 ? `Key ${index + 1} selects it` : undefined}>{pending ? "…" : `#${object.objectId}`}</span>
+        <span className="dock-id" title={pending ? undefined : `Type ${object.objectId} to select it`}>{pending ? "…" : `#${object.objectId}`}</span>
         <span className={`dock-dot ${tracked ? "on" : ""}`} title={tracked ? "Tracked: Propagate includes it" : "Not tracked now: select it and click on it in the video to track it again"} />
         <ClassSelect value={object.category} label={`Object ${object.objectId} class`} title="Class on all its frames (Shift+1 … for the selected object)" onPick={(category) => void setObjectClass(object.objectId, category)} />
         <span className="dock-done" title={`${done} of ${frameCount} frames are up to date`}>{Math.floor((done / Math.max(1, frameCount)) * 100)}%</span>

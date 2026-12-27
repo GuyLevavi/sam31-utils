@@ -5,6 +5,7 @@ import { useAnnotationStore } from "../store/annotationStore";
 import { addClick, clickPoint, useClickStore } from "../store/clickStore";
 import { useProjectStore } from "../store/projectStore";
 import { inRanges, useTrackStore } from "../store/trackStore";
+import { objectsAt } from "../utils/hit";
 import { displayBoxToImageBox, displayToImageCoord } from "../utils/coordinate";
 import { rgb } from "../utils/color";
 import { normalizeObject } from "../utils/project";
@@ -12,6 +13,8 @@ import { requestError, say } from "../utils/say";
 import MaskLayer from "./MaskLayer";
 
 const MANUAL_CLOSE_RADIUS = 12;
+const CLICK_SLOP = 4;  // screen pixels the mouse may move between press and release of a click
+const PICK_REACH = 6;  // a wheel press this many screen pixels beside a small object still selects it
 type BoxDragHandle = "move" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
 interface BoxDragState {
   handle: BoxDragHandle;
@@ -26,7 +29,7 @@ export default function VideoCanvas() {
   const stageRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [draftStart, setDraftStart] = useState<{ x: number; y: number }>();
-  const [pan, setPan] = useState<{ pointerId: number; x: number; y: number }>();
+  const [pan, setPan] = useState<{ pointerId: number; x: number; y: number; press?: { x: number; y: number } }>();  // press: where the wheel went down, until it moves
   const [boxDrag, setBoxDrag] = useState<BoxDragState>();
   const [manualPolygon, setManualPolygon] = useState<Array<[number, number]>>([]);
   const zoomAnchor = useRef<{ x: number; y: number; clientX: number; clientY: number }>();
@@ -175,7 +178,8 @@ export default function VideoCanvas() {
     if (event.button === 1 || (event.altKey && event.button === 0)) {
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
-      setPan({ pointerId: event.pointerId, x: event.clientX, y: event.clientY });
+      const at = { x: event.clientX, y: event.clientY };
+      setPan({ pointerId: event.pointerId, ...at, press: event.button === 1 ? at : undefined });
       setDraftStart(undefined);
       return;
     }
@@ -211,6 +215,7 @@ export default function VideoCanvas() {
   function pointerMove(event: React.PointerEvent) {
     if (boxDrag) return;
     if (pan) {
+      if (pan.press && Math.hypot(event.clientX - pan.press.x, event.clientY - pan.press.y) < CLICK_SLOP) return;
       const dx = event.clientX - pan.x;
       const dy = event.clientY - pan.y;
       if (shellRef.current) {
@@ -228,6 +233,7 @@ export default function VideoCanvas() {
   function pointerUp(event: React.PointerEvent) {
     if (pan?.pointerId === event.pointerId) {
       setPan(undefined);
+      if (pan.press && event.type === "pointerup") void selectObjectAt(event);
     }
     const shouldSaveManualBBox = tool === "manual-bbox" && draftStart && project;
     setBoxDrag(undefined);
@@ -235,6 +241,21 @@ export default function VideoCanvas() {
     if (shouldSaveManualBBox) {
       saveManualBBox();
     }
+  }
+
+  /** Wheel press: select the object under the cursor. Pressing again where masks overlap goes on to the next one. */
+  async function selectObjectAt(event: React.PointerEvent) {
+    if (!project) return;
+    const p = localPoint(event);
+    const at = displayToImageCoord(p.x, p.y, p.width, p.height, project.width, project.height);
+    const reach = PICK_REACH * project.width / p.width;
+    try {
+      const annotation = await getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId);
+      const store = useProjectStore.getState();
+      const shown = Object.values(annotation.objects).filter(({ objectId }) => store.objects.some(object => object.objectId === objectId && object.visible));
+      const ids = objectsAt(shown, at.x, at.y, reach);
+      if (ids.length) store.setSelectedObjectId(ids[(ids.indexOf(store.selectedObjectId ?? NaN) + 1) % ids.length]);
+    } catch (error) { say(requestError(error)); }
   }
 
   function startBoxDrag(event: React.PointerEvent, handle: BoxDragHandle) {
@@ -302,6 +323,7 @@ export default function VideoCanvas() {
   function applyManualObject(rawObject: any) {
     if (!rawObject) return;
     const nextObject = normalizeObject(rawObject);
+    const { objects } = useProjectStore.getState();  // clicks may have added some meanwhile
     const nextObjects = objects.some((object) => object.objectId === nextObject.objectId)
       ? objects.map((object) => object.objectId === nextObject.objectId ? nextObject : object)
       : [...objects, nextObject];
@@ -386,7 +408,7 @@ export default function VideoCanvas() {
           ? <><span className="swatch" style={{ background: rgb(selectedObject.color) }} /><strong>{selectedObject.objectId > 0 ? `#${selectedObject.objectId} ` : ""}{selectedObject.category.replace(/_/g, " ")}</strong><span className="canvas-hud-state">{state}{sessionId && selectedObject.objectId > 0 && !sessionObjectIds.includes(selectedObject.objectId) ? " · not tracked, click it to track again" : ""}</span></>
           : <strong>No object selected</strong>}
         {skipped && <span className="canvas-hud-skip">skipped in the export</span>}
-        {pointing && <span className="canvas-hud-keys">left click: {tool === "negative" ? "cut from" : selectedObject ? "add to" : "new object"}{selectedObject ? " this object" : ""} · right click: new object · wheel: switch object</span>}
+        {pointing && <span className="canvas-hud-keys">left click: {tool === "negative" ? "cut from" : selectedObject ? "add to" : "new object"}{selectedObject ? " this object" : ""} · right click: new object · wheel press: pick the object under the mouse · wheel: switch object</span>}
         {tool === "box" && <span className="canvas-hud-keys">draw a box around one example, then Enter finds every match</span>}
       </div>
       <div className="zoom-controls">
