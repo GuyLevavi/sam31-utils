@@ -1,0 +1,8 @@
+# @package _global_
+# Would more labels help? Same model, growing sets of clips. Two seeds show how much is noise.
+hydra:
+  mode: MULTIRUN
+  sweeper:
+    params:
+      clips: 5,10,20
+      seed: 0,1

@@ -1,0 +1,63 @@
+# finetune
+
+Fine-tunes YOLO on a labeler export (**Export YOLO**) and answers two questions: would more labels help, and which model
+size is enough. The code here only picks clips and connects packages:
+
+| job | done by |
+|---|---|
+| settings, sweeps | [Hydra](https://hydra.cc) (`conf/`) |
+| training, curves, confusion matrix, small/medium/large mAP | Ultralytics |
+| run history, comparison page, weights | MLflow, through Ultralytics' own MLflow callback |
+| whole-clip subsets, skipping finished runs | `finetune.py` |
+| one table and chart over all seeds | `report.py` |
+
+## Use
+
+Run everything from one folder, because the default MLflow store (`mlflow.db`, `mlruns/`) is created there.
+
+```bash
+python finetune.py dataset=/data/yolo_export                          # one run, every train clip
+python finetune.py dataset=/data/yolo_export +study=labels            # 5, 10, 20 clips x 2 seeds
+python finetune.py dataset=/data/yolo_export +study=size              # n, s, m x 2 seeds
+python report.py yolo_export                                          # table + report.csv + report.png
+mlflow ui --backend-store-uri sqlite:///mlflow.db                     # http://127.0.0.1:5000, no login
+```
+
+- Change any setting on the command line: `model=visdrone_yolo26s_p2.pt`, `train.imgsz=960`, `+train.workers=4`,
+  or edit `conf/`. `+` adds a setting that `conf/` does not list.
+- Put the `yolo26*.pt` files in the current folder, or pass `weights=/path/to/folder`.
+- A shared MLflow server: set `MLFLOW_TRACKING_URI` before running either script.
+- Both studies share runs: a finished run with the same settings is skipped. Restart an interrupted study with the same
+  command; the run that was cut off starts over.
+- The MLflow experiment is named after the dataset folder.
+
+## Read the result
+
+`spread` is the standard deviation over seeds. A seed changes the training and, below the full count, which clips are used.
+
+- **More labels:** mAP still rising from 10 to 20 clips by clearly more than the spread means label more. Flat means more
+  of the same will not help much; look at the per-class curves and `mAP_small` in MLflow and label what is weak.
+- **Model size:** take the smallest model within the spread of the best one. `ms` is measured on the training machine, so
+  time the chosen model on the real hardware.
+- With two seeds the spread is itself a rough number. For a close call add seeds: `'hydra.sweeper.params.seed="0,1,2,3"'`.
+- Fewer clips also means fewer training steps at the same number of epochs. If the small sets have not levelled off in
+  `results.csv`, raise `train.epochs`.
+- "Small" is under 32 x 32 px. Targets under 16 px are not reported separately. -1 means the val clips have none.
+- The val clips also pick the best epoch, so the scores are slightly optimistic. Compare runs with them; do not quote them.
+
+## Install on the pod (offline)
+
+A separate environment that can see the SAM one, which stays unchanged. The wheel zip leaves out what the SAM kit already
+has (torch, numpy, pandas, scipy, matplotlib, pillow, OpenCV, PyYAML).
+
+```bash
+uv venv --python 3.12 ~/yolo_env
+echo /path/to/sam31_kit/.venv/lib/python3.12/site-packages > ~/yolo_env/lib/python3.12/site-packages/sam_env.pth
+uv pip install --python ~/yolo_env/bin/python --offline --no-index --no-deps wheels/*.whl
+source ~/yolo_env/bin/activate        # fish: activate.fish
+```
+
+Online: `pip install ultralytics==8.4.262 mlflow==3.19.0 hydra-core==1.3.8 faster-coco-eval==1.8.1`.
+
+Test: `pytest finetune/tests`. End to end on made-up data: `python tests/make_testdata.py ds`, then
+`python finetune.py dataset=ds train.epochs=1 train.imgsz=320`.

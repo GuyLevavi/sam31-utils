@@ -1,0 +1,24 @@
+"""Tiny stand-in for a labeler export: python make_testdata.py OUT [train clips] [frames per clip]"""
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+out, clips, frames = Path(sys.argv[1]), int((sys.argv[2:] or [4])[0]), int((sys.argv[3:] or [6])[0])
+rng = np.random.default_rng(0)
+for split, count in (("train", clips), ("val", 2)):
+    for kind in ("images", "labels"):
+        (out / kind / split).mkdir(parents=True, exist_ok=True)
+    for clip in range(count):
+        for frame in range(0, frames * 5, 5):
+            image = rng.integers(60, 90, (200, 300, 3), np.uint8)
+            lines = []
+            for cls, (w, h) in enumerate([(10, 20), (50, 25)]):
+                x, y = int(rng.integers(0, 300 - w)), int(rng.integers(0, 200 - h))
+                cv2.rectangle(image, (x, y), (x + w, y + h), (255, 255 * cls, 0), -1)
+                lines.append(f"{cls} {(x + w / 2) / 300:.6f} {(y + h / 2) / 200:.6f} {w / 300:.6f} {h / 200:.6f}\n")
+            name = f"{split}{clip}_ab12cd_f{frame:06d}"
+            cv2.imwrite(str(out / "images" / split / f"{name}.jpg"), image)
+            (out / "labels" / split / f"{name}.txt").write_text("".join(lines))
+(out / "data.yaml").write_text(f"path: {out.resolve()}\ntrain: images/train\nval: images/val\nnames:\n  0: person\n  1: car\n")

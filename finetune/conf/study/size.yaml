@@ -1,0 +1,8 @@
+# @package _global_
+# Which model size? Every clip, two seeds. Add yolo26l.pt and yolo26x.pt only if m clearly beats s.
+hydra:
+  mode: MULTIRUN
+  sweeper:
+    params:
+      model: yolo26n.pt,yolo26s.pt,yolo26m.pt
+      seed: 0,1

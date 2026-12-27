@@ -20,6 +20,7 @@ the annotator's PC (built for Run:ai; works on any Linux box). Three parts share
 |---|---|
 | `pipeline/` | batch tools around SAM 3.1 (see `pipeline/README.md`); `pipeline/tests/` CPU tests |
 | `pipeline/envkit/` | the offline SAM 3.1 runtime kit: `build_kit.sh`, uv pyprojects (build/offline/Artifactory), `check_env.py`, transfer + troubleshooting docs |
+| `finetune/` | fine-tune YOLO on a labeler export, with label-count and model-size studies in MLflow (see `finetune/README.md`) |
 | `docs/` | `PIPELINE.md` (start here), research plan, survey summary, long-video notes, pod troubleshooting, the labeler agent brief |
 | `labeler/` | the patched web labeler source: `backend/` (FastAPI) and `frontend/` (React/Vite). See `labeler/UPSTREAM.txt` |
 | `kit/` | the offline kit: install/start/stop/smoke-test scripts, env files (fish + sh), docs, `pyproject.toml` + `uv.lock` |
