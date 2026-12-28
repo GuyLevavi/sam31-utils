@@ -24,6 +24,7 @@ from app.api.numbers import NumbersInUse, changing_numbers, keeps_numbers
 from app.services.sam_pool import GPUCapacityError
 from app.services.gpu_resources import GPUResourceError
 from app.services.gpu_settings import GPUSettings
+from app.services.annotation_store import STALE
 from app.services.propagation_plan import Pass, build_plan, seed_groups
 from app.api.auth import admin_user
 from app.schemas.sam import PropagateRequest, SegmentRequest
@@ -62,6 +63,7 @@ class Correction:
     mask: np.ndarray | None
     annotation: dict | None
     state: tuple | None = None  # whether that mask was out of date
+    since: set[int] = field(default_factory=set)  # other frames whose clicks changed after that
 
 
 CORRECTIONS_KEPT = 200
@@ -153,7 +155,15 @@ def undo_correction(project_id: str, video_id: str | None, object_id: int, frame
     if known and known.mask is not None and not known.annotation.get('is_keyframe'):
         save_mask_png(known.mask, project_dir(settings.projects_dir, project_id) / known.annotation['mask_path'])
         annotation_store.save_frame_object(project_id, frame_index, known.annotation, is_keyframe=False, video_id=video_id)
-        annotation_store.restore_track_state(project_id, object_id, frame_index, known.state, video_id)
+        changed = next((f for f in sorted(known.since) if annotation_store.follows(project_id, object_id, frame_index, f, video_id)), None)
+        annotation_store.restore_track_state(project_id, object_id, frame_index, known.state if changed is None else (STALE, None), video_id)
+
+
+def clicks_changed(project_id: str, video_id: str | None, object_id: int, frame_index: int) -> None:
+    """Masks kept for taking back clicks on other frames may follow from the clicks on this one."""
+    for key, known in list(_corrections.items()):
+        if key[:3] == (project_id, video_id, object_id) and key[3] != frame_index:
+            known.since.add(frame_index)
 
 
 def still_tracked(project_id: str, session_id: str | None, video_id: str | None, object_id: int) -> bool:
@@ -441,6 +451,8 @@ def _segment(project_id: str, payload: SegmentRequest, resolved_video_id: str | 
                 resolved_video_id,
             )
             path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[result_object_id]
+            before = annotation_store.frame_annotations(project_id, payload.frame_index, resolved_video_id)['objects'].get(str(result_object_id)) or {}
+            again = bool(before.get('is_keyframe')) and before.get('source') != 'manual'
             save_mask_png(result["mask"], path)
             ann = _annotation(project_id, result, path, is_keyframe=True)
             annotation_store.save_frame_object(project_id, payload.frame_index, ann, is_keyframe=True, video_id=resolved_video_id)
@@ -450,7 +462,8 @@ def _segment(project_id: str, payload: SegmentRequest, resolved_video_id: str | 
             objects[str(result["object_id"])] = {**ann, "mask_url": _mask_url(project_id, result["object_id"], payload.frame_index, resolved_video_id), "overlay_url": overlay_url, "object": obj}
         _remember_prompt(payload.session_id, [int(v) for v in objects], payload.frame_index, session_reset)
         if payload.points and object_id is not None:
-            annotation_store.mark_corrected(project_id, object_id, payload.frame_index, resolved_video_id)
+            annotation_store.mark_corrected(project_id, object_id, payload.frame_index, resolved_video_id, again)
+            clicks_changed(project_id, resolved_video_id, object_id, payload.frame_index)
         annotation_store.add_prompt(project_id, {
             "frame_index": payload.frame_index,
             "object_id": object_id,

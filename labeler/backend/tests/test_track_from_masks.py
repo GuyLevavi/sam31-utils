@@ -160,6 +160,31 @@ class TrackFromMasksTests(ProjectCase):
         projects_api.forget_click('p', 1, 6, 'v', 's')
         self.assertEqual(self.frames('stale'), [(4, 9)])
 
+    def test_masks_follow_the_clicks_that_are_left(self):
+        """Tracking repeats the mask it starts from, so after another Propagate every mask equals the one on the last clicked frame before it."""
+        for name, steps in {
+            'first click corrected, a later one exists': [(0, 1), (6, 2), 'run', (0, 4)],
+            'click before the first one, taken back': [(9, 1), (4, 3), 'run', -4],
+            'frame corrected twice, then taken back': [(0, 1), (6, 2), 'run', (6, 4), -6],
+            'mask that comes back followed older clicks': [(0, 1), 'run', (6, 2), (0, 4), -6],
+        }.items():
+            with self.subTest(name):
+                self.new_session()
+                if self.store.object_records('p', 'v'):
+                    self.store.delete_object('p', 1, 'v')
+                for step in steps:
+                    if step == 'run':
+                        self.propagate(0, 14)
+                    elif isinstance(step, int):
+                        projects_api.forget_click('p', 1, -step, 'v', 's')
+                    else:
+                        self.segment(step[0], [(15, 1)] * step[1], 1 if self.store.object_records('p', 'v') else None)
+                self.propagate(0, 14)
+                keys = self.store.tracks('p', 'v')['1']['keys']
+                for frame in range(15):
+                    source = max((k for k in keys if k <= frame), default=keys[0])
+                    np.testing.assert_array_equal(self.mask(frame), self.mask(source), f'{frame} from {source}')
+
     def test_unlinked_objects_stay_out_until_clicked(self):
         self.segment(0, [(15, 1)])
         self.segment(0, [(16, 1)])

@@ -386,8 +386,9 @@ class AnnotationStore:
         return keys | {f for (f,) in db.execute("SELECT frame FROM frames WHERE object_id=? AND data LIKE '%\"locked\":true%'", (object_id,))}
 
     @serialized
-    def mark_corrected(self, project_id: str, object_id: int, frame_index: int, video_id: str | None = None) -> None:
-        """A new prompt on frame_index makes the masks tracked past it out of date, up to the next prompted frame."""
+    def mark_corrected(self, project_id: str, object_id: int, frame_index: int, video_id: str | None = None, again: bool = False) -> None:
+        """A new prompt on frame_index makes the masks tracked past it out of date, up to the next prompted frame.
+        again: the frame was prompted before, so those masks came from it and are no good without it either."""
         with self._database(project_id, video_id) as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index))
@@ -395,7 +396,7 @@ class AnnotationStore:
             self._mark_lost_before(db, object_id, frame_index, protected)
             for low, high in self._tracked_from(db, object_id, frame_index):
                 db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND state<>?', (object_id, low, high, STALE))
-                rows = [(object_id, f, STALE, frame_index) for (f,) in db.execute(
+                rows = [(object_id, f, STALE, None if again else frame_index) for (f,) in db.execute(
                     f'SELECT frame FROM ({ALL_MASKS}) WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high)) if f not in protected]
                 db.executemany('INSERT OR IGNORE INTO track_state VALUES (?,?,?,?)', rows)
 
@@ -418,12 +419,15 @@ class AnnotationStore:
             UNION SELECT frame, data LIKE '%"source":"manual"%' FROM outside WHERE keyframe AND object_id=?1 AND frame<>?2""", (object_id, frame_index))}
         prompted = [f for f, manual in keys.items() if not manual]  # hand-drawn masks do not steer SAM
         before, after = [f for f in prompted if f < frame_index], [f for f in prompted if f > frame_index]
-        spans = []
-        if before or not after:
-            spans.append((frame_index + 1, min(after, default=1 << 40)))
+        spans = [(frame_index + 1, min(after, default=1 << 40))]
         if not before:
             spans.append((0, frame_index))
         return spans
+
+    def follows(self, project_id: str, object_id: int, frame_index: int, source: int, video_id: str | None = None) -> bool:
+        """Whether a mask tracked on frame_index comes from the prompt on source."""
+        with self._database(project_id, video_id) as db:
+            return any(low <= frame_index < high for low, high in self._tracked_from(db, object_id, source))
 
     @serialized
     def forget_click(self, project_id: str, object_id: int, frame_index: int, video_id: str | None = None) -> None:
