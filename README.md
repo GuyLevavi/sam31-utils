@@ -42,7 +42,7 @@ You need an NVIDIA GPU with CUDA, Linux and Python 3.12, and the `sam3.1_multipl
   ```
 - **Offline pod without root** (what this was built for): [`kit/README_POD.md`](kit/README_POD.md), the one guide from install to export.
 
-If the page says **mock** in the top bar, SAM did not load; `/api/health` gives the reason once you are signed in.
+If SAM cannot load, the labeler stops with the reason instead of making up masks. **mock** in the top bar means `SAM_BACKEND` is not set.
 
 ## What is proven and what is not
 
@@ -61,7 +61,8 @@ recorded, so nothing here is a benchmark.
 | YOLO training and studies (`finetune/`) | no record | made-up data | results on real labels |
 | Distilling SAM 3.1 into a small detector | no | no | the whole experiment, see the [research plan](docs/RESEARCH_PLAN_sam31_ir_pseudolabels.md) |
 
-The labeler relies on internal parts of `sam3` at commit 31cb7e6. Other versions may not work.
+The labeler relies on internal parts of `sam3` at commit 31cb7e6. It refuses to load any other version unless you set
+`SAM3_ALLOW_UNTESTED=1`.
 
 **Not for:** comparing trained YOLO models across many videos. This repo makes the labels; for browsing predictions use a tool like
 [FiftyOne](https://github.com/voxel51/fiftyone). The labeler is also made for a trusted network, not the open internet.
