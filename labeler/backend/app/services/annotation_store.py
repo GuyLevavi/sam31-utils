@@ -394,6 +394,7 @@ class AnnotationStore:
             db.execute('DELETE FROM track_state WHERE object_id=? AND frame=?', (object_id, frame_index))
             protected = self._protected(db, object_id)
             self._mark_lost_before(db, object_id, frame_index, protected)
+            self._stay_stale(db, object_id, frame_index)
             for low, high in self._tracked_from(db, object_id, frame_index):
                 db.execute('DELETE FROM track_state WHERE object_id=? AND frame>=? AND frame<? AND state<>?', (object_id, low, high, STALE))
                 rows = [(object_id, f, STALE, None if again else frame_index) for (f,) in db.execute(
@@ -411,13 +412,21 @@ class AnnotationStore:
             frame -= 1
         db.executemany('INSERT OR REPLACE INTO track_state VALUES (?,?,?,?)', lost)
 
+    def _stay_stale(self, db, object_id: int, frame_index: int) -> None:
+        """The prompt on frame_index changed. Masks that a later prompt made out of date, and that followed this one before,
+        are not good again when that later prompt is taken back."""
+        for (origin,) in db.execute('SELECT DISTINCT origin FROM track_state WHERE object_id=? AND state=? AND origin<>?', (object_id, STALE, frame_index)).fetchall():
+            for low, high in self._tracked_from(db, object_id, frame_index, without=origin):
+                db.execute('UPDATE track_state SET origin=NULL WHERE object_id=? AND state=? AND origin=? AND frame>=? AND frame<?', (object_id, STALE, origin, low, high))
+
     @staticmethod
-    def _tracked_from(db, object_id: int, frame_index: int) -> list[tuple[int, int]]:
-        """Half-open frame ranges whose masks follow from a prompt on frame_index: up to the next prompted frame."""
+    def _tracked_from(db, object_id: int, frame_index: int, without: int | None = None) -> list[tuple[int, int]]:
+        """Half-open frame ranges whose masks follow from a prompt on frame_index: up to the next prompted frame.
+        without: as if that frame were not prompted."""
         keys = {frame: bool(manual) for frame, manual in db.execute("""SELECT k.frame, f.data LIKE '%"source":"manual"%' FROM keyframes k JOIN frames f
             ON f.frame=k.frame AND f.object_id=k.object_id WHERE k.object_id=?1 AND k.frame<>?2
             UNION SELECT frame, data LIKE '%"source":"manual"%' FROM outside WHERE keyframe AND object_id=?1 AND frame<>?2""", (object_id, frame_index))}
-        prompted = [f for f, manual in keys.items() if not manual]  # hand-drawn masks do not steer SAM
+        prompted = [f for f, manual in keys.items() if not manual and f != without]  # hand-drawn masks do not steer SAM
         before, after = [f for f in prompted if f < frame_index], [f for f in prompted if f > frame_index]
         spans = [(frame_index + 1, min(after, default=1 << 40))]
         if not before:
@@ -436,6 +445,7 @@ class AnnotationStore:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT data FROM frames WHERE object_id=? AND frame=?', (object_id, frame_index)).fetchone()
             protected = self._protected(db, object_id)
+            self._stay_stale(db, object_id, frame_index)
             for low, high in self._tracked_from(db, object_id, frame_index):
                 stale = {f for (f,) in db.execute('SELECT frame FROM track_state WHERE object_id=? AND state=?', (object_id, STALE))}
                 redone = [f for (f,) in db.execute(f'SELECT frame FROM ({ALL_MASKS}) WHERE object_id=? AND frame>=? AND frame<?', (object_id, low, high))
