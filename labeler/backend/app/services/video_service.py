@@ -1,4 +1,5 @@
 import json
+import logging
 import shutil
 import uuid
 import os
@@ -13,6 +14,7 @@ from app.services.account_store import AccountStore
 from app.utils.project_registry import load_project_paths, project_root, register_project_dir
 
 
+logger = logging.getLogger(__name__)
 VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".webm"}
 
 
@@ -196,6 +198,7 @@ class VideoService:
             except Exception:  # noqa: BLE001 - fall back to JPEG frames
                 if video_source.MODE == "video":
                     raise
+                logger.warning('torchcodec could not read %s; converting it to JPEG frames', video_path, exc_info=True)
         cap = cv2.VideoCapture(str(video_path))
         if not cap.isOpened():
             raise ValueError("Could not open uploaded video")

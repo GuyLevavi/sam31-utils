@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 
@@ -5,6 +7,7 @@ from app.api.deps import annotation_store, settings, video_service
 from app.utils.mask import overlay_masks, read_mask_png
 from app.utils.paths import project_dir
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/projects/{project_id}", tags=["videos"])
 
 
@@ -25,6 +28,7 @@ async def upload_video(project_id: str, video: UploadFile = File(...), relative_
             "duration": project["duration"],
         }
     except Exception as exc:
+        logger.exception('Upload failed: project=%s', project_id)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -38,6 +42,7 @@ async def upload_video_folder(project_id: str, videos: list[UploadFile] = File(.
                 annotation_store.init_annotations(project_id, video.get("video_id"))
         return {"project_id": project_id, "project": project}
     except Exception as exc:
+        logger.exception('Upload failed: project=%s', project_id)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

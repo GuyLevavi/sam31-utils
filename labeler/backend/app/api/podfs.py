@@ -1,4 +1,6 @@
 """label_ui_kit: browse the pod filesystem and add videos/frame folders from it (nothing is uploaded)."""
+import logging
+
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
@@ -6,6 +8,7 @@ from app.api.deps import annotation_store, sam_service, video_service
 from app.api.numbers import keeps_numbers
 from app.services import pod_import, run_import
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["pod-files"])
 
 
@@ -63,6 +66,7 @@ def remove_video(project_id: str, video_id: str) -> dict:
     except KeyError as exc:
         raise HTTPException(404, "Video not found") from exc
     except Exception as exc:  # GPU session busy (propagation running) etc.
+        logger.exception('Video %s not removed: project=%s', video_id, project_id)
         raise HTTPException(409, f"Cannot remove the video now: {exc}") from exc
 
 

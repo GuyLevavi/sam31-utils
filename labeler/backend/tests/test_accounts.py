@@ -19,7 +19,7 @@ class AccountTests(unittest.TestCase):
     def setUpClass(cls):
         cls.addClassCleanup(export_jobs.shutdown)
         cls.legacy = video_service.create_project('Existing project')
-        cls.admin = TestClient(app)
+        cls.admin = TestClient(app, client=('127.0.0.1', 50000))  # a port-forward; others need the setup code
         assert cls.admin.post('/api/auth/setup', json={'username': 'admin', 'password': 'admin-password'}).status_code == 200
         assert cls.admin.post('/api/auth/login', json={'username': 'admin', 'password': 'admin-password'}).status_code == 200
         cls.user_id = cls.admin.post('/api/auth/users', json={'username': 'worker', 'password': 'worker-password'}).json()['id']

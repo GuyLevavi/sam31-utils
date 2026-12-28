@@ -17,10 +17,11 @@ from app.config import Settings
 from app.services.annotation_store import AnnotationStore
 from app.services.guest_calls import GuestCalls
 from app.services.performance import give_back_ram
-from app.services.frame_loader import LazyFrameLoader, VideoFrameLoader, lazy_frame_source
+from app.services.frame_loader import LazyFrameLoader, VideoFrameLoader
 from app.services.video_source import has_frame_images
 from app.services.sam_tracker import MEMORY_FRAMES, MultiplexTracker
-from app.services.sam_state import preserve_prompt_cache, align_multiplex_devices, tolerate_uncached_frames
+from app.services.sam_check import check_sam3
+from app.services.sam_patches import default_state_offload, lazy_frame_source, patch_multiplex_model
 from app.utils.mask import area_from_mask, bbox_from_mask, read_mask_png
 
 
@@ -74,44 +75,39 @@ class SAMService:
     def load_model(self) -> None:
         if self._active_backend == "mock" or self._model is not None:
             return
+        # label_ui_kit: no stand-in model when this one fails. Upstream went on with SAM 3, then with mock masks,
+        # which are saved like real labels.
+        try:
+            self._load_real_model()
+        except Exception as exc:
+            self._model = None
+            self._fallback_error = self._load_error(exc)
+            raise RuntimeError(self._fallback_error) from exc
+        self._fallback_error = None
+
+    def _load_real_model(self) -> None:
+        backends = {"sam3_multiplex_video": ("sam3.1", self.config.sam31_checkpoint_path), "sam3_video": ("sam3", self.config.sam_checkpoint_path)}
+        if self._active_backend not in backends:
+            raise RuntimeError(f"Unsupported SAM_BACKEND={self._active_backend}")
+        version, checkpoint = backends[self._active_backend]
+        check_sam3(self.config.sam_repo_path)
         self._activate_torch_device()
         if str(self.config.sam_repo_path) not in sys.path:
             sys.path.insert(0, str(self.config.sam_repo_path))
         from sam3.model_builder import build_sam3_predictor
 
-        attempts: list[tuple[str, Any, Path]] = []
-        if self._active_backend == "sam3_multiplex_video":
-            attempts.append(("sam3_multiplex_video", "sam3.1", self.config.sam31_checkpoint_path))
-            attempts.append(("sam3_video", "sam3", self.config.sam_checkpoint_path))
-        elif self._active_backend == "sam3_video":
-            attempts.append(("sam3_video", "sam3", self.config.sam_checkpoint_path))
-        else:
-            raise RuntimeError(f"Unsupported SAM_BACKEND={self._active_backend}")
-
-        errors: list[str] = []
-        for backend, version, checkpoint in attempts:
-            try:
-                with self._torch_device_context():
-                    self._model = build_sam3_predictor(
-                        checkpoint_path=str(checkpoint),
-                        version=version,
-                        use_fa3=os.getenv('SAM_USE_FA3', 'false').lower() == 'true',
-                        use_rope_real=False,
-                        compile=False,
-                        warm_up=False,
-                        async_loading_frames=False,
-                    )
-                self._active_backend = backend
-                self._configure_state_offload()
-                self._configure_interactive_video_tracking()
-                self._fallback_error = None
-                return
-            except Exception as exc:
-                errors.append(f"{backend}: {exc}")
-        self._active_backend = "mock"
-        self._model = None
-        self._fallback_error = self._format_fallback_error("real SAM backend failed", " | ".join(errors))
-        print(f"Warning: {self._fallback_error}")
+        with self._torch_device_context():
+            self._model = build_sam3_predictor(
+                checkpoint_path=str(checkpoint),
+                version=version,
+                use_fa3=os.getenv('SAM_USE_FA3', 'false').lower() == 'true',
+                use_rope_real=False,
+                compile=False,
+                warm_up=False,
+                async_loading_frames=False,
+            )
+        self._configure_state_offload()
+        self._configure_interactive_video_tracking()
 
     def backend_name(self) -> str:
         return self._active_backend
@@ -506,8 +502,8 @@ class SAMService:
 
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"Warning: GPU memory of the closed SAM session was not freed: {exc}", flush=True)
 
     def _normalize_device(self, device: str | None) -> str:
         value = (device or "cuda:0").strip().lower()
@@ -1130,51 +1126,16 @@ class SAMService:
         return self._active_backend
 
     def _configure_state_offload(self) -> None:
-        tracker = getattr(self._model.model, 'tracker', None)
-        if tracker is None or not hasattr(tracker, 'init_state'):
-            return
-        original = tracker.init_state
-        if 'offload_state_to_cpu' not in inspect.signature(original).parameters:
-            return
-        @wraps(original)
-        def init_state(*args, **kwargs):
-            kwargs.setdefault('offload_state_to_cpu', self.config.sam_offload_state_to_cpu)
-            return original(*args, **kwargs)
-        tracker.init_state = init_state
+        default_state_offload(getattr(self._model.model, 'tracker', None), self.config.sam_offload_state_to_cpu)
 
     def _configure_interactive_video_tracking(self) -> None:
-        if self._active_backend != "sam3_multiplex_video" or self._model is None:
-            return
-        model = getattr(self._model, "model", None)
-        if model is None:
-            return
-        tracker = getattr(model, 'tracker', None)
-        if tracker is not None:
-            preserve_prompt_cache(tracker)
-            align_multiplex_devices(tracker)
-        guarded = tolerate_uncached_frames(model)
-        for name, value in {
-            "hotstart_delay": 0,
-            "masklet_confirmation_enable": False,
-            "postprocess_batch_size": 1,
-        }.items():
-            if hasattr(model, name):
-                setattr(model, name, value)
-        if self.config.sam_track_from_masks:
-            model.max_num_objects = 128  # the model's own default; the predictor's 16 also cuts what a text prompt finds
-        print(
-            "SAM3.1 multiplex interactive tracking config: "
-            f"uncached_frame_guard={guarded}, "
-            f"hotstart_delay={getattr(model, 'hotstart_delay', None)}, "
-            f"masklet_confirmation_enable={getattr(model, 'masklet_confirmation_enable', None)}, "
-            f"postprocess_batch_size={getattr(model, 'postprocess_batch_size', None)}",
-            flush=True,
-        )
+        if self._active_backend == "sam3_multiplex_video":
+            patch_multiplex_model(self._model.model, self.config.sam_track_from_masks)
 
-    def _format_fallback_error(self, context: str, detail: str) -> str:
-        message = f"{context}; falling back to mock. {detail}"
-        if "CUDA error" in detail:
-            message += " Restart the backend process before retrying a real SAM backend; CUDA launch failures can leave the process CUDA context invalid. Set CUDA_LAUNCH_BLOCKING=1 before starting the backend for a more accurate stack trace."
+    def _load_error(self, exc: Exception) -> str:
+        message = f"SAM did not load ({self._active_backend}): {exc}"
+        if "CUDA error" in str(exc):
+            message += " Restart the backend process before trying again; CUDA launch failures can leave the process CUDA context invalid. Set CUDA_LAUNCH_BLOCKING=1 before starting the backend for a more accurate stack trace."
         return message
 
     def _to_numpy(self, value: Any) -> np.ndarray:

@@ -6,7 +6,12 @@
 # Env (defaults):  LABEL_UI_PORT=8010   LABEL_UI_HOST=127.0.0.1 (0.0.0.0 for a Run:ai tool / Service)
 #                  SAM_BACKEND=sam3_multiplex_video (or sam3_video, mock)   SAM_DEVICE=cuda:0
 #                  SAM_USE_FA3=auto   SAM_GPU_POOL=false   LABEL_UI_PREFIX (gateway path; auto under Run:ai)
-# First visit: create the admin account in the browser; the admin creates the annotator accounts.
+#                  LABEL_UI_TRUSTED_PROXIES=127.0.0.1 (addresses or networks, comma-separated, whose X-Forwarded-For
+#                    and X-Forwarded-Proto count; add the gateway's to get visitors' own addresses and https cookies)
+#                  AUTH_COOKIE_SECURE=auto (true: send the login cookie over https only; breaks a plain port-forward)
+#                  SAM3_ALLOW_UNTESTED=0 (1: start with a sam3 the labeler was not tested with)
+# First visit: create the admin account in the browser; the admin creates the annotator accounts. Not through a
+# port-forward but over the network, that asks for the setup code printed below when the labeler starts.
 set -euo pipefail
 KIT="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
 [[ -f "$KIT/env/label_ui_local.sh" ]] || { echo "run scripts/install.sh first" >&2; exit 1; }
@@ -36,4 +41,4 @@ echo $$ > "$LABEL_UI_DATA/run/primary.pid"
 LD_LIBRARY_PATH="$(tr ':' '\n' <<<"${LD_LIBRARY_PATH:-}" | grep -v '^/nix/' | paste -sd: -)"; export LD_LIBRARY_PATH
 cd "$KIT/primary/vsl/backend"
 exec env -u PYTHONPATH "$PY" -m uvicorn app.main:app --host "$HOST" --port "$PORT" \
-  --proxy-headers --forwarded-allow-ips='*' --timeout-keep-alive 75
+  --proxy-headers --forwarded-allow-ips="${LABEL_UI_TRUSTED_PROXIES:-127.0.0.1}" --timeout-keep-alive 75

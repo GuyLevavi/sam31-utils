@@ -66,6 +66,13 @@ try:
 except Exception as e:
     res(False, f"sam3 too old or broken: {e}", hard=a.sam)
 try:
+    sys.path.insert(0, str(KIT / "primary/vsl/backend"))
+    from app.services.sam_check import check_sam3
+    line = check_sam3()
+    res(not line.startswith("WARNING"), line, hard=False)
+except Exception as e:
+    res(False, str(e), hard=os.environ.get("SAM_BACKEND") != "mock")
+try:
     import flash_attn_interface  # noqa: F401
     res(True, "FA3 importable (SAM_USE_FA3=auto -> on)", hard=False)
 except Exception as e:
