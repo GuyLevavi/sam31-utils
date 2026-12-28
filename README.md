@@ -98,12 +98,12 @@ OLD_KIT=... FA3_WHL=... bash pipeline/envkit/build_kit.sh
 # pipeline code (+ PE-Core wheels/weights when they change)
 WHEELS=/path/to/pe_wheels WEIGHTS=/path/to/pe_weights bash tools/assemble_pipeline.sh out/sam31_pipeline
 # labeler
-WHEELHOUSE=/path/to/wheelhouse FALLBACK_PREFIX=/path/to/kasm-prefix bash tools/assemble_kit.sh out/label_ui_kit
+FALLBACK_PREFIX=/path/to/kasm-prefix bash tools/assemble_kit.sh out/label_ui_kit
 bash out/label_ui_kit/build/make_shards.sh out/label_ui_kit out/shards 50        # full transfer (base64 shards)
 bash tools/make_delta.sh out/label_ui_kit out/apply_delta.sh v5 <earlier kit dirs>   # small update transfer
 ```
 
-The wheelhouses, PE-Core weights and the KasmVNC prefix are binaries and not in git; `kit/build/BUILD.md` and
+The SAM runtime's wheels, PE-Core weights and the KasmVNC prefix are binaries and not in git; `kit/build/BUILD.md` and
 `pipeline/envkit/BUILD.md` say how to make them.
 </details>
 

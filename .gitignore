@@ -4,7 +4,7 @@ labeler/frontend/dist/
 __pycache__/
 *.pyc
 .venv/
-kit/wheelhouse/
+kit/uv.lock
 kit/fallback/kasm-prefix/
 *.delta_backup*/
 pipeline/weights/**/*.safetensors

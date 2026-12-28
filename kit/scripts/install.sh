@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# install.sh - set up the label UI kit on the pod. Idempotent, no root, no network.
+# install.sh - set up the label UI kit on the pod. Idempotent, no root.
 #
 #   cd <sam3.1 project>          # the folder with .venv/ and models/sam3.1_multiplex.pt
 #   bash <kit>/scripts/install.sh
 #
 # What it does (and nothing else):
 #   1. finds the SAM 3.1 venv (read-only use; it is never modified)
-#   2. creates <kit>/.venv from that venv's own base python and installs ONLY the web wheels from
-#      <kit>/wheelhouse (uv sync --offline --frozen)
+#   2. creates <kit>/.venv from that venv's own base python and installs ONLY the web packages
+#      of pyproject.toml, from the package index uv is set up with (uv.toml or UV_DEFAULT_INDEX; pip.conf is not read)
 #   3. adds one .pth file to <kit>/.venv that appends the SAM venv's site-packages (torch, numpy, cv2, sam3)
 #   4. checks the fallback's native prefix (KasmVNC + openbox) and the XAL client binary
 #   5. writes env/label_ui_local.sh with the paths it found (sourced by the start scripts)
@@ -31,7 +31,7 @@ SAM_VENV="$(cd "$SAM_VENV" && pwd)"
 SAM_PY="$SAM_VENV/bin/python"
 read -r SAM_SITE SAM_VER < <(env -u PYTHONPATH -u LD_LIBRARY_PATH "$SAM_PY" -c \
   'import sysconfig,sys; print(sysconfig.get_paths()["purelib"], "%d.%d" % sys.version_info[:2])')
-[[ "$SAM_VER" == "3.12" ]] || die "SAM venv is python $SAM_VER; this kit's wheels are cp312"
+[[ "$SAM_VER" == "3.12" ]] || die "SAM venv is python $SAM_VER; this kit needs 3.12"
 say "SAM venv:   $SAM_VENV  (site-packages $SAM_SITE)"
 if env -u PYTHONPATH "$SAM_PY" -c 'import sam3, torch' 2>/dev/null; then
   say "SAM venv imports sam3 + torch: ok"
@@ -55,9 +55,10 @@ if [[ -x .venv/bin/python ]] && ! .venv/bin/python -c 'import sys; sys.exit(sys.
   say "removing stale .venv (wrong python)"; rm -rf .venv
 fi
 [[ -x .venv/bin/python ]] || uv venv -q --python "$BASE_PY" .venv
-export UV_LINK_MODE=copy UV_OFFLINE=1 UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never
-env -u VIRTUAL_ENV -u UV_PROJECT_ENVIRONMENT uv sync -q --offline --frozen --project "$KIT" --python "$KIT/.venv/bin/python"
-say "add-on venv: $KIT/.venv  ($(ls wheelhouse/*.whl | wc -l) wheels available, web stack only)"
+export UV_LINK_MODE=copy UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never
+env -u VIRTUAL_ENV -u UV_PROJECT_ENVIRONMENT uv sync -q --project "$KIT" --python "$KIT/.venv/bin/python" \
+  || die "uv could not install the web packages. Is its index set (UV_DEFAULT_INDEX or uv.toml), and does it have the versions in pyproject.toml?"
+say "add-on venv: $KIT/.venv  (web stack only)"
 
 # ---- 3. link the SAM venv (read-only) ---------------------------------------------------------
 ADDON_SITE="$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"

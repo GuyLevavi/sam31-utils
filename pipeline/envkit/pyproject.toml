@@ -29,8 +29,6 @@ dependencies = [
 
 [tool.uv]
 package = false
-no-index = true
-find-links = ["wheelhouse", "wheelhouse/torchcodec", "wheelhouse/fa3"]
 # torch / torchvision / triton are already in the pod env (cu128): never install them.
 exclude-dependencies = ["torch", "torchvision", "triton"]
 # sam3 0.1.0 pins numpy<2 and ftfy==6.1.1; relax both.
@@ -38,9 +36,5 @@ override-dependencies = ["numpy>=1.26", "ftfy>=6.1.1"]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 no-build = true
 
-# To pull the same wheels from Artifactory instead of the local wheelhouse,
-# set no-index = false, drop find-links, and uncomment:
-# [[tool.uv.index]]
-# name = "artifactory"
-# url = "https://artifactory.example.com/artifactory/api/pypi/pypi-sam31/simple"
-# default = true
+# Packages come from the index uv is set up with (uv.toml or UV_DEFAULT_INDEX; uv does not read pip.conf). It must hold
+# sam3 0.1.0 and flash-attn-3 3.0.1 (BUILD.md, part D): the sam3 on PyPI is another one, without the SAM 3.1 model.

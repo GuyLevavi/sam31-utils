@@ -9,7 +9,8 @@ Nothing touches the SAM 3.1 venv: the kit makes its own `.venv` (web wheels only
 
 ## 0. SAM 3.1 environment (once)
 
-Skip this if the pod already has a venv with sam3 and torch, and the checkpoint. Otherwise build the runtime kit on a PC
+Skip this if the pod already has a venv with sam3 and torch, and the checkpoint. If the wheels are in a package index the pod
+can reach, install from there (`pipeline/envkit/BUILD.md` in the repo, part D, step 3). Otherwise build the runtime kit on a PC
 (`pipeline/envkit/BUILD.md` in the repo), copy its shards over, and on the pod:
 
 ```fish
@@ -24,6 +25,8 @@ source sam31_env.fish                                 # bash: source sam31_env.s
 should pass. If not: `TROUBLESHOOTING.md` in the same folder.
 
 ## 1. Reassemble and install (fish)
+
+`install.sh` gets the few web packages from the index uv is set up with (`uv.toml` or `UV_DEFAULT_INDEX`; uv does not read `pip.conf`).
 
 ```fish
 bash reassemble.sh ~/label_ui                       # in the shard folder

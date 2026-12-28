@@ -57,7 +57,7 @@ uv pip install --python ~/yolo_env/bin/python --offline --no-index --no-deps whe
 source ~/yolo_env/bin/activate        # fish: activate.fish
 ```
 
-Online: `pip install ultralytics==8.4.262 mlflow==3.19.0 hydra-core==1.3.8 faster-coco-eval==1.8.1`.
+With a package index (PyPI, or your own with these packages): `pip install ultralytics==8.4.262 mlflow==3.19.0 hydra-core==1.3.8 faster-coco-eval==1.8.1`.
 
 Test: `pytest finetune/tests`. End to end on made-up data: `python tests/make_testdata.py ds`, then
 `python finetune.py dataset=ds train.epochs=1 train.imgsz=320`.
