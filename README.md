@@ -59,6 +59,7 @@ recorded, so nothing here is a benchmark.
 | RGB / infrared shot splitting | no | made-up clip: finds RGB and grayscale IR, **misses color-palette IR** | thresholds for real footage |
 | Evaluation, SAM fine-tune preparation, checkpoint merge | no | CPU tests, also against the real sam3 code with random weights | a real training run, and whether it helps |
 | YOLO training and studies (`finetune/`) | no record | made-up data | results on real labels |
+| Preparing raw videos (`explore/prepare.py`) | no | CPU, made-up videos: every kept frame checked against the original | RGB/IR limits on your footage, and speed on the pod |
 | Comparing YOLO models by eye in FiftyOne (`explore/`) | no | CPU, short clips made from public drone photos | your footage, and speed on many clips |
 | Distilling SAM 3.1 into a small detector | no | no | the whole experiment, see the [research plan](docs/RESEARCH_PLAN_sam31_ir_pseudolabels.md) |
 
@@ -86,7 +87,7 @@ The labeler relies on internal parts of `sam3` at commit 31cb7e6. Other versions
 | `pipeline/` | batch tools around SAM 3.1 ([script reference](pipeline/README.md)) |
 | `pipeline/envkit/` | builds the offline SAM 3.1 runtime ([`BUILD.md`](pipeline/envkit/BUILD.md)) |
 | `finetune/` | YOLO training on a labeler export ([README](finetune/README.md)) |
-| `explore/` | YOLO models side by side on raw clips, in FiftyOne ([README](explore/README.md)) |
+| `explore/` | `prepare.py`: raw videos to cropped, RGB/IR-tagged clips; `explore.py`: YOLO models side by side in FiftyOne ([README](explore/README.md)) |
 | `kit/` | offline labeler kit: scripts, [troubleshooting](kit/TROUBLESHOOTING.md), [why this design](kit/DECISION.md) |
 | `docs/` | also: [research plan](docs/RESEARCH_PLAN_sam31_ir_pseudolabels.md), [survey and license flags](docs/ADAPTATION.md), [SAM 3.1 on long video](docs/sam31_long_video_notes.md) |
 | `tools/` | pack the kits for transfer |

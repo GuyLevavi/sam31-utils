@@ -33,6 +33,42 @@ Run it again after adding clips or models: frames and predictions that exist are
 `name=`. Restart the App after a run, because an open one keeps the old colors. FiftyOne keeps its database in `~/.fiftyone`; if that does not survive a restart of the pod, set
 `FIFTYONE_DATABASE_DIR` to a folder that does, on a local or block disk if possible.
 
+## Prepare raw videos
+
+`prepare.py` turns raw videos into clips that the labeler and the explorer both read, so that they see the same frames. For each
+video it tags every frame RGB or IR while the border is still there, crops to B, keeps every Nth frame, and compresses lightly.
+Your originals are only read.
+
+It needs just the SAM environment (torch, torchcodec, numpy, and the kit's `ffmpeg`), not the rest of this folder:
+
+```bash
+source /path/to/sam31_kit/sam31_env.sh          # fish: sam31_env.fish
+python prepare.py /data/raw /data/clips --frame-a 1920 1080 --crop-b 360 140 1200 800     # your own A and B: left top width height
+python prepare.py ... --cuts cuts.csv           # only these pieces; lines of video,start,end such as flight3.mp4,2:00,3:30
+python explore.py videos=/data/clips            # A and B are not needed for prepared clips
+```
+
+- **Speed:** one worker per usable CPU. All of it runs on the CPU: the kit's torchcodec has no GPU decoding, and an H100 has no
+  video encoder. Use `--workers` to leave CPUs for the labeler.
+- **Frame rate:** 30 fps keeps every 3rd frame (10 fps), 25 fps every 2nd (12.5 fps). Exactly 10 from 25 would alternate between
+  gaps of 2 and 3 frames.
+- **Running again** keeps finished clips. It never replaces a clip made with other settings, because you may have labeled it;
+  use another output folder. Only `--min-black` and `--max-color` can change afterwards: they update the tags in the `.json`.
+- **`.ts`, `.mpg` and `.avi`** are first copied into a temporary `.mp4` in the output folder, because torchcodec 0.11 returns wrong
+  frames from them. That needs free space the size of the video for each worker.
+
+Next to `flight3.mp4` comes `flight3.json`. The lists have one entry per frame of the clip:
+
+| field | meaning |
+|---|---|
+| `version` | 1 |
+| `source`, `source_fps`, `step`, `crop_b` | the original video, its frame rate, every how many frames one was kept, and [left, top, width, height] |
+| `fps`, `frames` | of the clip |
+| `source_frame`, `source_seconds` | which frame of the original this is, from 0, and its time |
+| `modality` | `rgb`, `ir` or `unsure` |
+| `outside_black`, `color` | what the tag was decided on |
+| `settings` | to recognize a clip made with other settings |
+
 ## Look
 
 The menu at the top left ("Unsaved view") has the saved views:
@@ -76,4 +112,4 @@ source ~/explore_env/bin/activate        # fish: activate.fish
 Keep `--no-deps`; the reason is in `requirements.txt`. `fiftyone-db` holds the MongoDB server and has no Linux wheel on PyPI,
 and its installer downloads MongoDB. Offline, use the wheel that came with the transfer.
 
-Test: `pytest explore/tests`.
+Test: `pytest explore/tests`. `test_prepare.py` alone needs only torchcodec, OpenCV and the `ffmpeg` command.
