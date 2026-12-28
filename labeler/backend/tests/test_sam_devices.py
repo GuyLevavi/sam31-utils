@@ -114,6 +114,7 @@ class MultiplexDeviceTests(unittest.TestCase):
         tracker = SimpleNamespace(multiplex_controller=SimpleNamespace(get_state=lambda **kwargs: self.state()))
         service = object.__new__(SAMService)
         service._active_backend = 'sam3_multiplex_video'
+        service.config = SimpleNamespace(sam_track_from_masks=True)
         service._model = SimpleNamespace(model=SimpleNamespace(tracker=tracker))
         service._configure_interactive_video_tracking()
         factory = tracker.multiplex_controller.get_state

@@ -109,6 +109,7 @@ class TrackerCacheTests(unittest.TestCase):
         service = object.__new__(SAMService)
         tracker = self.tracker()
         service._active_backend = 'sam3_multiplex_video'
+        service.config = SimpleNamespace(sam_track_from_masks=True)
         service._model = SimpleNamespace(model=SimpleNamespace(tracker=tracker))
         service._configure_interactive_video_tracking()
         clear = tracker._clear_non_cond_mem_around_input
