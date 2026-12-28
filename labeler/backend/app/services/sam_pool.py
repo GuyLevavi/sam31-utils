@@ -411,6 +411,21 @@ class SAMPool(SAMService):
             finally:
                 lease.lock.release()
 
+    def loaded(self):
+        if not self._pooled():
+            return super().loaded()
+        with self._pool_lock:
+            sessions = [{'session_id': lease.session_id, 'project_id': lease.project_id, 'frames_dir': lease.frames_dir, 'owner_id': lease.owner_id,
+                         'busy': lease.lock.locked()} for lease in self._leases.values() if lease.native_id]
+        return bool(sessions), sessions
+
+    def release_memory(self, sessions):
+        """These clips and the model that has them open. Without a pool there is one model for everybody."""
+        if not self._pooled():
+            return self.unload()
+        for session in sessions:
+            self.close_session(session['project_id'], session['session_id'])
+
     def close_project_sessions(self, project_id):
         if not self._pooled():
             return super().close_project_sessions(project_id)

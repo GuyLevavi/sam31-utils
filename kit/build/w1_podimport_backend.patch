@@ -1,6 +1,6 @@
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/annotations.py w1patched/backend/app/api/annotations.py
 --- w1en_snapshot/app/api/annotations.py	2026-12-27 08:10:09.150347479 +0000
-+++ w1patched/backend/app/api/annotations.py	2026-12-27 17:18:44.713650669 +0000
++++ w1patched/backend/app/api/annotations.py	2026-12-28 13:28:39.201107674 +0000
 @@ -5,6 +5,8 @@
  from pydantic import BaseModel
  
@@ -253,7 +253,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/annotations.py w1patched
      return annotation
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/deps.py w1patched/backend/app/api/deps.py
 --- w1en_snapshot/app/api/deps.py	2026-12-27 08:10:09.150364902 +0000
-+++ w1patched/backend/app/api/deps.py	2026-12-27 17:18:44.713680767 +0000
++++ w1patched/backend/app/api/deps.py	2026-12-28 13:28:39.201249870 +0000
 @@ -1,6 +1,7 @@
  from app.config import get_settings
  from app.services.annotation_store import AnnotationStore
@@ -269,7 +269,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/deps.py w1patched/backen
 +performance = PerformanceMonitor(settings.projects_dir / "performance.csv")
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/exports.py w1patched/backend/app/api/exports.py
 --- w1en_snapshot/app/api/exports.py	2026-12-27 08:10:09.150370452 +0000
-+++ w1patched/backend/app/api/exports.py	2026-12-27 17:18:44.713692779 +0000
++++ w1patched/backend/app/api/exports.py	2026-12-28 13:28:39.201381009 +0000
 @@ -1,6 +1,6 @@
  from fastapi import APIRouter, HTTPException
  from fastapi.responses import FileResponse
@@ -301,7 +301,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/exports.py w1patched/bac
 +    return FileResponse(file_path, filename=file_path.name, media_type="application/zip" if file_path.suffix == ".zip" else None)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/numbers.py w1patched/backend/app/api/numbers.py
 --- w1en_snapshot/app/api/numbers.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/api/numbers.py	2026-12-27 17:18:44.713740534 +0000
++++ w1patched/backend/app/api/numbers.py	2026-12-28 13:28:39.201504857 +0000
 @@ -0,0 +1,34 @@
 +"""label_ui_kit: object numbers may only change while nothing is working with them."""
 +import threading
@@ -339,7 +339,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/numbers.py w1patched/bac
 +        yield
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/podfs.py w1patched/backend/app/api/podfs.py
 --- w1en_snapshot/app/api/podfs.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/api/podfs.py	2026-12-27 17:18:44.713705484 +0000
++++ w1patched/backend/app/api/podfs.py	2026-12-28 13:28:39.201394588 +0000
 @@ -0,0 +1,106 @@
 +"""label_ui_kit: browse the pod filesystem and add videos/frame folders from it (nothing is uploaded)."""
 +from fastapi import APIRouter, HTTPException, Query
@@ -449,7 +449,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/podfs.py w1patched/backe
 +        raise HTTPException(400, str(exc)) from exc
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/backend/app/api/projects.py
 --- w1en_snapshot/app/api/projects.py	2026-12-27 08:10:09.150376799 +0000
-+++ w1patched/backend/app/api/projects.py	2026-12-27 17:18:44.713727834 +0000
++++ w1patched/backend/app/api/projects.py	2026-12-28 13:28:39.201427107 +0000
 @@ -2,6 +2,7 @@
  
  from fastapi import APIRouter, HTTPException, Query, Request
@@ -551,8 +551,8 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/projects.py w1patched/ba
      return {"ok": True, "sam_removed": sam_removed, "sam_warning": sam_warning}
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend/app/api/sam.py
 --- w1en_snapshot/app/api/sam.py	2026-12-27 08:10:09.150386191 +0000
-+++ w1patched/backend/app/api/sam.py	2026-12-27 17:18:44.713751064 +0000
-@@ -3,27 +3,172 @@
++++ w1patched/backend/app/api/sam.py	2026-12-28 13:28:39.201520340 +0000
+@@ -3,27 +3,173 @@
  import queue
  import asyncio
  import threading
@@ -578,6 +578,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  from app.services.sam_pool import GPUCapacityError
  from app.services.gpu_resources import GPUResourceError
  from app.services.gpu_settings import GPUSettings
++from app.services.video_source import pictures_in_memory
 +from app.services.propagation_plan import Pass, build_plan, seed_groups
  from app.api.auth import admin_user
  from app.schemas.sam import PropagateRequest, SegmentRequest
@@ -729,7 +730,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  
  
  class BackendSwitchRequest(BaseModel):
-@@ -36,6 +181,7 @@
+@@ -36,6 +182,7 @@
  
  class CancelPropagationRequest(BaseModel):
      session_id: str
@@ -737,7 +738,55 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  
  
  class ResetSessionRequest(BaseModel):
-@@ -147,6 +293,8 @@
+@@ -93,6 +240,47 @@
+             'idle_seconds': sam_service.config.sam_session_idle_seconds}
+ 
+ 
++def _own_sessions(request: Request) -> tuple[bool, list[dict], list[dict]]:
++    """Is the model loaded, the clips it has open for this user (an admin sees all), and those of others."""
++    loaded, sessions = sam_service.loaded()
++    user = request.state.user
++    mine = [s for s in sessions if s['owner_id'] in ('', user['id']) or account_store.owner(s['project_id']) == user['id'] or user['admin']]
++    return loaded, mine, [s for s in sessions if s not in mine]
++
++
++@status_router.get('/memory')
++def memory(request: Request) -> dict:
++    """What SAM and the viewer hold now, for the page."""
++    loaded, mine, others = _own_sessions(request)
++    clips = []
++    for session in mine:
++        try:
++            project = video_service.load_project(session['project_id'])
++        except Exception:  # deleted meanwhile
++            continue
++        for video in project.get('videos') or [{'video_id': None, 'name': project.get('name')}]:
++            if str(video_service.video_path(session['project_id'], video['video_id']) / 'frames') == session['frames_dir']:
++                clips.append({'session_id': session['session_id'], 'project_id': session['project_id'], 'project': project.get('name'),
++                              'video_id': video['video_id'], 'name': video.get('name'), 'busy': session['busy']})
++    return {'loaded': loaded, 'clips': clips, 'others': len(others), 'pictures': pictures_in_memory(), **performance.now()}
++
++
++@status_router.post('/memory/release')
++def release_memory(request: Request) -> dict:
++    """Unload SAM. Labels are on disk; the next click or run loads it again."""
++    _, mine, others = _own_sessions(request)
++    if others and not mine:
++        raise HTTPException(409, 'SAM is in use by another account.')
++    try:
++        sam_service.release_memory(mine)
++    except RuntimeError as exc:
++        raise HTTPException(409, f'SAM is working. Stop Propagate first (G), or wait for the click. ({exc})') from exc
++    for session in mine:
++        _prompted.pop(session['session_id'], None)
++        _unlinked.pop(session['session_id'], None)
++    return {'ok': True}
++
++
+ @status_router.post("/backend")
+ def switch_backend(payload: BackendSwitchRequest) -> dict:
+     return _switch_backend(payload)
+@@ -147,6 +335,8 @@
  @router.get('/session')
  def current_session(project_id: str, request: Request, video_id: str | None = Query(default=None)) -> dict:
      session = sam_service.find_video_session(project_id, _session_frames(project_id, video_id), owner_id=request.state.user['id'])
@@ -746,7 +795,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
      return {'session': session, 'backend': (session or {}).get('backend', sam_service.backend_name()),
              'device': (session or {}).get('device', sam_service.device_name())}
  
-@@ -168,9 +316,10 @@
+@@ -168,9 +358,10 @@
      except Exception as exc:
          raise HTTPException(status_code=400, detail=str(exc)) from exc
      session = sam_service.find_video_session(project_id, str(base / "frames"), owner_id=request.state.user["id"]) or {}
@@ -758,7 +807,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
          "backend": session.get("backend", sam_service.backend_name()),
          "device": session.get("device", sam_service.device_name()),
          "video_supported": sam_service.is_video_supported(),
-@@ -184,6 +333,8 @@
+@@ -184,6 +375,8 @@
      _check_video_session(project_id, payload.session_id, video_id)
      try:
          sam_service.reset_session(project_id, payload.session_id)
@@ -767,7 +816,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
      except Exception as exc:
          raise HTTPException(status_code=400, detail=str(exc)) from exc
      return {"ok": True, "session_id": payload.session_id}
-@@ -193,27 +344,61 @@
+@@ -193,27 +386,61 @@
  def close_session(project_id: str, payload: ResetSessionRequest) -> dict:
      try:
          sam_service.close_session(project_id, payload.session_id)
@@ -831,7 +880,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
          results = sam_service.segment_frame(
              project_id=project_id,
              session_id=payload.session_id,
-@@ -222,8 +407,11 @@
+@@ -222,8 +449,11 @@
              object_id=object_id,
              text=payload.text,
              box=payload.box,
@@ -844,7 +893,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
          )
      except Exception as exc:
          logger.exception('SAM segmentation failed: project=%s video=%s session=%s frame=%s object=%s',
-@@ -235,134 +423,265 @@
+@@ -235,134 +465,265 @@
          if created_object_id is not None:
              annotation_store.delete_object(project_id, created_object_id, resolved_video_id)
          raise HTTPException(status_code=400, detail="SAM returned no masks for this prompt. Select only one prompt type, then try a larger box or a positive point near the object center.")
@@ -1100,7 +1149,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 +                    run.left.get(o, set()).discard(frame_index)
 +        if measured:
 +            measured.frame(time.monotonic() - began)
-+        publish({"type": "frame", "frame_index": frame_index, "object_ids": object_ids})
++        publish({"type": "frame", "frame_index": frame_index, "object_ids": object_ids, "held": frame.get("held") or []})
  
      async def stream():
 -        threading.Thread(target=worker, daemon=True).start()
@@ -1123,12 +1172,12 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
 -            disconnected.set()
 -            cancel_event.set()
 +            run.cancel.set()
-+
+ 
+-    return StreamingResponse(stream(), media_type="application/x-ndjson")
 +    threading.Thread(target=worker, daemon=True).start()
 +    return StreamingResponse(stream(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"})
 +
- 
--    return StreamingResponse(stream(), media_type="application/x-ndjson")
++
 +@router.post("/renumber")
 +def renumber_objects(project_id: str, payload: ResetSessionRequest, video_id: str | None = Query(default=None)) -> dict:
 +    """Close gaps in the object numbers. Refused while anything runs that remembers the old numbers."""
@@ -1202,7 +1251,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/sam.py w1patched/backend
  def _merge_results_for_object(results: list[dict], object_id: int) -> dict:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/videos.py w1patched/backend/app/api/videos.py
 --- w1en_snapshot/app/api/videos.py	2026-12-27 08:10:09.150424361 +0000
-+++ w1patched/backend/app/api/videos.py	2026-12-27 17:18:44.713715876 +0000
++++ w1patched/backend/app/api/videos.py	2026-12-28 13:28:39.201413829 +0000
 @@ -1,5 +1,5 @@
  from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 -from fastapi.responses import FileResponse
@@ -1264,7 +1313,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/api/videos.py w1patched/back
      frame = annotation_store.frame_annotations(project_id, frame_index, resolved_video_id)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/classes.py w1patched/backend/app/classes.py
 --- w1en_snapshot/app/classes.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/classes.py	2026-12-27 17:18:44.713587659 +0000
++++ w1patched/backend/app/classes.py	2026-12-28 13:28:39.200593955 +0000
 @@ -0,0 +1,10 @@
 +"""label_ui_kit: the classes an object can have, in YOLO order (the position is the class id)."""
 +import os
@@ -1278,7 +1327,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/classes.py w1patched/backend
 +    return list(dict.fromkeys(name for name in names if name))
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/config.py w1patched/backend/app/config.py
 --- w1en_snapshot/app/config.py	2026-12-27 08:10:09.150433563 +0000
-+++ w1patched/backend/app/config.py	2026-12-27 17:18:44.713774416 +0000
++++ w1patched/backend/app/config.py	2026-12-28 13:28:39.201627532 +0000
 @@ -16,7 +16,10 @@
      sam_device: str
      sam_frame_cache_size: int = 8
@@ -1303,7 +1352,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/config.py w1patched/backend/
          sam_device=os.getenv("SAM_DEVICE", os.getenv("SAM_CUDA_DEVICE", "cuda:0")),
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/app/main.py
 --- w1en_snapshot/app/main.py	2026-12-27 08:10:09.150442279 +0000
-+++ w1patched/backend/app/main.py	2026-12-27 17:18:44.713783271 +0000
++++ w1patched/backend/app/main.py	2026-12-28 13:28:39.201642380 +0000
 @@ -8,8 +8,9 @@
  from fastapi.middleware.cors import CORSMiddleware
  from fastapi.staticfiles import StaticFiles
@@ -1381,7 +1430,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/main.py w1patched/backend/ap
 +    _logging.getLogger("uvicorn.access").addFilter(_QuietPolls())
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/schemas/sam.py w1patched/backend/app/schemas/sam.py
 --- w1en_snapshot/app/schemas/sam.py	2026-12-27 08:10:09.150472968 +0000
-+++ w1patched/backend/app/schemas/sam.py	2026-12-27 17:18:44.713827713 +0000
++++ w1patched/backend/app/schemas/sam.py	2026-12-28 13:28:39.202037922 +0000
 @@ -17,6 +17,7 @@
      text: str | None = None
      box: list[float] | None = None
@@ -1398,7 +1447,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/schemas/sam.py w1patched/bac
 +    redo: bool = False  # label_ui_kit: also re-track frames that already have a mask
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_database.py w1patched/backend/app/services/annotation_database.py
 --- w1en_snapshot/app/services/annotation_database.py	2026-12-27 08:10:09.150503211 +0000
-+++ w1patched/backend/app/services/annotation_database.py	2026-12-27 17:18:44.713871612 +0000
++++ w1patched/backend/app/services/annotation_database.py	2026-12-28 13:28:39.202335279 +0000
 @@ -29,6 +29,11 @@
                      data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else default
                      replace(db, data)
@@ -1413,7 +1462,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_database
      finally:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py w1patched/backend/app/services/annotation_store.py
 --- w1en_snapshot/app/services/annotation_store.py	2026-12-27 08:10:09.150510236 +0000
-+++ w1patched/backend/app/services/annotation_store.py	2026-12-27 17:18:44.713884174 +0000
++++ w1patched/backend/app/services/annotation_store.py	2026-12-28 13:28:39.202507979 +0000
 @@ -6,12 +6,22 @@
  from threading import RLock
  
@@ -1871,7 +1920,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/annotation_store.py
  
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_jobs.py w1patched/backend/app/services/export_jobs.py
 --- w1en_snapshot/app/services/export_jobs.py	2026-12-27 08:10:09.150521143 +0000
-+++ w1patched/backend/app/services/export_jobs.py	2026-12-27 17:18:44.713907058 +0000
++++ w1patched/backend/app/services/export_jobs.py	2026-12-28 13:28:39.202681277 +0000
 @@ -13,7 +13,7 @@
  
  from app.utils.project_registry import project_root
@@ -1935,7 +1984,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_jobs.py w1pa
          with self._lock:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_service.py w1patched/backend/app/services/export_service.py
 --- w1en_snapshot/app/services/export_service.py	2026-12-27 08:10:09.150529327 +0000
-+++ w1patched/backend/app/services/export_service.py	2026-12-27 17:18:44.713922275 +0000
++++ w1patched/backend/app/services/export_service.py	2026-12-28 13:28:39.202750595 +0000
 @@ -56,7 +56,7 @@
                          pass
                      stat = (base / 'annotations.sqlite3').stat()
@@ -2009,7 +2058,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_service.py w
          return annotations
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_worker.py w1patched/backend/app/services/export_worker.py
 --- w1en_snapshot/app/services/export_worker.py	2026-12-27 08:10:09.150536837 +0000
-+++ w1patched/backend/app/services/export_worker.py	2026-12-27 17:18:44.713935906 +0000
++++ w1patched/backend/app/services/export_worker.py	2026-12-28 13:28:39.202885840 +0000
 @@ -29,11 +29,17 @@
      try:
          projects_dir = Path(spec['projects_dir'])
@@ -2031,7 +2080,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/export_worker.py w1
      write_status(path, status)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/frame_loader.py w1patched/backend/app/services/frame_loader.py
 --- w1en_snapshot/app/services/frame_loader.py	2026-12-27 08:10:09.150542537 +0000
-+++ w1patched/backend/app/services/frame_loader.py	2026-12-27 17:18:44.713946231 +0000
++++ w1patched/backend/app/services/frame_loader.py	2026-12-28 13:28:39.202968958 +0000
 @@ -15,17 +15,25 @@
                              key=lambda p: int(p.stem))
          if not self.paths:
@@ -2103,7 +2152,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/frame_loader.py w1p
      The caller must serialize model operations while module loader references
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/guest_calls.py w1patched/backend/app/services/guest_calls.py
 --- w1en_snapshot/app/services/guest_calls.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/guest_calls.py	2026-12-27 17:18:44.714108363 +0000
++++ w1patched/backend/app/services/guest_calls.py	2026-12-28 13:28:39.203996656 +0000
 @@ -0,0 +1,72 @@
 +"""label_ui_kit: clicks while a propagation runs.
 +
@@ -2179,8 +2228,8 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/guest_calls.py w1pa
 +            future.set_exception(_Ended())
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/performance.py w1patched/backend/app/services/performance.py
 --- w1en_snapshot/app/services/performance.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/performance.py	2026-12-27 17:18:44.714162150 +0000
-@@ -0,0 +1,311 @@
++++ w1patched/backend/app/services/performance.py	2026-12-28 13:28:39.204459500 +0000
+@@ -0,0 +1,319 @@
 +"""label_ui_kit: how fast propagation runs and how much memory the GPU and the pod use.
 +
 +One thread measures every 5 s while something is tracked and once a minute otherwise. Each measurement is a line in
@@ -2359,6 +2408,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/performance.py w1pa
 +        self._stopping = False
 +        self._thread: threading.Thread | None = None
 +        self._printed = self._trimmed = 0.0
++        self._asking, self._asked, self._answer = threading.Lock(), float('-inf'), {}
 +        self.warning = ''  # shown in the page
 +
 +    def start(self) -> None:
@@ -2414,6 +2464,13 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/performance.py w1pa
 +    @staticmethod
 +    def _memory() -> dict[str, float]:
 +        return {**gpu_memory(), **ram(), 'ram_labeler_gb': _own_ram()}
++
++    def now(self) -> dict[str, float]:
++        """Memory in use; measured again after 3 s."""
++        with self._asking:
++            if time.monotonic() - self._asked > 3:
++                self._answer, self._asked = self._memory(), time.monotonic()
++            return dict(self._answer)
 +
 +    def refuse(self) -> None:
 +        """Do not begin a run that would have to stop at once."""
@@ -2494,7 +2551,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/performance.py w1pa
 +                logger.warning('cannot write %s', self.path, exc_info=True)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1patched/backend/app/services/pod_import.py
 --- w1en_snapshot/app/services/pod_import.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/pod_import.py	2026-12-27 17:18:44.713979466 +0000
++++ w1patched/backend/app/services/pod_import.py	2026-12-28 13:28:39.203102503 +0000
 @@ -0,0 +1,391 @@
 +"""label_ui_kit: add videos that already live on the pod filesystem (no browser upload).
 +
@@ -2889,7 +2946,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/pod_import.py w1pat
 +    return video
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/propagation_plan.py w1patched/backend/app/services/propagation_plan.py
 --- w1en_snapshot/app/services/propagation_plan.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/propagation_plan.py	2026-12-27 17:18:44.714008562 +0000
++++ w1patched/backend/app/services/propagation_plan.py	2026-12-28 13:28:39.203313899 +0000
 @@ -0,0 +1,91 @@
 +"""label_ui_kit: work out which frames of which objects still need propagating.
 +
@@ -2984,7 +3041,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/propagation_plan.py
 +    return groups
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/run_import.py w1patched/backend/app/services/run_import.py
 --- w1en_snapshot/app/services/run_import.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/run_import.py	2026-12-27 17:18:44.714136678 +0000
++++ w1patched/backend/app/services/run_import.py	2026-12-28 13:28:39.204198386 +0000
 @@ -0,0 +1,170 @@
 +"""Import a pipeline run (``pipeline/sam31_video.py`` output) into a labeler video as pseudo-labels.
 +
@@ -3158,7 +3215,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/run_import.py w1pat
 +    return result
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_pool.py w1patched/backend/app/services/sam_pool.py
 --- w1en_snapshot/app/services/sam_pool.py	2026-12-27 08:10:09.150571146 +0000
-+++ w1patched/backend/app/services/sam_pool.py	2026-12-27 17:18:44.714019770 +0000
++++ w1patched/backend/app/services/sam_pool.py	2026-12-28 13:28:39.203422731 +0000
 @@ -130,6 +130,9 @@
      def _pooled(self):
          return self.config.sam_gpu_pool and self._active_backend != 'mock'
@@ -3183,9 +3240,31 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_pool.py w1patch
      def remove_object(self, project_id, session_id, object_id):
          if not self._pooled():
              return super().remove_object(project_id, session_id, object_id)
+@@ -401,6 +411,21 @@
+             finally:
+                 lease.lock.release()
+ 
++    def loaded(self):
++        if not self._pooled():
++            return super().loaded()
++        with self._pool_lock:
++            sessions = [{'session_id': lease.session_id, 'project_id': lease.project_id, 'frames_dir': lease.frames_dir, 'owner_id': lease.owner_id,
++                         'busy': lease.lock.locked()} for lease in self._leases.values() if lease.native_id]
++        return bool(sessions), sessions
++
++    def release_memory(self, sessions):
++        """These clips and the model that has them open. Without a pool there is one model for everybody."""
++        if not self._pooled():
++            return self.unload()
++        for session in sessions:
++            self.close_session(session['project_id'], session['session_id'])
++
+     def close_project_sessions(self, project_id):
+         if not self._pooled():
+             return super().close_project_sessions(project_id)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1patched/backend/app/services/sam_service.py
 --- w1en_snapshot/app/services/sam_service.py	2026-12-27 08:10:09.150582212 +0000
-+++ w1patched/backend/app/services/sam_service.py	2026-12-27 17:18:44.714035822 +0000
++++ w1patched/backend/app/services/sam_service.py	2026-12-28 13:28:39.203534145 +0000
 @@ -5,7 +5,7 @@
  import inspect
  from collections.abc import Callable
@@ -3195,16 +3274,17 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
  from threading import RLock
  from pathlib import Path
  from typing import Any
-@@ -15,20 +15,29 @@
+@@ -15,20 +15,30 @@
  
  from app.config import Settings
  from app.services.annotation_store import AnnotationStore
 -from app.services.frame_loader import LazyFrameLoader, lazy_frame_source
 -from app.services.sam_state import preserve_prompt_cache, align_multiplex_devices
 +from app.services.guest_calls import GuestCalls
++from app.services.performance import give_back_ram
 +from app.services.frame_loader import LazyFrameLoader, VideoFrameLoader, lazy_frame_source
 +from app.services.video_source import has_frame_images
-+from app.services.sam_tracker import MultiplexTracker
++from app.services.sam_tracker import MEMORY_FRAMES, MultiplexTracker
 +from app.services.sam_state import preserve_prompt_cache, align_multiplex_devices, tolerate_uncached_frames
  from app.utils.mask import area_from_mask, bbox_from_mask, read_mask_png
  
@@ -3229,7 +3309,20 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
                  self._close_real_sessions()
                  self._sessions.clear()
                  raise RuntimeError('CUDA out of memory. The inference session was released; start a new session and use fewer objects or a shorter propagation range.') from None
-@@ -41,6 +50,7 @@
+@@ -38,9 +48,20 @@
+     return wrapped
+ 
+ 
++def _ranges(frames: list[int]) -> list[list[int]]:
++    out: list[list[int]] = []
++    for frame in frames:
++        if out and frame == out[-1][1] + 1:
++            out[-1][1] = frame
++        else:
++            out.append([frame, frame])
++    return out
++
++
  class SAMService:
      def __init__(self, config: Settings, store: AnnotationStore):
          self._inference_lock = RLock()
@@ -3237,7 +3330,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          self.config = config
          self.store = store
          self._model: Any | None = None
-@@ -152,6 +162,11 @@
+@@ -152,6 +173,11 @@
      def is_multiplex_supported(self) -> bool:
          return self._active_backend == "sam3_multiplex_video"
  
@@ -3249,7 +3342,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
      def find_video_session(self, project_id: str, frames_dir: str) -> dict | None:
          for session_id, session in list(self._sessions.items()):
              if session['project_id'] == project_id and session['frames_dir'] == frames_dir:
-@@ -176,12 +191,23 @@
+@@ -176,12 +202,23 @@
          self._sessions.clear()
          if self._active_backend != 'mock':
              self.load_model()
@@ -3275,7 +3368,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          self,
          project_id: str,
          session_id: str | None,
-@@ -193,19 +219,55 @@
+@@ -193,19 +230,55 @@
          points: list[dict] | None = None,
          mask: np.ndarray | None = None,
          category: str | None = None,
@@ -3334,7 +3427,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
      def _check_project_session(self, project_id: str, session_id: str | None) -> None:
          if session_id and self._sessions.get(session_id, {}).get("project_id") != project_id:
              raise ValueError("Session does not belong to this project")
-@@ -255,8 +317,48 @@
+@@ -255,8 +328,51 @@
                  if on_frame:
                      on_frame(frame)
                  frames.append({'frame_index': frame_index} if on_frame else frame)
@@ -3368,9 +3461,12 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
 +            held = {o: mask for _, masks in seeds for o, mask in masks.items()}
 +            step = 1 if end >= start else -1
 +            tracked = ((frame, held) for frame in range(start, end + step, step))
++            kept = lambda now: sorted({*(seed for seed, _ in seeds), *(f for f in range(now - step * (MEMORY_FRAMES - 1), now + step, step) if (f - start) * step >= 0)})
 +            context = nullcontext()
 +        else:
-+            tracked = self._mask_tracker(session_id).track(seeds, start, end)
++            tracker = self._mask_tracker(session_id)
++            tracked = tracker.track(seeds, start, end)
++            kept = lambda now: tracker.held
 +            context = self._inference_context()
 +        with context, self._guests as guests:
 +            for frame, masks in tracked:
@@ -3378,12 +3474,12 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
 +                if should_cancel and should_cancel():
 +                    return
 +                if masks is not None and on_frame:
-+                    on_frame({'frame_index': frame, 'objects': [self._result_from_mask(frame, o, mask, self._source_name()) for o, mask in masks.items()]})
++                    on_frame({'frame_index': frame, 'held': _ranges(kept(frame)), 'objects': [self._result_from_mask(frame, o, mask, self._source_name()) for o, mask in masks.items()]})
 +
      @exclusive_inference
      def remove_object(self, project_id: str, session_id: str, object_id: int) -> None:
          self._check_project_session(project_id, session_id)
-@@ -268,13 +370,17 @@
+@@ -268,13 +384,17 @@
              return
          if self._model is None:
              raise RuntimeError("SAM model is not loaded.")
@@ -3408,7 +3504,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          record = self._sessions[session_id]
          record['object_ids'] = [value for value in record.get('object_ids', []) if value != object_id]
  
-@@ -285,6 +391,9 @@
+@@ -285,6 +405,9 @@
              with self._inference_context():
                  self._model.handle_request({'type': 'reset_session', 'session_id': session_id})
          self._sessions[session_id]['object_ids'] = []
@@ -3418,11 +3514,28 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
  
      def close_project_sessions(self, project_id: str) -> None:
          if not any(session['project_id'] == project_id for session in self._sessions.values()):
-@@ -306,10 +415,19 @@
+@@ -306,10 +429,36 @@
                  self._model.handle_request({'type': 'close_session', 'session_id': session_id})
          self._sessions.pop(session_id, None)
  
 -    def _start_real_session(self, frames_dir: str) -> str:
++    @exclusive_inference
++    def unload(self) -> None:
++        """Give all of SAM's memory back: the clip it has loaded and the model. The next click or run loads them again."""
++        self._close_real_sessions()
++        self._sessions.clear()
++        self._model = None
++        give_back_ram()  # collects garbage first, so that the model is really gone
++        torch = sys.modules.get('torch')
++        if torch is not None and torch.cuda.is_available():
++            torch.cuda.empty_cache()
++
++    def loaded(self) -> tuple[bool, list[dict]]:
++        """Whether the model is in memory, and the clips it has open: session_id, project_id, frames_dir, owner_id, busy."""
++        sessions = [{'session_id': session_id, 'busy': self._guests.tracking, **{key: session.get(key, '') for key in ('project_id', 'frames_dir', 'owner_id')}}
++                    for session_id, session in list(self._sessions.items())]
++        return self._model is not None or bool(sessions), sessions
++
 +    def _start_real_session(self, frames_dir: str, video_path: str | None = None) -> str:
          model = self._model.model
 -        loader = LazyFrameLoader(frames_dir, model.image_size, model.image_mean,
@@ -3441,7 +3554,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          kwargs: dict[str, Any] = {'resource_path': frames_dir, 'offload_video_to_cpu': True,
                                    'async_loading_frames': False}
          parameters = inspect.signature(model.init_state).parameters
-@@ -409,13 +527,18 @@
+@@ -409,13 +558,18 @@
          torch.cuda.set_device(index)
          return torch.cuda.device(index)
  
@@ -3461,7 +3574,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          request: dict[str, Any] = {
              "type": "add_prompt",
              "session_id": session_id,
-@@ -423,7 +546,7 @@
+@@ -423,7 +577,7 @@
              "text": text,
          }
          if object_id is not None:
@@ -3470,7 +3583,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          if box:
              x1, y1, x2, y2 = box
              x1 = max(0.0, min(float(width), float(x1)))
-@@ -451,30 +574,42 @@
+@@ -451,30 +605,42 @@
                  for p in points
              ]
              request["point_labels"] = [int(p.get("label", 1)) for p in points]
@@ -3521,7 +3634,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          finally:
              self._trim_feature_cache(request['session_id'])
  
-@@ -514,13 +649,23 @@
+@@ -514,13 +680,23 @@
          on_frame: Callable[[dict], None] | None = None,
          should_cancel: Callable[[], bool] | None = None,
      ) -> list[dict]:
@@ -3546,7 +3659,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          if should_cancel and should_cancel():
              print(f"SAM propagate cancelled after {len(frames)} frame(s).", flush=True)
              return frames
-@@ -531,19 +676,21 @@
+@@ -531,19 +707,21 @@
              else:
                  reason = "no frames"
              print(f"SAM propagate returned {reason} on first attempt; retrying once.", flush=True)
@@ -3571,7 +3684,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
              }
          return {
              "type": "propagate_in_video",
-@@ -563,6 +710,7 @@
+@@ -563,6 +741,7 @@
          frames: list[dict],
          abort_on_empty_start: bool,
          should_cancel: Callable[[], bool] | None = None,
@@ -3579,7 +3692,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
      ) -> bool:
          with self._inference_context():
              from contextlib import closing
-@@ -571,36 +719,98 @@
+@@ -571,36 +750,98 @@
                      if should_cancel and should_cancel():
                          return False
                      frame_index = int(item["frame_index"])
@@ -3706,7 +3819,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          return False
  
      def _is_empty_propagation_outputs(self, outputs: dict[str, Any]) -> bool:
-@@ -646,15 +856,12 @@
+@@ -646,15 +887,12 @@
              obj_ids=[int(object_id) for object_id in object_ids],
          )
  
@@ -3725,7 +3838,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
              if box:
                  x1, y1, x2, y2 = [int(round(v)) for v in box]
                  x1, x2 = sorted((max(0, x1), min(width, x2)))
-@@ -687,14 +894,19 @@
+@@ -687,14 +925,19 @@
              "source": source,
          }
  
@@ -3746,7 +3859,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
              if filter_object_ids and object_id not in filter_object_ids:
                  continue
              binary = mask.astype(bool)
-@@ -909,6 +1121,7 @@
+@@ -909,6 +1152,7 @@
          if tracker is not None:
              preserve_prompt_cache(tracker)
              align_multiplex_devices(tracker)
@@ -3754,7 +3867,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
          for name, value in {
              "hotstart_delay": 0,
              "masklet_confirmation_enable": False,
-@@ -916,8 +1129,11 @@
+@@ -916,8 +1160,11 @@
          }.items():
              if hasattr(model, name):
                  setattr(model, name, value)
@@ -3766,7 +3879,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
              f"hotstart_delay={getattr(model, 'hotstart_delay', None)}, "
              f"masklet_confirmation_enable={getattr(model, 'masklet_confirmation_enable', None)}, "
              f"postprocess_batch_size={getattr(model, 'postprocess_batch_size', None)}",
-@@ -940,6 +1156,9 @@
+@@ -940,6 +1187,9 @@
          return np.asarray(value)
  
      def _image_shape(self, image_path: str) -> tuple[int, int]:
@@ -3778,7 +3891,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_service.py w1pa
              raise FileNotFoundError(image_path)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_state.py w1patched/backend/app/services/sam_state.py
 --- w1en_snapshot/app/services/sam_state.py	2026-12-27 08:10:09.150597089 +0000
-+++ w1patched/backend/app/services/sam_state.py	2026-12-27 17:18:44.714061357 +0000
++++ w1patched/backend/app/services/sam_state.py	2026-12-28 13:28:39.203648446 +0000
 @@ -82,3 +82,36 @@
      get_state._vsl_mux_device_guard = True
      controller.get_state = get_state
@@ -3818,8 +3931,8 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_state.py w1patc
 +    return done
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_tracker.py w1patched/backend/app/services/sam_tracker.py
 --- w1en_snapshot/app/services/sam_tracker.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/sam_tracker.py	2026-12-27 17:18:44.714148819 +0000
-@@ -0,0 +1,127 @@
++++ w1patched/backend/app/services/sam_tracker.py	2026-12-28 13:28:39.204353220 +0000
+@@ -0,0 +1,133 @@
 +"""label_ui_kit: click segmentation and propagation on the SAM 3.1 multiplex model, driven by masks instead of a session.
 +
 +SAM's own session gives every clicked object a tracker of its own: 16 objects are 16 tracking runs per frame, a 17th is
@@ -3844,6 +3957,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_tracker.py w1pa
 +        self.tracker = model.tracker
 +        self.state = state          # its inference state; only the frames and the video size are used
 +        self.features: dict[int, tuple] = {}  # of the last frame; every tracker reads this same dict
++        self.held: list[int] = []   # frames whose memory the running propagation keeps on the GPU
 +        self.interactive = False    # whether they include what clicks and seed masks need
 +
 +    def _load(self, frame: int, interactive: bool) -> None:
@@ -3897,14 +4011,19 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_tracker.py w1pa
 +        Yields the masks found on each frame from start on, and None for the frames that only lead up to it."""
 +        step = 1 if end >= start else -1
 +        trackers = [(seed, self._seeded(seed, masks)) for seed, masks in groups]
++        self.held = sorted(seed for seed, _ in trackers)
 +        first = min((seed * step for seed, _ in trackers)) * step + step
-+        for frame in range(first, end + step, step):
-+            self._load(frame, interactive=False)
-+            found: dict[int, np.ndarray] = {}
-+            for seed, state in trackers:
-+                if (frame - seed) * step > 0:
-+                    found.update(self._advance(state, frame, step))
-+            yield frame, found if (frame - start) * step >= 0 else None
++        try:
++            for frame in range(first, end + step, step):
++                self._load(frame, interactive=False)
++                found: dict[int, np.ndarray] = {}
++                for seed, state in trackers:
++                    if (frame - seed) * step > 0:
++                        found.update(self._advance(state, frame, step))
++                self.held = sorted({f for _, state in trackers for kept in state['output_dict'].values() for f in kept})
++                yield frame, found if (frame - start) * step >= 0 else None
++        finally:
++            self.held = []
 +
 +    def _seeded(self, frame: int, masks: dict[int, np.ndarray]) -> dict:
 +        import torch
@@ -3949,7 +4068,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_tracker.py w1pa
 +    return keep[parts]
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_worker.py w1patched/backend/app/services/sam_worker.py
 --- w1en_snapshot/app/services/sam_worker.py	2026-12-27 08:10:09.150602708 +0000
-+++ w1patched/backend/app/services/sam_worker.py	2026-12-27 17:18:44.714072091 +0000
++++ w1patched/backend/app/services/sam_worker.py	2026-12-28 13:28:39.203766606 +0000
 @@ -52,11 +52,11 @@
              was_cancelled = False
              try:
@@ -3966,7 +4085,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/sam_worker.py w1pat
                  if service.backend_name() == 'mock':
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_service.py w1patched/backend/app/services/video_service.py
 --- w1en_snapshot/app/services/video_service.py	2026-12-27 08:10:09.150609347 +0000
-+++ w1patched/backend/app/services/video_service.py	2026-12-27 17:18:44.714081760 +0000
++++ w1patched/backend/app/services/video_service.py	2026-12-28 13:28:39.203876886 +0000
 @@ -90,7 +90,8 @@
          path = self.project_json_path(project_id)
          if not path.exists():
@@ -4027,8 +4146,8 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_service.py w1
              self._apply_active_video(project, video)
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_source.py w1patched/backend/app/services/video_source.py
 --- w1en_snapshot/app/services/video_source.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/video_source.py	2026-12-27 17:18:44.714098158 +0000
-@@ -0,0 +1,173 @@
++++ w1patched/backend/app/services/video_source.py	2026-12-28 13:28:39.203899980 +0000
+@@ -0,0 +1,181 @@
 +"""label_ui_kit: read video frames on demand with torchcodec instead of storing every frame as a JPEG.
 +
 +- Adding a video only scans the file (frame count, fps, size); nothing is written to frames/.
@@ -4196,6 +4315,14 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_source.py w1p
 +        return item
 +
 +
++def pictures_in_memory() -> dict:
++    """What clip() keeps for the browser, in RAM."""
++    with _clips_lock:
++        items = list(_clips.values())
++    sizes = [len(data) for item in items for data in list(item.cache.values())]
++    return {"clips": len(items), "frames": len(sizes), "mb": sum(sizes) / 2 ** 20}
++
++
 +def has_frame_images(frames_dir: str | Path) -> bool:
 +    try:
 +        with os.scandir(frames_dir) as entries:
@@ -4204,7 +4331,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/video_source.py w1p
 +        return False
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/yolo_export.py w1patched/backend/app/services/yolo_export.py
 --- w1en_snapshot/app/services/yolo_export.py	1970-01-01 00:00:00.000000000 +0000
-+++ w1patched/backend/app/services/yolo_export.py	2026-12-27 17:18:44.714117676 +0000
++++ w1patched/backend/app/services/yolo_export.py	2026-12-28 13:28:39.204107113 +0000
 @@ -0,0 +1,152 @@
 +"""label_ui_kit: export every clip marked Done as one YOLO detection dataset, in a folder on the pod.
 +
@@ -4360,7 +4487,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/services/yolo_export.py w1pa
 +    return decode
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/utils/mask.py w1patched/backend/app/utils/mask.py
 --- w1en_snapshot/app/utils/mask.py	2026-12-27 08:10:09.150674910 +0000
-+++ w1patched/backend/app/utils/mask.py	2026-12-27 17:18:44.714307374 +0000
++++ w1patched/backend/app/utils/mask.py	2026-12-28 13:28:39.204890170 +0000
 @@ -10,7 +10,7 @@
  def save_mask_png(mask: np.ndarray, path: Path) -> None:
      path.parent.mkdir(parents=True, exist_ok=True)
@@ -4422,7 +4549,7 @@ diff -ruN -x __pycache__ -x tests w1en_snapshot/app/utils/mask.py w1patched/back
      for mask, color_rgb, bbox in masks:
 diff -ruN -x __pycache__ -x tests w1en_snapshot/app/utils/rle.py w1patched/backend/app/utils/rle.py
 --- w1en_snapshot/app/utils/rle.py	2026-12-27 08:10:09.150696807 +0000
-+++ w1patched/backend/app/utils/rle.py	2026-12-27 17:18:44.714342129 +0000
++++ w1patched/backend/app/utils/rle.py	2026-12-28 13:28:39.205164016 +0000
 @@ -12,3 +12,39 @@
          if pixels[0]:
              counts.insert(0, 0)

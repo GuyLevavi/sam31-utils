@@ -4,6 +4,7 @@ import { FolderOpen, FolderPlus, HardDrive, Search, Sparkles, Trash2 } from "luc
 import { activateVideo, createProject, getProject, getVideoStats, importFromPod, importPipelineRun, listProjects, removeVideo, setVideoSplit, setVideoStatus, type LabelStatus, type Split, type ProjectSummary, type VideoStats } from "../api/project";
 import PodBrowser from "./PodBrowser";
 import HelpTip from "./HelpTip";
+import { useMemoryStore } from "../store/memoryStore";
 import { useProjectStore } from "../store/projectStore";
 import { useAnnotationStore } from "../store/annotationStore";
 import type { ProjectInfo } from "../types/project";
@@ -103,6 +104,7 @@ export default function ProjectPanel() {
     setCreateMessage(`Imported ${result.annotations} pseudo-labels on ${result.frames} frames (${Object.keys(result.objects).length} objects)`);
   }
 
+  const loadedClips = useMemoryStore((state) => state.memory?.clips);
   const filteredVideos = useMemo(() => {
     const videos = project?.videos ?? [];
     const indexedVideos = videos.map((video, index) => ({ video, index }));
@@ -321,6 +323,7 @@ export default function ProjectPanel() {
                   <span className="video-name-row">
                     <span className="video-index">#{index + 1}</span>
                     <span className="video-name">{video.name}</span>
+                    {loadedClips?.some(clip => clip.project_id === project.projectId && clip.video_id === video.videoId) && <span className="video-in-sam" title="SAM has this clip in memory">in SAM</span>}
                   </span>
                   <span className="video-path">{video.relativePath ?? video.videoId}</span>
                   {(!video.importState || video.importState === "ready") && <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps · {video.width}×{video.height}</span>}

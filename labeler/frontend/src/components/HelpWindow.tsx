@@ -16,7 +16,7 @@ const TOPICS = [
   ["find", "Find by text or box"],
   ["classes", "Classes and skipping"],
   ["export", "Videos and export"],
-  ["sam", "SAM session"],
+  ["sam", "SAM and memory"],
 ] as const;
 
 export type HelpTopic = typeof TOPICS[number][0];
@@ -291,11 +291,15 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
       </ul>
     </>;
     case "sam": return <>
-      <p className="help-lead">A session is SAM's working memory for one video. It holds the GPU while it is open.</p>
+      <p className="help-lead">The SAM button at the top right names the clip SAM has in memory, also while you look at another one. Click it to see everything that is held.</p>
       <ul>
-        <li>It starts when a video opens or on your first click, and closes after 10 idle minutes.</li>
+        <li><b>One clip at a time.</b> It is loaded when a video opens or on your first click, and marked <b>in SAM</b> in the list on the left. Looking at another clip leaves it there; clicking or propagating on the other clip swaps it.</li>
+        <li><b>Frames.</b> While tracking, SAM keeps the frames it started from and the last 16. The purple line under the frame numbers shows them. Otherwise it keeps none, so memory does not grow with the length of the clip.</li>
+        <li><b>Pictures</b> for viewing are kept in normal RAM: the last 96 frames of up to 4 clips.</li>
+        <li><b>Masks</b> are on disk as soon as they are made.</li>
+        <li><b>Release SAM</b> frees the GPU for other programs. SAM stays loaded until then. The next click or run loads it again, which takes a while.</li>
         <li><b>After a break or a restart</b> just carry on. Tracking continues from the saved masks.</li>
-        <li><b>Reset tracking</b> and <b>Release GPU</b>, in the SAM menu at the top right, keep all masks.</li>
+        <li><b>Reset tracking</b> clears what SAM remembers of the clip. All masks are kept.</li>
       </ul>
     </>;
   }

@@ -16,9 +16,10 @@ import numpy as np
 from app.config import Settings
 from app.services.annotation_store import AnnotationStore
 from app.services.guest_calls import GuestCalls
+from app.services.performance import give_back_ram
 from app.services.frame_loader import LazyFrameLoader, VideoFrameLoader, lazy_frame_source
 from app.services.video_source import has_frame_images
-from app.services.sam_tracker import MultiplexTracker
+from app.services.sam_tracker import MEMORY_FRAMES, MultiplexTracker
 from app.services.sam_state import preserve_prompt_cache, align_multiplex_devices, tolerate_uncached_frames
 from app.utils.mask import area_from_mask, bbox_from_mask, read_mask_png
 
@@ -45,6 +46,16 @@ def exclusive_inference(method=None, *, wait: float = 0):
         finally:
             self._inference_lock.release()
     return wrapped
+
+
+def _ranges(frames: list[int]) -> list[list[int]]:
+    out: list[list[int]] = []
+    for frame in frames:
+        if out and frame == out[-1][1] + 1:
+            out[-1][1] = frame
+        else:
+            out.append([frame, frame])
+    return out
 
 
 class SAMService:
@@ -347,9 +358,12 @@ class SAMService:
             held = {o: mask for _, masks in seeds for o, mask in masks.items()}
             step = 1 if end >= start else -1
             tracked = ((frame, held) for frame in range(start, end + step, step))
+            kept = lambda now: sorted({*(seed for seed, _ in seeds), *(f for f in range(now - step * (MEMORY_FRAMES - 1), now + step, step) if (f - start) * step >= 0)})
             context = nullcontext()
         else:
-            tracked = self._mask_tracker(session_id).track(seeds, start, end)
+            tracker = self._mask_tracker(session_id)
+            tracked = tracker.track(seeds, start, end)
+            kept = lambda now: tracker.held
             context = self._inference_context()
         with context, self._guests as guests:
             for frame, masks in tracked:
@@ -357,7 +371,7 @@ class SAMService:
                 if should_cancel and should_cancel():
                     return
                 if masks is not None and on_frame:
-                    on_frame({'frame_index': frame, 'objects': [self._result_from_mask(frame, o, mask, self._source_name()) for o, mask in masks.items()]})
+                    on_frame({'frame_index': frame, 'held': _ranges(kept(frame)), 'objects': [self._result_from_mask(frame, o, mask, self._source_name()) for o, mask in masks.items()]})
 
     @exclusive_inference
     def remove_object(self, project_id: str, session_id: str, object_id: int) -> None:
@@ -414,6 +428,23 @@ class SAMService:
             with self._inference_context():
                 self._model.handle_request({'type': 'close_session', 'session_id': session_id})
         self._sessions.pop(session_id, None)
+
+    @exclusive_inference
+    def unload(self) -> None:
+        """Give all of SAM's memory back: the clip it has loaded and the model. The next click or run loads them again."""
+        self._close_real_sessions()
+        self._sessions.clear()
+        self._model = None
+        give_back_ram()  # collects garbage first, so that the model is really gone
+        torch = sys.modules.get('torch')
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def loaded(self) -> tuple[bool, list[dict]]:
+        """Whether the model is in memory, and the clips it has open: session_id, project_id, frames_dir, owner_id, busy."""
+        sessions = [{'session_id': session_id, 'busy': self._guests.tracking, **{key: session.get(key, '') for key in ('project_id', 'frames_dir', 'owner_id')}}
+                    for session_id, session in list(self._sessions.items())]
+        return self._model is not None or bool(sessions), sessions
 
     def _start_real_session(self, frames_dir: str, video_path: str | None = None) -> str:
         model = self._model.model
