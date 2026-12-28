@@ -16,6 +16,7 @@ from app.services.export_service import ExportService
 from app.services.frame_loader import LazyFrameLoader
 from app.services.sam_service import SAMService
 from app.utils.rle import encode_rle
+from tests.optional import needs_torch
 
 
 # This module-level source is substituted by SAMService only during init_state.
@@ -151,6 +152,7 @@ class PerformanceTests(unittest.TestCase):
                           sam_frame_cache_size=2, sam_feature_cache_size=2)
         return SAMService(config, self.store)
 
+    @needs_torch
     def test_lazy_frames_bounded_cpu_cache_and_session_lifecycle(self):
         import torch
         directory = self.frames()
@@ -228,6 +230,7 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(seen, list(range(10)))
         self.assertEqual(result, [{'frame_index': i} for i in range(10)])
 
+    @needs_torch
     def test_real_stream_closes_generator_and_keeps_only_frame_indices(self):
         service = self.service()
         service._active_backend = 'sam3_video'
@@ -247,6 +250,7 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(closed, [True])
         self.assertEqual(result, [{'frame_index': i} for i in range(3)])
 
+    @needs_torch
     def test_oom_releases_real_session_without_changing_to_mock(self):
         directory = self.frames()
         service = self.service()

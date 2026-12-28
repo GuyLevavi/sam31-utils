@@ -1,13 +1,13 @@
 """Exercise real local mux/demux methods with offloaded state, without CUDA."""
 import ast
 from copy import deepcopy
-from pathlib import Path
 from types import MethodType, SimpleNamespace
 import unittest
 
 import numpy as np
 
 from app.services.sam_state import align_multiplex_devices, align_multiplex_state_devices
+from tests.optional import SAM3_SRC, needs_sam3
 
 
 class DeviceTensor:
@@ -38,11 +38,12 @@ class DeviceTensor:
         return DeviceTensor(self.data @ other.data, self.device, self.dtype)
 
 
+@needs_sam3
 class MultiplexDeviceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import torch
-        source = Path(__file__).resolve().parents[2] / 'sam3/sam3/model/multiplex_utils.py'
+        source = SAM3_SRC / 'sam3/model/multiplex_utils.py'
         tree = ast.parse(source.read_text())
         owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'MultiplexState')
         methods = [deepcopy(node) for node in owner.body if isinstance(node, ast.FunctionDef) and node.name in {'mux', 'demux'}]

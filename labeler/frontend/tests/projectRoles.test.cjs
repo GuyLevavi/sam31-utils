@@ -30,11 +30,11 @@ for (const admin of [false, 0, true, 1]) {
     }));
     const columns = html.match(/<colgroup>(.*?)<\/colgroup>/s)[1];
     const header = html.match(/<thead>(.*?)<\/thead>/s)[1];
-    assert.equal((columns.match(/<col\b/g) || []).length, admin ? 5 : 4);
-    assert.equal((header.match(/<th\b/g) || []).length, admin ? 5 : 4);
+    assert.equal((columns.match(/<col\b/g) || []).length, admin ? 6 : 5);
+    assert.equal((header.match(/<th\b/g) || []).length, admin ? 6 : 5);
     assert.equal(columns.includes('0'), false, 'numeric false leaked into table markup');
     assert.equal(header.includes('0'), false, 'numeric false leaked into table header');
-    assert.equal(header.includes('所属账户'), Boolean(admin));
+    assert.equal(header.includes('Owner'), Boolean(admin));
     assert.ok(html.includes(admin ? 'project-table-admin' : 'project-table-own'));
     assert.equal(html.includes('>0<'), false, 'numeric false rendered as standalone text');
   });

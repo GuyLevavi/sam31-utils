@@ -6,3 +6,6 @@
 - fallback: `resolve.sh` (in a ubuntu:24.04 container) lists + downloads the debs; `dpkg -x` all; patch Xkasmvnc (see
   fallback/PACKAGES.txt); `closure.sh` lists the libraries actually needed; copy those + X11 data, openbox theme, fonts.
 - shards: `bash make_shards.sh label_ui_kit <out> 50`.
+- our changes on top of upstream live only in `labeler/` (what changed per version: `labeler/UPSTREAM.txt`). To see them as a diff, make
+  the English upstream copy with the two scripts of the first step, then from the repo root:
+  `git diff --no-index <checkout>/backend/app labeler/backend/app` and `git diff --no-index <checkout>/frontend/src labeler/frontend/src`.

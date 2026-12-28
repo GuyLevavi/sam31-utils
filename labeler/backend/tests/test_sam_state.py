@@ -1,22 +1,23 @@
-"""Reproduce the reported KeyError using actual checked-in tracker methods on CPU."""
+"""Reproduce the reported KeyError using the real SAM 3 tracker methods on CPU."""
 import ast
 from copy import deepcopy
-from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
 import numpy as np
 
 from app.services.sam_state import preserve_prompt_cache
+from tests.optional import SAM3_SRC, needs_sam3
 
 
+@needs_sam3
 class TrackerCacheTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import torch
         # Load just the two real methods, without loading SAM weights, requiring
         # CUDA, or importing the full model's optional GPU dependencies.
-        path = Path(__file__).resolve().parents[2] / 'sam3/sam3/model/video_tracking_multiplex_demo.py'
+        path = SAM3_SRC / 'sam3/model/video_tracking_multiplex_demo.py'
         tree = ast.parse(path.read_text())
         classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
         sources = [

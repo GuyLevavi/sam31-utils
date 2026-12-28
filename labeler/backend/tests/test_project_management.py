@@ -102,7 +102,7 @@ class PermanentDeletionSafetyTests(unittest.TestCase):
         folder = self.videos.project_path(project['project_id'])
         unrelated = folder / 'personal-document.txt'
         unrelated.write_text('do not delete')
-        with self.assertRaisesRegex(ValueError, '其他文件'):
+        with self.assertRaisesRegex(ValueError, 'contains other files'):
             self.purge(project)
         self.assertEqual(unrelated.read_text(), 'do not delete')
         unrelated.unlink()
@@ -118,11 +118,11 @@ class PermanentDeletionSafetyTests(unittest.TestCase):
         metadata = folder / 'project.json'
         original = metadata.read_text()
         metadata.write_text(json.dumps({'project_id': 'different-project'}))
-        with self.assertRaisesRegex(ValueError, '编号不匹配'):
+        with self.assertRaisesRegex(ValueError, 'does not match'):
             self.purge(project)
         metadata.unlink()
         (folder / 'keep.txt').write_text('keep')
-        with self.assertRaisesRegex(ValueError, '缺失'):
+        with self.assertRaisesRegex(ValueError, 'project.json is missing'):
             self.purge(project)
         self.assertTrue((folder / 'keep.txt').exists())
         metadata.write_text(original)
