@@ -1,7 +1,5 @@
 """Bounded, demand-loaded CPU frames compatible with SAM3's image indexing."""
 from collections import OrderedDict
-from contextlib import contextmanager, ExitStack
-import sys
 from pathlib import Path
 from threading import RLock
 
@@ -95,24 +93,3 @@ class VideoFrameLoader(LazyFrameLoader):
     def _rgb(self, index: int) -> Image.Image:
         from app.services.video_source import rgb_frame
         return Image.fromarray(rgb_frame(self.decoder, index))
-
-
-@contextmanager
-def lazy_frame_source(model, loader: LazyFrameLoader):  # also VideoFrameLoader
-    """Adapt the checked-in SAM loaders without replacing official init_state.
-
-    The caller must serialize model operations while module loader references
-    are temporarily installed. No background loader is started.
-    """
-    modules = {sys.modules.get(cls.__module__) for cls in type(model).__mro__}
-    modules = {module for module in modules if module and hasattr(module, 'load_resource_as_video_frames')}
-    if not modules:
-        raise RuntimeError('Unsupported SAM init_state frame loader; refusing eager video loading')
-    def load_frames(*args, **kwargs):
-        return loader, loader.video_height, loader.video_width
-    with ExitStack() as stack:
-        for module in modules:
-            original = module.load_resource_as_video_frames
-            stack.callback(setattr, module, 'load_resource_as_video_frames', original)
-            module.load_resource_as_video_frames = load_frames
-        yield

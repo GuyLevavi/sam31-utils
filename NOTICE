@@ -1,0 +1,16 @@
+sam31-utils
+Copyright 2026 sam31-utils contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE), except as listed here.
+
+labeler/
+  A modified copy of VideoSegLabeling (https://github.com/Alioth5670/VideoSegLabeling, commit df4de7f),
+  Copyright 2026 VideoSegLabeling contributors, Apache License 2.0 (labeler/LICENSE).
+  The changes are listed in labeler/UPSTREAM.txt.
+
+pipeline/sam31_multitext.py
+  Contains functions adapted from Meta's SAM 3 (https://github.com/facebookresearch/sam3).
+  Those portions are SAM Materials under the SAM License (LICENSES/SAM_LICENSE.txt), not Apache-2.0.
+
+Not included in this repository, and under their own terms: the SAM 3 / 3.1 code and checkpoints (SAM License),
+Ultralytics YOLO, which finetune/ imports (AGPL-3.0), and the components listed in kit/LICENSES.md.

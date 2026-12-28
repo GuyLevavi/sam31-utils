@@ -6,7 +6,7 @@ import unittest
 
 import numpy as np
 
-from app.services.sam_state import preserve_prompt_cache
+from app.services.sam_patches import preserve_prompt_cache
 from tests.optional import SAM3_SRC, needs_sam3
 
 

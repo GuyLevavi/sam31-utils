@@ -1,6 +1,6 @@
 # SAM 3.1 on long HD video: notes
 
-Summary of a working session. Code facts come from reading `facebookresearch/sam3` (main, Nov 2026). The runner script `sam31_video.py` has not been run on a GPU yet. Only its helpers (argument parsing, ID linking, mask→point) were unit-tested.
+Summary of a working session. Code facts come from reading `facebookresearch/sam3` (main, Nov 2026). What has been run on a GPU since then is in the [main README](../README.md#what-is-proven-and-what-is-not).
 
 ---
 
@@ -131,7 +131,6 @@ python sam31_video.py --video in.mp4 --point 812,440 --point 812,520:0 --obj-id 
 - `overlay.mp4`, `trace.json`, `mem_snapshot.pickle` (optional)
 
 **Limitations:**
-- Not yet run on a GPU.
 - Forward-only from the prompt frame.
 - Relies on the private `_all_inference_states`.
 - An object that is both clicked and matches the text can get two IDs.

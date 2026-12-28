@@ -4,7 +4,7 @@
 #   source /path/to/env/bin/activate      # env that already has torch (cu128)
 #   bash install.sh [PYTHON]               # default PYTHON: python
 #
-# Never installs torch/torchvision/triton. Preferred path is uv (see TRANSFER.md).
+# Never installs torch/torchvision/triton. Preferred path is uv (see BUILD.md).
 set -euo pipefail
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="${1:-${PYTHON:-python}}"

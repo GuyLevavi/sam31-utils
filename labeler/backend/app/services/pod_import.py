@@ -7,6 +7,7 @@
   is merged into every project payload until the video is ready.
 """
 import json
+import logging
 import os
 import re
 import shutil
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import cv2
 
+logger = logging.getLogger(__name__)
 VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".webm", ".ts"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
 JPEG_QUALITY = int(os.getenv("LABEL_UI_JPEG_QUALITY", "85"))
@@ -197,6 +199,7 @@ def _run_inner(service, project_id, video_id, source: Path, kind: str, video_roo
     except Exception as exc:  # noqa: BLE001 - reported to the UI
         if video_id in _cancel:
             return
+        logger.exception('Import failed: %s', source)
         status.update(import_state="failed", import_error=str(exc)[:500])
         try:
             _write_status(video_root, status)
@@ -216,7 +219,7 @@ def _run_inner(service, project_id, video_id, source: Path, kind: str, video_roo
                 project["active_video_id"] = video_id
             service.save_project(project_id, merge_status(service.project_path(project_id), project))
         except Exception:  # noqa: BLE001 - status file still says ready
-            pass
+            logger.exception('Import of %s not written to project %s', source, project_id)
 
 
 def _decode_video(source: Path, video_root: Path, status: dict, video_id: str = "") -> dict:
@@ -351,7 +354,7 @@ def video_stats(service, annotation_store, project_id: str) -> dict:
             try:
                 counts = annotation_store.counts(project_id, video_id)
             except Exception:  # noqa: BLE001 - a broken clip must not break the list
-                pass
+                logger.warning('Labels of %s could not be counted', video_id, exc_info=True)
         status = video.get("label_status")
         if status not in LABEL_STATUSES:
             status = "in_progress" if counts["annotated_frames"] else "todo"

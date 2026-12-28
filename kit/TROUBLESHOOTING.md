@@ -28,7 +28,10 @@
 ## Primary (web labeler)
 | symptom | fix |
 |---|---|
-| health shows `backend=mock` + `fallback_error` | SAM did not load: check the checkpoint path (`SAM_CKPT`), `check_env.py --sam`; restart after fixing (a CUDA error poisons the process) |
+| "SAM did not load" at the first click | nothing is labelled by a stand-in any more. Check the checkpoint path (`SAM_CKPT`), `check_env.py --sam`; restart after fixing (a CUDA error poisons the process) |
+| "The labeler does not start: The sam3 at … is not the one the labeler was tested with" | the SAM 3.1 environment has another sam3 than commit 31cb7e6. Install that one, or start with `SAM3_ALLOW_UNTESTED=1` and run `scripts/gpu_test.sh` before labeling with it |
+| first visit asks for a setup code | you are not on a port-forward. The code is in the output of `start_primary.sh` (or the job's log) |
+| "Too many wrong passwords" | wait the seconds it says; it counts per account and address |
 | `sam3` error on 3.1 checkpoint | sam3 too old: needs `build_sam3_predictor` (pod's 31cb7e6 has it) |
 | FA3 import error at load | `set -gx SAM_USE_FA3 false` |
 | GPU OOM with several users | one model is shared; sessions keep state per user. Fewer concurrent sessions, shorter clips, or a bigger GPU portion. Idle sessions close after `SAM_SESSION_IDLE_SECONDS` (600) |

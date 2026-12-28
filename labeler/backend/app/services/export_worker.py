@@ -2,6 +2,7 @@
 import json
 import sys
 import time
+import traceback
 from pathlib import Path
 
 from app.services.export_jobs import write_status
@@ -41,6 +42,7 @@ def run(spec_path: Path) -> None:
         status.update(status='completed', progress=100, stage='Export done', finished_at=time.time(),
                       download_url=f'api/projects/{project_id}/download/{relative}', pod_path=str(result))
     except Exception as exc:
+        traceback.print_exc()
         status.update(status='failed', stage='Export failed', error=str(exc), finished_at=time.time())
     write_status(path, status)
 

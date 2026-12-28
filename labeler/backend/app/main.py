@@ -12,6 +12,8 @@ from app.classes import yolo_classes
 from app.api import annotations, auth, exports, podfs, projects, sam, videos
 from app.api.deps import sam_service, account_store, video_service, export_jobs, performance
 from app.config import get_settings
+from app.services.login_guard import SETUP_CODE
+from app.services.sam_check import Sam3VersionError, check_sam3
 
 
 settings = get_settings()
@@ -77,6 +79,25 @@ app.include_router(annotations.router)
 app.include_router(exports.router)
 app.include_router(podfs.router)
 
+
+
+@app.on_event("startup")
+def check_model_code() -> None:
+    """Stop here if the installed sam3 is not one this labeler works with, rather than at the first click."""
+    if sam_service.backend_name() == "mock":
+        print("WARNING: mock mode. Masks are placeholders, not SAM's; do not use them as labels.", flush=True)
+        return
+    try:
+        print(check_sam3(settings.sam_repo_path), flush=True)
+    except Sam3VersionError as exc:
+        print(f"\nThe labeler does not start: {exc}\n", flush=True)
+        raise
+
+
+@app.on_event("startup")
+def show_setup_code() -> None:
+    if not account_store.initialized():
+        print(f"First visit: create the admin account. Setup code, asked for only when not connecting through a port-forward: {SETUP_CODE}", flush=True)
 
 
 @app.on_event("startup")
