@@ -1,3 +1,5 @@
+> Upstream's README, kept for reference. Its install steps and the files they name (`requirements.txt`, `install.sh`, `start.sh`) do not apply here: see `kit/README_POD.md`.
+
 # 🎬 VideoSegLabeling
 
 **English | [中文](README_ZH.md)**

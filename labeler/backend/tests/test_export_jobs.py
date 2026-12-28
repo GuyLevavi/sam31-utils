@@ -129,7 +129,7 @@ class ExportJobTests(unittest.TestCase):
                 try:
                     status = restarted.get('p', task['job_id'])
                     self.assertEqual(status['status'], 'failed')
-                    self.assertIn('重启', status['error'])
+                    self.assertIn('Backend restarted', status['error'])
                 finally:
                     restarted.shutdown()
         finally:
@@ -140,7 +140,7 @@ class ExportJobTests(unittest.TestCase):
         try:
             with patch.object(self.jobs, '_run', side_effect=lambda *args: release.wait(5)):
                 self.jobs.submit('p', 'mask_png')
-                with self.assertRaisesRegex(RuntimeError, '导出任务'):
+                with self.assertRaisesRegex(RuntimeError, 'still has export jobs'):
                     with self.jobs.project_deletion('p'):
                         self.fail('Deletion guard allowed a queued export')
         finally:

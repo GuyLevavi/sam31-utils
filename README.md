@@ -109,8 +109,12 @@ The wheelhouses, PE-Core weights and the KasmVNC prefix are binaries and not in 
 
 ## Tests (CPU)
 
+GitHub Actions runs these on every pull request (`.github/workflows/tests.yml`), with CPU torch and the SAM 3 source. Without those two, the
+tests that need them are skipped.
+
 ```bash
-(cd labeler/backend && uv run --group dev python -m pytest -q tests/test_run_import.py)
+(cd labeler/backend && uv run --group dev python -m pytest -q tests)
+(cd labeler/frontend && npm ci --ignore-scripts && npm test)
 uv run --no-project --with pytest,numpy,opencv-python-headless,torch python -m pytest -q pipeline/tests/test_adapt_tools.py   # needs ffmpeg
 ```
 

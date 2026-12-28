@@ -78,7 +78,7 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(anonymous.post('/api/auth/password', json=payload).status_code, 401)
         wrong = first.post('/api/auth/password', json={'current_password': 'bad123', 'new_password': 'new456'})
         self.assertEqual(wrong.status_code, 400)
-        self.assertIn('当前密码', wrong.json()['detail'])
+        self.assertIn('Current password is wrong', wrong.json()['detail'])
         self.assertEqual(first.post('/api/auth/password', json={'current_password': 'old123', 'new_password': '12345'}).status_code, 422)
         self.assertEqual(first.post('/api/auth/password', json={**payload, 'user_id': self.user_id}).status_code, 422)
         for client in (first, second):
@@ -389,7 +389,7 @@ class AccountTests(unittest.TestCase):
                 self.assertEqual(resources.status_code, 200)
                 self.assertEqual(resources.json()['free'], 0)
                 self.assertNotIn('owner_id', resources.text)
-                with patch.object(sam_service, 'start_video_session', side_effect=GPUCapacityError('资源忙')):
+                with patch.object(sam_service, 'start_video_session', side_effect=GPUCapacityError('GPU busy')):
                     blocked = self.worker.post(worker_root + '/sam/session', params={'video_id': 'video-a'})
                     self.assertEqual(blocked.status_code, 409)
                 self.assertEqual(self.worker.post(worker_root + '/sam/session/close', json={'session_id': worker.json()['session_id']}).status_code, 200)
@@ -592,7 +592,7 @@ class AccountTests(unittest.TestCase):
         for duplicate in [name, f' {name} ', name.upper()]:
             response = self.worker.post('/api/projects', json={'name': duplicate})
             self.assertEqual(response.status_code, 409, response.text)
-            self.assertIn('同名', response.json()['detail'])
+            self.assertIn('name exists', response.json()['detail'])
         self.assertEqual(registry_path(video_service.projects_dir).read_bytes(), before)
         self.assertEqual(self.worker.post('/api/projects', json={'name': '   '}).status_code, 422)
         # Names are private to the account, so another owner may use the same name.

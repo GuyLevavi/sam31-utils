@@ -1,0 +1,56 @@
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SAM3_SRC: ${{ github.workspace }}/sam3   # set: the SAM tests must run, not skip (labeler/backend/tests/optional.py)
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: SAM 3 source at the pod's commit
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/facebookresearch/sam3 "$SAM3_SRC"
+          git -C "$SAM3_SRC" checkout --quiet 31cb7e6
+      - name: Install the pod's package versions (CPU torch)
+        run: |
+          uv venv --python 3.12
+          # torch first: timm would otherwise pull the CUDA build from PyPI
+          uv pip install --no-config --index-url https://download.pytorch.org/whl/cpu torch==2.11.0 torchvision==0.26.0
+          uv pip install --no-config -r kit/pyproject.toml -r pipeline/envkit/requirements.txt pytest
+      - name: FFmpeg for the pipeline tests
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - name: Labeler backend tests
+        if: ${{ !cancelled() }}
+        working-directory: labeler/backend
+        run: ../../.venv/bin/python -m pytest -q -rs tests
+      - name: Pipeline tests that need no SAM model
+        if: ${{ !cancelled() }}
+        run: .venv/bin/python -m pytest -q -rs pipeline/tests/test_adapt_tools.py
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: labeler/frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: labeler/frontend/package-lock.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - run: npm run build

@@ -255,7 +255,7 @@ class GPUPoolTests(unittest.TestCase):
             self.pool.admin_release_session(lease.session_id, force=True)
             return 'native-removed'
         with patch.object(self.pool, '_rpc', side_effect=load):
-            with self.assertRaisesRegex(RuntimeError, '管理员释放'):
+            with self.assertRaisesRegex(RuntimeError, 'Released by admin'):
                 self.start()
         self.assertFalse(self.pool._leases)
 
