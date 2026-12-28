@@ -1,3 +1,4 @@
+import hmac
 import os
 import sqlite3
 
@@ -5,14 +6,20 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app.api.deps import account_store, video_service
+from app.services.login_guard import SETUP_CODE, LoginThrottle, is_local
 
 router = APIRouter(prefix='/api/auth', tags=['accounts'])
 COOKIE = 'vsl_session'
+throttle = LoginThrottle()
 
 
 class Credentials(BaseModel):
     username: str = Field(min_length=1, max_length=80, pattern=r'^[a-zA-Z0-9_.-]+$')
     password: str = Field(min_length=6, max_length=256)
+
+
+class SetupRequest(Credentials):
+    code: str = Field(default='', max_length=80)
 
 
 class PasswordReset(BaseModel):
@@ -36,15 +43,28 @@ def admin_user(request: Request) -> dict:
     return user
 
 
+def client_host(request: Request) -> str:
+    return request.client.host if request.client else ''
+
+
+def secure_cookie(request: Request) -> bool:
+    """AUTH_COOKIE_SECURE=true or false; by default only over https, as a port-forward is plain http."""
+    setting = os.getenv('AUTH_COOKIE_SECURE', 'auto').lower()
+    return setting == 'true' or setting == 'auto' and request.url.scheme == 'https'
+
+
 @router.get('/status')
-def status() -> dict:
-    return {'initialized': account_store.initialized()}
+def status(request: Request) -> dict:
+    initialized = account_store.initialized()
+    return {'initialized': initialized, 'setup_code_needed': not initialized and not is_local(client_host(request))}
 
 
 @router.post('/setup')
-def setup(payload: Credentials) -> dict:
+def setup(payload: SetupRequest, request: Request) -> dict:
     if account_store.initialized():
         raise HTTPException(409, 'System is already initialized')
+    if not is_local(client_host(request)) and not hmac.compare_digest(payload.code.strip().lower().encode(), SETUP_CODE.encode()):
+        raise HTTPException(403, "Wrong setup code. The labeler printed it in its log when it started; through a port-forward none is needed.")
     projects = video_service.list_projects()
     try:
         account_store.create_user(payload.username, payload.password, admin=True, bootstrap=True, projects=projects)
@@ -54,12 +74,17 @@ def setup(payload: Credentials) -> dict:
 
 
 @router.post('/login')
-def login(payload: Credentials, response: Response) -> dict:
+def login(payload: Credentials, request: Request, response: Response) -> dict:
+    host = client_host(request)
+    wait = throttle.attempt(payload.username, host)
+    if wait:
+        raise HTTPException(429, f'Too many wrong passwords. Try again in {wait} s.', headers={'Retry-After': str(wait)})
     token = account_store.login(payload.username, payload.password)
     if not token:
         raise HTTPException(401, 'Wrong username or password, or the account is disabled')
+    throttle.success(payload.username, host)
     response.set_cookie(COOKIE, token, httponly=True, samesite='strict',
-                        secure=os.getenv('AUTH_COOKIE_SECURE', 'false').lower() == 'true', max_age=86400)
+                        secure=secure_cookie(request), max_age=86400)
     return {'user': account_store.current_user(token)}
 
 

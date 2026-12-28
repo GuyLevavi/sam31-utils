@@ -30,7 +30,7 @@ Windows: `powershell -ExecutionPolicy Bypass -File port_forward.ps1 -Workspace <
 (opens the browser and restarts the forward if it drops). Run:ai tool instead: `set -gx LABEL_UI_HOST 0.0.0.0`,
 then add a tool on port 8010 (works with or without the `/<project>/<job>/` path).
 
-First visit: create the **admin** account. Accounts → add one account per annotator.
+First visit: create the **admin** account (over the network instead of a port-forward it asks for the setup code that `start_primary.sh` printed). Accounts → add one account per annotator.
 Per clip: New project → **Add from pod** (browse the pod, tick video files or frame folders; nothing is uploaded) →
 click on things → `G` to propagate → fix with more clicks on any frame → Export (right panel, `F3`).
 

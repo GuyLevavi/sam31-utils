@@ -1,3 +1,4 @@
+import logging
 import shutil
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -10,6 +11,7 @@ from app.services.account_store import DuplicateProjectNameError
 from app.utils.paths import project_dir
 from app.services.project_management import ProjectManagement, ProjectAccessError, ProjectPermissionError
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 management = ProjectManagement(account_store, video_service)
 
@@ -177,6 +179,7 @@ def remove_object_from_session(
         try:
             sam_service.remove_object(project_id, session_id, object_id)
         except Exception as exc:
+            logger.exception('Object %s not removed from the SAM session: project=%s', object_id, project_id)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     with hold_runs(project_id, resolved_video_id, [object_id], gone=True):
         forget_prompts(session_id, object_id)
@@ -214,6 +217,7 @@ def delete_object(
             sam_removed = True
             forget_prompts(session_id, object_id)
         except Exception as exc:
+            logger.exception('Object %s not removed from the SAM session: project=%s', object_id, project_id)
             sam_warning = str(exc)
     resolved_video_id = video_service.active_video_id(project_id, video_id)
     with hold_runs(project_id, resolved_video_id, [object_id], gone=True):

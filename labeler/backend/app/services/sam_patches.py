@@ -1,5 +1,12 @@
-"""Compatibility fixes for the checked-in SAM3.1 interactive tracker."""
+"""Everything the labeler changes in the installed sam3 package, all at run time: its files are never touched.
+
+These functions, and the calls into SAM's private methods in sam_tracker.py, rely on how one sam3 commit works inside.
+sam_check.py refuses to start with another one; update TESTED_FILES there whenever something here follows a new sam3.
+"""
+from contextlib import ExitStack, contextmanager
 from functools import wraps
+import inspect
+import sys
 from typing import Any
 
 
@@ -115,3 +122,63 @@ def tolerate_uncached_frames(model: Any) -> bool:
         setattr(model, name, wrap(original))
         done = True
     return done
+
+
+def default_state_offload(tracker: Any, offload: bool) -> None:
+    """The tracker's own init_state calls do not say where to keep its state; SAM_OFFLOAD_STATE_TO_CPU decides."""
+    original = getattr(tracker, 'init_state', None)
+    if original is None or 'offload_state_to_cpu' not in inspect.signature(original).parameters:
+        return
+
+    @wraps(original)
+    def init_state(*args, **kwargs):
+        kwargs.setdefault('offload_state_to_cpu', offload)
+        return original(*args, **kwargs)
+    tracker.init_state = init_state
+
+
+def patch_multiplex_model(model: Any, track_from_masks: bool) -> None:
+    """All fixes and settings of the SAM 3.1 multiplex model."""
+    tracker = getattr(model, 'tracker', None)
+    if tracker is not None:
+        preserve_prompt_cache(tracker)
+        align_multiplex_devices(tracker)
+    guarded = tolerate_uncached_frames(model)
+    for name, value in {
+        "hotstart_delay": 0,
+        "masklet_confirmation_enable": False,
+        "postprocess_batch_size": 1,
+    }.items():
+        if hasattr(model, name):
+            setattr(model, name, value)
+    if track_from_masks:
+        model.max_num_objects = 128  # the model's own default; the predictor's 16 also cuts what a text prompt finds
+    print(
+        "SAM3.1 multiplex interactive tracking config: "
+        f"uncached_frame_guard={guarded}, "
+        f"hotstart_delay={getattr(model, 'hotstart_delay', None)}, "
+        f"masklet_confirmation_enable={getattr(model, 'masklet_confirmation_enable', None)}, "
+        f"postprocess_batch_size={getattr(model, 'postprocess_batch_size', None)}",
+        flush=True,
+    )
+
+
+@contextmanager
+def lazy_frame_source(model, loader: Any):  # a LazyFrameLoader
+    """Adapt the checked-in SAM loaders without replacing official init_state.
+
+    The caller must serialize model operations while module loader references
+    are temporarily installed. No background loader is started.
+    """
+    modules = {sys.modules.get(cls.__module__) for cls in type(model).__mro__}
+    modules = {module for module in modules if module and hasattr(module, 'load_resource_as_video_frames')}
+    if not modules:
+        raise RuntimeError('Unsupported SAM init_state frame loader; refusing eager video loading')
+    def load_frames(*args, **kwargs):
+        return loader, loader.video_height, loader.video_width
+    with ExitStack() as stack:
+        for module in modules:
+            original = module.load_resource_as_video_frames
+            stack.callback(setattr, module, 'load_resource_as_video_frames', original)
+            module.load_resource_as_video_frames = load_frames
+        yield

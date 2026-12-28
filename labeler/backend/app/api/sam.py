@@ -356,6 +356,7 @@ def start_session(project_id: str, request: Request, video_id: str | None = Quer
     except GPUResourceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
+        logger.exception('SAM session did not start: project=%s', project_id)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     session = sam_service.find_video_session(project_id, str(base / "frames"), owner_id=request.state.user["id"]) or {}
     from_masks = sam_service.tracks_from_masks()
@@ -378,6 +379,7 @@ def reset_session(project_id: str, payload: ResetSessionRequest, video_id: str |
         _prompted.pop(payload.session_id, None)
         _unlinked.pop(payload.session_id, None)
     except Exception as exc:
+        logger.exception('SAM session not reset: project=%s', project_id)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "session_id": payload.session_id}
 
@@ -389,6 +391,7 @@ def close_session(project_id: str, payload: ResetSessionRequest) -> dict:
         _prompted.pop(payload.session_id, None)
         _unlinked.pop(payload.session_id, None)
     except Exception as exc:
+        logger.exception('SAM session not closed: project=%s', project_id)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True}
 

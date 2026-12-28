@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from app.services.sam_state import align_multiplex_devices, align_multiplex_state_devices
+from app.services.sam_patches import align_multiplex_devices, align_multiplex_state_devices
 
 
 class DeviceTensor:

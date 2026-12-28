@@ -16,6 +16,8 @@ export default function AccountGate({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
   const [setup, setSetup] = useState(false);
+  const [codeNeeded, setCodeNeeded] = useState(false);
+  const [code, setCode] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
@@ -28,6 +30,7 @@ export default function AccountGate({ children }: { children: ReactNode }) {
       try {
         const status = await api.get("/auth/status");
         setSetup(!status.data.initialized);
+        setCodeNeeded(Boolean(status.data.setup_code_needed));
         if (status.data.initialized) {
           try { setUser((await api.get("/auth/me")).data.user); } catch { /* Login required. */ }
         }
@@ -42,7 +45,7 @@ export default function AccountGate({ children }: { children: ReactNode }) {
     setBusy(true);
     setMessage("");
     try {
-      if (setup) { await api.post("/auth/setup", { username, password }); setSetup(false); }
+      if (setup) { await api.post("/auth/setup", { username, password, code }); setSetup(false); }
       setUser((await api.post("/auth/login", { username, password })).data.user);
       setUsername("");
       setPassword("");
@@ -53,6 +56,7 @@ export default function AccountGate({ children }: { children: ReactNode }) {
   const form = <form onSubmit={submit} className="account-form">
     <label>Username<input className="text-input" autoComplete="username" value={username} required maxLength={80} pattern="[a-zA-Z0-9_.-]+" onChange={e => setUsername(e.target.value)} /></label>
     <label>Password (at least 6 characters)<input className="text-input" type="password" autoComplete={setup ? "new-password" : "current-password"} required minLength={6} maxLength={256} value={password} onChange={e => setPassword(e.target.value)} /></label>
+    {setup && codeNeeded && <label>Setup code (in the labeler's log, printed when it started)<input className="text-input" autoComplete="off" required maxLength={80} value={code} onChange={e => setCode(e.target.value)} /></label>}
     <button className="primary" disabled={busy}>{busy ? "Working…" : setup ? "Create admin and log in" : "Log in"}</button>
   </form>;
 
