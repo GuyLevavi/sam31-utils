@@ -2,7 +2,7 @@
 """gpu_test.py - the labeler's SAM service on the real model, checked against known masks (run via gpu_test.sh).
 
 Twenty discs move over a noisy background. Every step below is one the labeler does; a step fails if it raises or if its
-masks do not match the discs. The last step goes through SAM's own session (SAM_TRACK_FROM_MASKS=false), which is where
+masks do not match the discs. The step before the last goes through SAM's own session (SAM_TRACK_FROM_MASKS=false), which is where
 most of services/sam_patches.py matters.
 """
 import argparse
@@ -219,6 +219,18 @@ if loaded:
             return judge(propagate(), range(1, 21), some)
         finally:
             service.config.sam_track_from_masks = True
+
+    @step('Release SAM, then load it again')
+    def _():
+        global session
+        held = torch.cuda.memory_allocated() / 2**20
+        service.unload()
+        left = torch.cuda.memory_allocated() / 2**20
+        assert service.loaded() == (False, []), f'still loaded: {service.loaded()}'
+        assert left < 500, f'{left:.0f} of {held:.0f} MiB of GPU memory not given back'
+        session = service.start_video_session('p', str(video_path), str(frames_dir))
+        judge({0: {1: click(0, 1, [(*center(1, 0), 1)])}}, [0], [1])
+        return f'GPU memory {held:.0f} -> {left:.0f} MiB, and a click works again'
 
 if torch.cuda.is_available():
     say(f'       GPU memory at most {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB')

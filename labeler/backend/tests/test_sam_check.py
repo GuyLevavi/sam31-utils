@@ -96,6 +96,18 @@ class Sam3CheckTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'not the one the labeler was tested with'):
             service.load_model()
 
+    def test_loading_again_after_release_is_checked_too(self):
+        service = self.service(lambda **_: SimpleNamespace(model=SimpleNamespace(), _all_inference_states={}))
+        with patch.object(SAMService, '_configure_interactive_video_tracking'):
+            service.load_model()
+        self.assertTrue(service.loaded()[0])
+        service.unload()
+        self.assertEqual(service.loaded(), (False, []))
+        self.edit('model/io_utils.py', '\n', '# changed\n')
+        with self.assertRaisesRegex(RuntimeError, 'not the one the labeler was tested with'):
+            service.start_video_session('p', '', 'frames')
+        self.assertEqual((service.loaded(), service.backend_name()), ((False, []), 'sam3_multiplex_video'))
+
     def test_the_server_stops_at_startup(self):
         from app import main
         self.edit('model/io_utils.py', '\n', '# changed\n')
