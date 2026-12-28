@@ -21,7 +21,6 @@ from pathlib import Path
 import numpy as np
 
 VIDEO_TYPES = {".mp4", ".mov", ".avi", ".mkv", ".ts", ".m4v", ".mpg", ".mpeg"}
-SEEKABLE = {".mp4", ".mov", ".m4v", ".mkv"}
 BATCH = 8       # frames held in memory per worker; a 4K frame is 25 MB
 
 
@@ -130,43 +129,109 @@ def prepare(video: Path, clip: Path, start: float, end: float | None, args: argp
         write_json(about, {**info, "modality": tags})
         return "kept, tags updated"
 
-    clip.parent.mkdir(parents=True, exist_ok=True)
-    if video.suffix.lower() in SEEKABLE:
-        return encode(video, video, clip, start, end, args, threads, settings, tag)
-    # torchcodec 0.11 returns the wrong frames from .ts, .mpg and .avi (seen: 49 frames off), and the right ones once the
-    # same video is in an .mp4. This only copies the video into one; nothing is compressed again.
-    copy = clip.with_name(f".{clip.name}.source")
-    try:
-        done = subprocess.run(["ffmpeg", "-v", "error", "-y", "-fflags", "+genpts", "-i", str(video), "-map", "0:v:0",
-                               "-c", "copy", "-f", "mp4", str(copy)], capture_output=True, text=True)
-        if done.returncode:
-            raise RuntimeError(f"ffmpeg: {done.stderr.strip()[-300:]}")
-        return encode(video, copy, clip, start, end, args, threads, settings, tag)
-    finally:
-        copy.unlink(missing_ok=True)
-
-
-def encode(video: Path, readable: Path, clip: Path, start: float, end: float | None, args: argparse.Namespace,
-           threads: int, settings: dict, tag) -> str:
-    """Decode, measure, crop and compress in small batches. `readable` is the video itself or its copy in an .mp4."""
-    from torchcodec.decoders import VideoDecoder
-    # exact: scans the file first, so frame numbers are the real ones
-    decoder = VideoDecoder(str(readable), dimension_order="NHWC", num_ffmpeg_threads=threads, seek_mode="exact")
-    meta = decoder.metadata
-    if [meta.width, meta.height] != args.frame_a:
-        raise ValueError(f"is {meta.width}x{meta.height}, but frame A is {args.frame_a[0]}x{args.frame_a[1]}")
-    rate = Fraction(meta.average_fps).limit_denominator(1001)
+    stream, stamps = inspect(video)
+    if [stream["width"], stream["height"]] != args.frame_a:
+        raise ValueError(f"is {stream['width']}x{stream['height']}, but frame A is {args.frame_a[0]}x{args.frame_a[1]}")
+    rate = stream["rate"]
     step = max(1, round(rate / Fraction(args.fps)))     # every Nth frame: even gaps, unlike exactly 10 fps from 25
-    first, last = round(start * rate), min(meta.num_frames, round(end * rate) if end else meta.num_frames)
-    if first >= last:
-        raise ValueError(f"is only {meta.num_frames / rate:.0f} s long, so there is nothing at {start:g} s")
+    first, last = round(start * rate), round(end * rate) if end else None
+    source = {"source": str(video), "source_fps": float(rate), "step": step, "fps": float(rate / step), "crop_b": args.crop_b}
 
+    clip.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        # Jumping to a piece saves decoding all that comes before it. A whole video is just as quick in order.
+        if not first or not stamps:
+            raise Unreliable
+        batches = jump(video, stamps, range(first, min(last, len(stamps)), step), threads)
+        black, color = encode(batches, clip, rate / step, args, threads)
+    except Unreliable:
+        batches = in_order(video, stream, first, last, step, threads)
+        black, color = encode(batches, clip, rate / step, args, threads)
+
+    tags, numbers = tag(black, color), range(first, first + step * len(black), step)
+    write_json(about, {"version": 1, **source, "frames": len(tags), "source_frame": list(numbers),
+                       "source_seconds": [round(float(n / rate), 3) for n in numbers], "modality": tags,
+                       "outside_black": black, "color": color, "settings": settings})
+    counts = ", ".join(f"{tags.count(t)} {t}" for t in ("rgb", "ir", "unsure") if t in tags)
+    return f"{len(tags)} frames at {float(rate / step):g} fps ({counts})"
+
+
+class Unreliable(Exception):
+    """torchcodec would return, or has returned, other frames than asked for."""
+
+
+def inspect(video: Path) -> tuple[dict, list[float]]:
+    """The video stream's width, height and frame rate, and every frame's time stamp. No stamps if frames cannot be counted by them."""
+    done = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                           "stream=width,height,avg_frame_rate,r_frame_rate:packet=pts_time,dts_time,flags", "-of", "json", str(video)],
+                          capture_output=True, text=True)
+    info = json.loads(done.stdout or "{}")
+    if not info.get("streams"):
+        raise ValueError(f"cannot be read: {done.stderr.strip()[-200:]}")
+    stream, packets = info["streams"][0], info.get("packets", [])
+    # Headers can be wrong (.avi with B-frames says 60 for 30 fps), so take the one that agrees with the frames themselves
+    times = [float(p["dts_time"]) for p in packets if "dts_time" in p] or [0.0]
+    measured = (len(packets) - 1) / (max(times) - min(times)) if max(times) > min(times) else 0
+    rates = [Fraction(stream[k]) for k in ("avg_frame_rate", "r_frame_rate") if not stream[k].endswith("/0")]
+    rate = min(rates, key=lambda r: abs(r - measured), default=0) if measured else max(rates[:1], default=0)
+    if measured and abs(rate - measured) > 0.02 * measured:
+        rate = Fraction(measured).limit_denominator(1001)
+    if not rate:
+        raise ValueError("has no frame rate")
+    # A video cut without re-encoding can start with frames that no player shows
+    counted = packets and "K" in packets[0]["flags"] and all("pts_time" in p and "D" not in p["flags"] for p in packets)
+    return {**stream, "rate": rate}, sorted(float(p["pts_time"]) for p in packets) if counted else []
+
+
+def jump(video: Path, stamps: list[float], numbers: range, threads: int):
+    """Batches of the frames with these numbers, from torchcodec. Version 0.11 silently returns wrong frames from some files
+    (seen in .ts, .mpg, .avi and cut .mp4, up to 49 frames off), so each frame's time stamp is checked."""
+    from torchcodec.decoders import VideoDecoder
+    if not numbers:
+        raise ValueError("ends before this piece starts")
+    try:
+        decoder = VideoDecoder(str(video), dimension_order="NHWC", num_ffmpeg_threads=threads, seek_mode="exact")
+        for i in range(0, len(numbers), BATCH):
+            some = numbers[i:i + BATCH]
+            batch = decoder.get_frames_in_range(some.start, some[-1] + 1, some.step)
+            if not np.allclose(batch.pts_seconds.numpy(), [stamps[n] for n in some], rtol=0, atol=0.002):
+                raise Unreliable
+            yield batch.data.numpy()
+    except (RuntimeError, IndexError) as error:
+        raise Unreliable from error
+
+
+def in_order(video: Path, stream: dict, first: int, last: int | None, step: int, threads: int):
+    """Batches of every `step`-th frame, by letting ffmpeg decode from the start and count."""
+    size = (stream["height"], stream["width"], 3)
+    command = ["ffmpeg", "-v", "error", "-noautorotate", "-threads", str(threads), "-i", str(video), "-map", "0:v:0", "-vf",
+               f"select='gte(n,{first})*not(mod(n-{first},{step}))'", "-fps_mode", "passthrough"]
+    if last is not None:
+        command += ["-frames:v", str(len(range(first, last, step)))]
+    with tempfile.TemporaryFile("w+") as errors:
+        decoder = subprocess.Popen([*command, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE, stderr=errors)
+        try:
+            found = False
+            while data := decoder.stdout.read(BATCH * int(np.prod(size))):
+                found = True
+                yield np.frombuffer(data, np.uint8).reshape(-1, *size)
+            if decoder.wait() or not found:
+                errors.seek(0)
+                raise ValueError(f"has no readable frames here. {errors.read().strip()[-300:]}")
+        finally:
+            decoder.kill()
+            decoder.wait()
+            decoder.stdout.close()
+
+
+def encode(batches, clip: Path, rate: Fraction, args: argparse.Namespace, threads: int) -> tuple[list, list]:
+    """Measure, crop and compress full frames into `clip`. Returns the measurements for every frame."""
     x, y, w, h = args.crop_b
     part = clip.with_name(f".{clip.name}.part")         # hidden, so that no tool opens a half-written clip
-    black, color, times = [], [], []
+    black, color = [], []
     with tempfile.TemporaryFile("w+") as errors:
         encoder = subprocess.Popen(
-            ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(rate / step),
+            ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(rate),
              "-i", "-", "-vf", "scale=out_color_matrix=bt709:out_range=tv", "-pix_fmt", "yuv420p", "-colorspace", "bt709",
              "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
              # ultrafast at a low crf: bigger files, but the quickest and the sharpest on small targets. A keyframe
@@ -174,13 +239,10 @@ def encode(video: Path, readable: Path, clip: Path, start: float, end: float | N
              "-c:v", "libx264", "-preset", "ultrafast", "-crf", str(args.crf), "-g", "10", "-threads", str(threads),
              "-movflags", "+faststart", "-f", "mp4", str(part)], stdin=subprocess.PIPE, stderr=errors)
         try:
-            for at in range(first, last, step * BATCH):
-                batch = decoder.get_frames_in_range(at, min(last, at + step * BATCH), step)
-                frames = batch.data.numpy()
+            for frames in batches:
                 b, c = measure(frames, args.crop_b, args.black_level)
                 black += b.round(4).tolist()
                 color += c.round(2).tolist()
-                times += (batch.pts_seconds - meta.begin_stream_seconds).tolist()
                 encoder.stdin.write(np.ascontiguousarray(frames[:, y:y + h, x:x + w]))
             encoder.stdin.close()
         except BrokenPipeError:
@@ -195,15 +257,8 @@ def encode(video: Path, readable: Path, clip: Path, start: float, end: float | N
             part.unlink(missing_ok=True)
             raise RuntimeError(f"ffmpeg: {errors.read().strip()[-300:]}")
 
-    tags = tag(black, color)
     part.rename(clip)
-    write_json(clip.with_suffix(".json"), {
-        "version": 1, "source": str(video), "source_fps": float(rate), "step": step, "fps": float(rate / step),
-        "frames": len(tags), "crop_b": args.crop_b, "source_frame": list(range(first, last, step)),
-        "source_seconds": [round(t, 3) for t in times], "modality": tags, "outside_black": black, "color": color,
-        "settings": settings})
-    counts = ", ".join(f"{tags.count(t)} {t}" for t in ("rgb", "ir", "unsure") if t in tags)
-    return f"{len(tags)} frames at {float(rate / step):g} fps ({counts})"
+    return black, color
 
 
 def write_json(path: Path, content: dict) -> None:

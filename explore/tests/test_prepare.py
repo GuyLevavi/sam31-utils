@@ -14,15 +14,19 @@ A, B = (320, 180), (60, 30, 200, 120)       # B: left, top, width, height
 
 
 def make_video(path, rate, frames, ir=range(0)):
-    """Every frame is a different random picture, so that a frame off by one is noticed. IR frames: gray, black outside B."""
+    """The frame number is written in B as 8 black or white blocks, over a sliding picture, so that x264 uses B-frames and a
+    frame off by one is noticed. IR frames: gray, black outside B."""
     path.parent.mkdir(parents=True, exist_ok=True)
     encoder = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "%dx%d" % A,
                                 "-r", str(rate), "-i", "-", "-c:v", "libx264", "-crf", "8", "-g", "50", "-pix_fmt", "yuv420p",
                                 str(path)], stdin=subprocess.PIPE)
     x, y, w, h = B
+    small = np.random.default_rng(0).integers(60, 200, (8, 40, 3), np.uint8)
+    wide = cv2.resize(small, (A[0] + frames, A[1]), interpolation=cv2.INTER_CUBIC)
     for i in range(frames):
-        small = np.random.default_rng(i).integers(40, 220, (6, 8, 3), np.uint8)
-        frame = cv2.resize(small, A, interpolation=cv2.INTER_LINEAR)
+        frame = wide[:, i:i + A[0]].copy()
+        for bit in range(8):
+            frame[y:y + 24, x + 24 * bit:x + 24 * bit + 24] = 235 if i >> bit & 1 else 40
         if i in ir:
             gray = np.zeros_like(frame)
             gray[y:y + h, x:x + w] = frame[y:y + h, x:x + w, :1]
@@ -30,6 +34,15 @@ def make_video(path, rate, frames, ir=range(0)):
         encoder.stdin.write(frame.tobytes())
     encoder.stdin.close()
     assert encoder.wait() == 0
+
+
+def numbers(clip):
+    """The frame numbers written in a prepared clip."""
+    return [sum(1 << bit for bit in range(8) if f[8:16, 24 * bit + 8:24 * bit + 16].mean() > 128) for f in read(clip)]
+
+
+def ffmpeg(*options):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, options)], check=True)
 
 
 def run(raw, out, *options, code=0):
@@ -50,24 +63,41 @@ def about(clip):
     return json.loads(clip.with_suffix(".json").read_text())
 
 
-@pytest.mark.parametrize("name, rate, step, fps", [("a.mp4", 30, 3, 10), ("a.mp4", 25, 2, 12.5), ("a.ts", 30, 3, 10), ("a.avi", 30, 3, 10),
-                                                   ("a.mkv", 30, 3, 10),
-                                                   ("a.mp4", "30000/1001", 3, 10000 / 1001), ("a.mp4", 8, 1, 8)])
-def test_clip_holds_exactly_the_frames_its_json_names(tmp_path, name, rate, step, fps):
-    make_video(tmp_path / "raw/day" / name, rate, 70, ir=range(31, 50))
+@pytest.mark.parametrize("rate, step, fps", [(30, 3, 10), (25, 2, 12.5), ("30000/1001", 3, 10000 / 1001), (8, 1, 8)])
+def test_clip_and_json(tmp_path, rate, step, fps):
+    make_video(tmp_path / "raw/day/a.mp4", rate, 70, ir=range(31, 50))
     run(tmp_path / "raw", tmp_path / "out")
     clip = tmp_path / "out/day/a.mp4"
-    info, source, frames = about(clip), read(tmp_path / "raw/day" / name), read(clip)
-    assert info["source_frame"] == list(range(0, 70, step))
-    assert info["fps"] == pytest.approx(fps, rel=1e-3) and info["frames"] == len(frames) == len(info["modality"])
+    info = about(clip)
+    assert numbers(clip) == info["source_frame"] == list(range(0, 70, step))
+    assert info["fps"] == pytest.approx(fps) and info["frames"] == len(info["modality"]) == len(info["source_frame"])
     assert cv2.VideoCapture(str(clip)).get(cv2.CAP_PROP_FPS) == pytest.approx(fps, rel=1e-3)
-    x, y, w, h = B
-    for frame, number in zip(frames, info["source_frame"]):
-        errors = [np.abs(frame - other[y:y + h, x:x + w]).mean() for other in source]
-        assert np.argmin(errors) == number and errors[number] < 4
     assert info["modality"] == ["ir" if 31 <= n < 50 else "rgb" for n in info["source_frame"]]
-    seconds = np.array(info["source_seconds"])
-    assert np.allclose(seconds, np.array(info["source_frame"]) / info["source_fps"], atol=0.002)
+    # the picture itself: same colors, same place
+    x, y, w, h = B
+    source = read(tmp_path / "raw/day/a.mp4")[step]
+    assert np.abs(read(clip)[1] - source[y:y + h, x:x + w]).mean() < 4
+
+
+@pytest.mark.parametrize("kind", ["mp4", "mkv", "avi", "ts", "mpg", "cut.mp4"])
+def test_right_frames_from_every_kind_of_file(tmp_path, kind):
+    """torchcodec 0.11 alone gets .avi, .ts, .mpg and the cut .mp4 wrong."""
+    plain, raw = tmp_path / "plain.mp4", tmp_path / f"raw/a.{kind}"
+    make_video(plain, 30, 150)
+    raw.parent.mkdir()
+    if kind == "mpg":
+        ffmpeg("-i", plain, "-c:v", "mpeg2video", "-bf", 2, "-q:v", 2, raw)
+    elif kind == "cut.mp4":
+        ffmpeg("-ss", 0.7, "-i", plain, "-c", "copy", raw)      # does not start at a keyframe
+    else:
+        ffmpeg("-i", plain, "-c", "copy", raw)
+    (tmp_path / "cuts.csv").write_text(f"{raw.name},2,3\n")
+    run(tmp_path / "raw", tmp_path / "out")
+    run(tmp_path / "raw", tmp_path / "cuts", "--cuts", tmp_path / "cuts.csv")
+    whole, cut = numbers(tmp_path / f"out/{raw.stem}.mp4"), numbers(tmp_path / f"cuts/{raw.stem}_2-3s.mp4")
+    start = 21 if kind == "cut.mp4" else 0
+    assert whole == list(range(start, 150, 3))
+    assert cut == list(range(start + 60, start + 90, 3))
 
 
 def test_cuts(tmp_path):

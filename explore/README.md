@@ -54,8 +54,9 @@ python explore.py videos=/data/clips            # A and B are not needed for pre
   gaps of 2 and 3 frames.
 - **Running again** keeps finished clips. It never replaces a clip made with other settings, because you may have labeled it;
   use another output folder. Only `--min-black` and `--max-color` can change afterwards: they update the tags in the `.json`.
-- **`.ts`, `.mpg` and `.avi`** are first copied into a temporary `.mp4` in the output folder, because torchcodec 0.11 returns wrong
-  frames from them. That needs free space the size of the video for each worker.
+- **Right frames from any file:** whole videos are decoded in order. For `--cuts`, torchcodec jumps to the piece, and every
+  frame's time stamp is checked, because torchcodec 0.11 returns wrong frames from some files (`.ts`, `.mpg`, `.avi`, and `.mp4`
+  cut without re-encoding). Those are decoded from the start instead, which takes longer for a piece late in a long video.
 
 Next to `flight3.mp4` comes `flight3.json`. The lists have one entry per frame of the clip:
 
@@ -64,7 +65,7 @@ Next to `flight3.mp4` comes `flight3.json`. The lists have one entry per frame o
 | `version` | 1 |
 | `source`, `source_fps`, `step`, `crop_b` | the original video, its frame rate, every how many frames one was kept, and [left, top, width, height] |
 | `fps`, `frames` | of the clip |
-| `source_frame`, `source_seconds` | which frame of the original this is, from 0, and its time |
+| `source_frame`, `source_seconds` | which frame of the original this is, from 0, and that number divided by its frame rate |
 | `modality` | `rgb`, `ir` or `unsure` |
 | `outside_black`, `color` | what the tag was decided on |
 | `settings` | to recognize a clip made with other settings |
