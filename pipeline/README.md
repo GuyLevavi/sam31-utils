@@ -2,9 +2,9 @@
 
 Offline helpers around SAM 3.1 for long surveillance/drone video that switches between RGB and IR,
 plus PE-Core embeddings, evaluation against human labels and teacher fine-tuning prep.
-End-to-end walk-through: [`../docs/PIPELINE.md`](../docs/PIPELINE.md). Research plan:
+This page is the script reference. How to install and run them in order: [`../docs/PIPELINE.md`](../docs/PIPELINE.md). Research plan:
 [`../docs/RESEARCH_PLAN_sam31_ir_pseudolabels.md`](../docs/RESEARCH_PLAN_sam31_ir_pseudolabels.md).
-SAM 3.1 runtime kit (torch, sam3, torchcodec, FA3, FFmpeg): [`envkit/`](envkit/) (`build_kit.sh`, `TRANSFER.md`).
+SAM 3.1 runtime kit (torch, sam3, torchcodec, FA3, FFmpeg): [`envkit/`](envkit/) (`build_kit.sh`, `BUILD.md`).
 
 ## Scripts
 | script | purpose |
@@ -25,23 +25,6 @@ SAM 3.1 runtime kit (torch, sam3, torchcodec, FA3, FFmpeg): [`envkit/`](envkit/)
 | `merge_detector_ckpt.py` | put the fine-tuned image detector back into the SAM 3.1 multiplex checkpoint |
 
 Review a run in the web labeler: **Import pseudo-labels** there (or `labeler/backend/import_run.py`).
-
-## Install on the pod (fish, into the existing v2 venv; torch/timm already there)
-```fish
-uv pip install --python .venv/bin/python --no-index --find-links wheels open_clip_torch faiss-cpu
-set -gx PE_CORE_WEIGHTS /path/to/PE-Core-L-14-336   # only if weights/ is not next to the scripts (folder or .safetensors)
-sha256sum -c weights/SHA256SUMS                       # run inside weights/ (the .safetensors is not in git: ~2.7 GB)
-```
-
-## Typical pipeline
-```fish
-python shot_split.py --video v.mp4 --debug-csv v.feats.csv          # -> v.shots.json
-python sam31_video.py --video v.mp4 --shots v.shots.json --modality ir,ir_palette \
-    --text person --text car --clean-min-frac 0.05 --out runs/v
-python clean_frames.py runs/v/frames.jsonl                           # optional
-python export_yolo.py --runs runs/* --out ds --classes person,car \
-    --thresh person=0.5,car=0.6 --min-track-len 10 --skip-suspect
-```
 
 ## PE-Core recipes
 ```fish

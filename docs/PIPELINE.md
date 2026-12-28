@@ -9,26 +9,20 @@ One pod (H100, Run:ai, offline, no root, fish), one SAM 3.1 venv, three parts of
 | `labeler/` + `kit/` | browser labeler on the pod's SAM 3.1 (click/box/text, propagate, export) | its own small venv that reads torch/sam3 from the SAM venv |
 
 The research questions and gates (RQ1–RQ6, G1/G2) are in [`RESEARCH_PLAN_sam31_ir_pseudolabels.md`](RESEARCH_PLAN_sam31_ir_pseudolabels.md).
-The tool survey and license red flags are in the [adaptation and distillation survey](https://claude.ai/artifact/ACoLD3geCY5vmzbvyCERZW)
-(summary in [`ADAPTATION.md`](ADAPTATION.md)).
+The tool survey and license red flags are in [`ADAPTATION.md`](ADAPTATION.md). What has been run on a GPU and what has not is in the
+[main README](../README.md#what-is-proven-and-what-is-not).
 
 ## 0. Install once
 
-```fish
-# SAM venv (offline kit built on the PC with pipeline/envkit/build_kit.sh, sharded, reassembled on the pod)
-bash reassemble.sh ~/sam31; cd ~/sam31/sam31_kit
-uv venv --python /usr/bin/python3.12 .venv; and env UV_LINK_MODE=copy uv sync --offline --frozen --all-groups
-source sam31_env.fish; .venv/bin/python check_env.py
-# --all-groups adds the optional groups: train (sam3 fine-tuning) and search (PE-Core open_clip + faiss).
-# A kit built before these groups existed: use the PE-Core wheels instead,
-#   uv pip install --python .venv/bin/python --no-index --find-links ~/sam31_pipeline/wheels open_clip_torch faiss-cpu
-# pipeline code (tools/assemble_pipeline.sh on the PC) goes next to it
-# labeler (tools/assemble_kit.sh on the PC): see kit/README_POD.md
-bash ~/label_ui/label_ui_kit/scripts/install.sh; and bash ~/label_ui/label_ui_kit/scripts/start_primary.sh
-```
+[`kit/README_POD.md`](../kit/README_POD.md) is the one pod guide: step 0 is the SAM venv, step 1 the labeler. The pipeline code
+(`tools/assemble_pipeline.sh` on the PC) goes next to the SAM venv; run it with that venv's Python.
 
-Details and failure modes: `pipeline/envkit/TRANSFER.md`, `pipeline/envkit/TROUBLESHOOTING.md`,
-[`sam31_pod_troubleshooting.md`](sam31_pod_troubleshooting.md), `kit/TROUBLESHOOTING.md`.
+PE-Core search also needs its weights, and in a kit built before the `search` group existed, two wheels:
+```fish
+uv pip install --python .venv/bin/python --no-index --find-links wheels open_clip_torch faiss-cpu
+set -gx PE_CORE_WEIGHTS /path/to/PE-Core-L-14-336   # only if weights/ is not next to the scripts (folder or .safetensors)
+sha256sum -c SHA256SUMS                             # inside weights/ (the .safetensors is not in git: ~2.7 GB)
+```
 
 ## 1. Ground truth first (week 1)
 
@@ -47,6 +41,9 @@ python pipeline/sam31_video.py --video v.mp4 --shots v.shots.json --modality ir,
     --text person --text car --clean-min-frac 0.05 --loader torchcodec --compile --out runs/v
 python pipeline/pe_embed.py frames --videos '/data/*.mp4' --fps 1 --index idx    # search / clusters / hard negatives
 ```
+
+Optional: `clean_frames.py runs/v/frames.jsonl` cleans masks again after the run. More search commands and the thresholds to
+calibrate are in [`pipeline/README.md`](../pipeline/README.md).
 
 `runs/v/frames.jsonl` has one line per frame: global frame `f`, track `ids`, `cls`, scores `p`, normalized `box`,
 mask `rle`, jump-guard `suspect`, `shot`, `mod`.

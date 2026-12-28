@@ -7,6 +7,22 @@
 
 Nothing touches the SAM 3.1 venv: the kit makes its own `.venv` (web wheels only) and reads torch/sam3 from yours.
 
+## 0. SAM 3.1 environment (once)
+
+Skip this if the pod already has a venv with sam3 and torch, and the checkpoint. Otherwise build the runtime kit on a PC
+(`pipeline/envkit/BUILD.md` in the repo), copy its shards over, and on the pod:
+
+```fish
+bash reassemble.sh ~/sam31; cd ~/sam31/sam31_kit      # in the shard folder; checks every shard
+uv venv --python /usr/bin/python3.12 .venv            # isolated: no --system-site-packages, not a Nix python
+env UV_LINK_MODE=copy uv sync --offline --frozen --all-groups
+source sam31_env.fish                                 # bash: source sam31_env.sh
+.venv/bin/python check_env.py
+```
+`--all-groups` adds the packages for SAM fine-tuning (`train`) and PE-Core search (`search`). Put the checkpoint at
+`models/sam3.1_multiplex.pt` in this folder; a warning about the Hugging Face cache is harmless. Everything else in `check_env.py`
+should pass. If not: `TROUBLESHOOTING.md` in the same folder.
+
 ## 1. Reassemble and install (fish)
 
 ```fish

@@ -29,7 +29,7 @@ If `torch.__file__` isn't under `.venv/`, you're running the wrong python. Activ
 |---|---|
 | `...: file too short` | The bundled `.so` symlinks became small text files during a copy. Re-extract with `reassemble.sh` on a Linux disk, or repair them with the snippet below. |
 | `Could not load libtorchcodec` (tries libavutil.so.60, .59, …) | `SAM31_FFMPEG_DIR` isn't set in this shell, or it points to the wrong folder. `source sam31_env.fish`. The pod's global `ffmpeg` is a static binary with no shared libs, so it can't serve torchcodec. |
-| torchcodec loads, but errors on torch symbols | The torchcodec version doesn't match torch. Kit: torch 2.11 ↔ torchcodec 0.11.1. |
+| torchcodec loads, but errors on torch symbols | The torchcodec version doesn't match torch. Kit: torch 2.11 ↔ torchcodec 0.11.1. Others: 2.8 ↔ 0.7.0, 2.9 ↔ 0.9.1, 2.10 ↔ 0.10.0. Not 0.12 or newer: sam3 uses private torchcodec functions that 0.12 removed. |
 | Anything else | Run with `--loader cv2`. It works the same but uses more RAM (~18 MB/frame at peak), so keep `--chunk-sec` ≤ 20. |
 
 Symlink repair (works from fish):
