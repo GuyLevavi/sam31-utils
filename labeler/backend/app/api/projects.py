@@ -2,7 +2,7 @@ import shutil
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.api.sam import forget_prompts, hold_runs, still_tracked, undo_correction
+from app.api.sam import clicks_changed, forget_prompts, hold_runs, still_tracked, undo_correction
 from app.api.deps import account_store, annotation_store, sam_service, settings, video_service, export_jobs
 from app.schemas.annotation import ObjectUpdate, TrackedObjectCreate
 from app.schemas.project import ProjectCreate, ProjectRename, ProjectTransfer, ProjectPermanentDelete
@@ -195,6 +195,7 @@ def forget_click(project_id: str, object_id: int, frame_index: int, video_id: st
         annotation_store.forget_click(project_id, object_id, frame_index, resolved_video_id)
         if from_masks:
             undo_correction(project_id, resolved_video_id, object_id, frame_index)
+            clicks_changed(project_id, resolved_video_id, object_id, frame_index)
     return {"ok": True, "from_masks": from_masks, "tracked": still_tracked(project_id, session_id, resolved_video_id, object_id)}
 
 
