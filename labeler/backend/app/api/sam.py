@@ -24,8 +24,8 @@ from app.api.numbers import NumbersInUse, changing_numbers, keeps_numbers
 from app.services.sam_pool import GPUCapacityError
 from app.services.gpu_resources import GPUResourceError
 from app.services.gpu_settings import GPUSettings
-from app.services.annotation_store import STALE
 from app.services.video_source import pictures_in_memory
+from app.services.annotation_store import STALE
 from app.services.propagation_plan import Pass, build_plan, seed_groups
 from app.api.auth import admin_user
 from app.schemas.sam import PropagateRequest, SegmentRequest
@@ -656,7 +656,7 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
         with run.saving:
             object_ids = [o for o in item.objects if frame_index in need[o] and o not in run.changed]
             if object_ids:
-                _save_propagated_frame(project_id, frame_index, frame.get("objects") or [], object_ids, resolved_video_id)
+                _save_propagated_frame(project_id, frame_index, frame.get("objects") or [], object_ids, resolved_video_id, back=item.direction == 'backward')
                 for o in object_ids:
                     run.left.get(o, set()).discard(frame_index)
         if measured:
@@ -724,7 +724,7 @@ def cancel_propagation(project_id: str, payload: CancelPropagationRequest, video
     return {"cancelled": True, "finished": run.finished.wait(min(max(payload.wait, 0), 10))}
 
 
-def _save_propagated_frame(project_id: str, frame_index: int, results: list[dict], object_ids: list[int], video_id: str | None) -> None:
+def _save_propagated_frame(project_id: str, frame_index: int, results: list[dict], object_ids: list[int], video_id: str | None, back: bool = False) -> None:
     files = annotation_store.mask_files(project_id, frame_index, video_id)
     by_hand = annotation_store.set_by_hand(project_id, frame_index, video_id)
     object_ids = [o for o in object_ids if o not in by_hand]
@@ -736,7 +736,7 @@ def _save_propagated_frame(project_id: str, frame_index: int, results: list[dict
 
     annotations = list(_savers.map(store, [result for result in results if int(result["object_id"]) in object_ids and int(result["object_id"]) in files]))
     found = {int(ann["object_id"]) for ann in annotations}
-    annotation_store.save_tracked_frame(project_id, frame_index, annotations, [o for o in object_ids if o not in found], video_id)
+    annotation_store.save_tracked_frame(project_id, frame_index, annotations, [o for o in object_ids if o not in found], video_id, back)
 
 
 def _merge_results_for_object(results: list[dict], object_id: int) -> dict:
