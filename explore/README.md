@@ -30,7 +30,7 @@ fiftyone app launch uav --remote --wait -1      # port-forward 5151, then http:/
 ```
 
 Run it again after adding clips or models: frames and predictions that exist are kept. Another crop or `fps` needs another
-`name=`. FiftyOne keeps its database in `~/.fiftyone`; if that does not survive a restart of the pod, set
+`name=`. Restart the App after a run, because an open one keeps the old colors. FiftyOne keeps its database in `~/.fiftyone`; if that does not survive a restart of the pod, set
 `FIFTYONE_DATABASE_DIR` to a folder that does, on a local or block disk if possible.
 
 ## Look
