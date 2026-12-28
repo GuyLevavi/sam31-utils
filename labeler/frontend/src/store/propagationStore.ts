@@ -18,10 +18,11 @@ export interface QueuedRun { id: number; projectId: string; videoId?: string; la
 interface PropagationState { run?: Run; renumbering?: boolean; stopping: boolean; frame: number; done: number; total: number; message: string; alert?: boolean; speed?: Speed; passes: PropagatePlan["passes"]; pass: number; next?: PropagatePlan;  // next: what Propagate would do now
   earlier: number[];  // objects the run was done with when it planned again because of a click
   joining: number[];  // clicked since it planned: tracked from there in one of the next passes
+  held: FrameRange[];  // frames SAM keeps in memory while it tracks
   live: boolean;  // SAM takes clicks while it tracks
   queue: QueuedRun[]; results: Array<{ label: string; message: string }> }
 
-export const usePropagationStore = create<PropagationState>(() => ({ stopping: false, frame: 0, done: 0, total: 0, message: "", passes: [], pass: 0, earlier: [], joining: [], live: false, queue: [], results: [] }));
+export const usePropagationStore = create<PropagationState>(() => ({ stopping: false, frame: 0, done: 0, total: 0, message: "", passes: [], pass: 0, earlier: [], joining: [], held: [], live: false, queue: [], results: [] }));
 const set = usePropagationStore.setState;
 export const isRunning = () => Boolean(usePropagationStore.getState().run) || Boolean(usePropagationStore.getState().renumbering);
 
@@ -152,11 +153,12 @@ async function sessionFor(run: Run): Promise<{ id: string; objectIds: number[] }
 
 async function runJob(options: Job) {
   const run: Run = { projectId: options.projectId, videoId: options.videoId, sessionId: options.sessionId ?? "", label: options.label, controller: new AbortController() };
-  set({ run, stopping: false, frame: options.start, done: 0, total: 0, speed: undefined, passes: [], pass: 0, earlier: [], joining: [], alert: false, message: "Checking what is missing…" });
+  set({ run, stopping: false, frame: options.start, done: 0, total: 0, speed: undefined, passes: [], pass: 0, earlier: [], joining: [], held: [], alert: false, message: "Checking what is missing…" });
 
   const fresh = new Set<number>();
   const covered = new Set<number>();  // a frame is done twice when some objects run forward over it and others backward
   let done = 0;
+  let held: FrameRange[] = [];
   let timer: number | undefined;
   let tracksAt = Date.now();
   let plan: PropagatePlan | undefined;
@@ -165,7 +167,7 @@ async function runJob(options: Job) {
     if (usePropagationStore.getState().run !== run) return;
     const frames = [...fresh];
     fresh.clear();
-    if (frames.length) set({ done, frame: frames[frames.length - 1] });
+    if (frames.length) set({ done, held, frame: frames[frames.length - 1] });
     for (const frame of frames) invalidateFrameAnnotations(run.projectId, frame, run.videoId);
     if (!isCurrentProject(run.projectId, run.videoId)) return;
     if (frames.includes(useAnnotationStore.getState().frameIndex)) useAnnotationStore.getState().refreshOverlay();
@@ -198,7 +200,8 @@ async function runJob(options: Job) {
         if (usePropagationStore.getState().run === run) set({ pass, frame: plan?.passes[pass]?.[1] ?? options.start });
       },
       onSpeed: (speed) => { if (usePropagationStore.getState().run === run) set({ speed }); },
-      onFrame: (frame) => {
+      onFrame: (frame, kept) => {
+        held = kept;
         done += 1;
         fresh.add(frame);
         covered.add(frame);
@@ -226,7 +229,7 @@ async function runJob(options: Job) {
     message += ` The queue is emptied too (${queue.length} waiting).`;
     queue = [];
   }
-  set((state) => ({ run: undefined, stopping: false, done, message, alert, queue, results: [...state.results, { label: run.label, message }] }));
+  set((state) => ({ run: undefined, held: [], stopping: false, done, message, alert, queue, results: [...state.results, { label: run.label, message }] }));
   if (isCurrentProject(run.projectId, run.videoId)) useAnnotationStore.getState().refreshOverlay();
   window.dispatchEvent(new Event("video-stats-changed"));
   if (queue.length) {

@@ -15,10 +15,6 @@ export async function getVideoSession(projectId: string, videoId?: string, signa
   return data;
 }
 
-export async function closeSession(projectId: string, sessionId: string) {
-  await api.post(`/projects/${projectId}/sam/session/close`, { session_id: sessionId });
-}
-
 export async function resetSession(projectId: string, sessionId: string, videoId?: string) {
   const { data } = await api.post(
     `/projects/${projectId}/sam/session/reset`,
@@ -64,7 +60,7 @@ export async function propagate(
   projectId: string,
   payload: Record<string, unknown>,
   videoId: string | undefined,
-  options: { onPlan: (plan: PropagatePlan) => void; onPass: (index: number) => void; onFrame: (frameIndex: number) => void; onSpeed: (speed: Speed) => void; signal: AbortSignal }
+  options: { onPlan: (plan: PropagatePlan) => void; onPass: (index: number) => void; onFrame: (frameIndex: number, held: Array<[number, number]>) => void; onSpeed: (speed: Speed) => void; signal: AbortSignal }
 ): Promise<{ cancelled: boolean; speed?: Speed; reason?: string }> {
   const params = videoId ? `?video_id=${encodeURIComponent(videoId)}` : "";
   const response = await fetch(`api/projects/${projectId}/sam/propagate${params}`, {
@@ -90,7 +86,7 @@ export async function propagate(
     for (const line of lines) {
       if (!line.trim()) continue;
       const event = JSON.parse(line) as PropagateEvent;
-      if (event.type === "frame") options.onFrame(event.frame_index);
+      if (event.type === "frame") options.onFrame(event.frame_index, event.held ?? []);
       else if (event.type === "plan") options.onPlan(event);
       else if (event.type === "pass") options.onPass(event.index);
       else if (event.type === "speed") options.onSpeed(event);
@@ -102,6 +98,22 @@ export async function propagate(
       }
     }
   }
+}
+
+/** Held on the pod now. Memory in GB; gpu_sam_gb is SAM's share where it is known. */
+export interface MemoryState {
+  loaded: boolean; others: number;
+  clips: Array<{ session_id: string; project_id: string; project: string; video_id?: string; name: string; busy: boolean }>;
+  pictures: { clips: number; frames: number; mb: number };
+  gpu_used_gb?: number; gpu_total_gb?: number; gpu_sam_gb?: number; ram_used_gb?: number; ram_limit_gb?: number; ram_labeler_gb?: number;
+}
+
+export async function getMemory() {
+  return (await api.get<MemoryState>("/sam/memory")).data;
+}
+
+export async function releaseMemory() {
+  await api.post("/sam/memory/release");
 }
 
 /** What propagate would do with the same payload. */
@@ -130,7 +142,7 @@ type PropagateEvent =
   | ({ type: "speed" } & Speed)
   | ({ type: "plan" } & PropagatePlan)
   | { type: "pass"; index: number }
-  | { type: "frame"; frame_index: number; object_ids: number[] }
+  | { type: "frame"; frame_index: number; object_ids: number[]; held?: Array<[number, number]> }
   | { type: "heartbeat" }
   | { type: "done" | "cancelled"; backend: string; speed?: Speed; reason?: string }
   | { type: "error"; detail: string };

@@ -210,9 +210,14 @@ function Ruler({ view, width, onScrub, frameIndex, last }: { view: TimeView; wid
   const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000].find(value => (value / span) * width >= 56) ?? 20000;
   const ticks: number[] = [];
   for (let frame = Math.ceil(view.start / step) * step; frame <= view.end; frame += step) ticks.push(frame);
+  const project = useProjectStore((state) => state.project);
+  const { run, held } = usePropagationStore();
+  const kept = run && project && run.projectId === project.projectId && run.videoId === project.activeVideoId ? held : [];
+  const at = (frame: number) => ((frame - view.start) / span) * width;
   return (
     <div className="dock-ruler" role="slider" aria-label="Frame" aria-valuemin={0} aria-valuemax={last} aria-valuenow={frameIndex} onPointerDown={onScrub}>
       {ticks.map(frame => <span key={frame} style={{ left: ((frame - view.start + 0.5) / span) * width }}>{frame}</span>)}
+      {kept.map(([from, to]) => <i key={from} className="held-frames" title="Frames SAM keeps in memory now" style={{ left: at(from), width: Math.max(2, at(to + 1) - at(from)) }} />)}
     </div>
   );
 }

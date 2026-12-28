@@ -99,6 +99,11 @@ and closing number gaps need a stop first. This needs `SAM_TRACK_FROM_MASKS` on 
 **Queue (v12):** during a run, **Queue** (or `Shift+G` for the selected object) lines up more runs, also for another clip once you
 open it. They run one after the other while the page stays open. Stop empties the queue.
 
+**What is in memory (v12):** the SAM button at the top right names the clip SAM has loaded, also while another one is open, and that
+clip is marked **in SAM** in the list. Click the button for the model, the frames tracking looks back on (also the purple line under
+the frame numbers), pictures kept for viewing, GPU and RAM. SAM holds one clip at a time and stays loaded until **Release SAM**, which
+also unloads the model and so frees the GPU for other programs. The next click or run loads it again.
+
 **Speed and memory (v12):** while Propagate runs, the bar shows frames per second, GPU memory and RAM. The terminal prints the
 same twice a minute, and `vsl/performance.csv` in the data folder gets a line every 5 s (once a minute when idle). Each line is on
 disk before the next, so the last ones survive a crash. To read it:

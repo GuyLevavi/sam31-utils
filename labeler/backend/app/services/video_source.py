@@ -165,6 +165,14 @@ def clip(path: str | Path) -> _Clip:
         return item
 
 
+def pictures_in_memory() -> dict:
+    """What clip() keeps for the browser, in RAM."""
+    with _clips_lock:
+        items = list(_clips.values())
+    sizes = [len(data) for item in items for data in list(item.cache.values())]
+    return {"clips": len(items), "frames": len(sizes), "mb": sum(sizes) / 2 ** 20}
+
+
 def has_frame_images(frames_dir: str | Path) -> bool:
     try:
         with os.scandir(frames_dir) as entries:

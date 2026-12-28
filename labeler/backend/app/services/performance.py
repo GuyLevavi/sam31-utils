@@ -176,6 +176,7 @@ class PerformanceMonitor:
         self._stopping = False
         self._thread: threading.Thread | None = None
         self._printed = self._trimmed = 0.0
+        self._asking, self._asked, self._answer = threading.Lock(), float('-inf'), {}
         self.warning = ''  # shown in the page
 
     def start(self) -> None:
@@ -231,6 +232,13 @@ class PerformanceMonitor:
     @staticmethod
     def _memory() -> dict[str, float]:
         return {**gpu_memory(), **ram(), 'ram_labeler_gb': _own_ram()}
+
+    def now(self) -> dict[str, float]:
+        """Memory in use; measured again after 3 s."""
+        with self._asking:
+            if time.monotonic() - self._asked > 3:
+                self._answer, self._asked = self._memory(), time.monotonic()
+            return dict(self._answer)
 
     def refuse(self) -> None:
         """Do not begin a run that would have to stop at once."""

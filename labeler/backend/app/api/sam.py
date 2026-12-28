@@ -25,6 +25,7 @@ from app.services.sam_pool import GPUCapacityError
 from app.services.gpu_resources import GPUResourceError
 from app.services.gpu_settings import GPUSettings
 from app.services.annotation_store import STALE
+from app.services.video_source import pictures_in_memory
 from app.services.propagation_plan import Pass, build_plan, seed_groups
 from app.api.auth import admin_user
 from app.schemas.sam import PropagateRequest, SegmentRequest
@@ -247,6 +248,47 @@ def gpu_resources() -> dict:
     return {'devices': devices, 'free': sum(bool(device['available']) for device in devices),
             'pool': sam_service.config.sam_gpu_pool and sam_service.backend_name() != 'mock',
             'idle_seconds': sam_service.config.sam_session_idle_seconds}
+
+
+def _own_sessions(request: Request) -> tuple[bool, list[dict], list[dict]]:
+    """Is the model loaded, the clips it has open for this user (an admin sees all), and those of others."""
+    loaded, sessions = sam_service.loaded()
+    user = request.state.user
+    mine = [s for s in sessions if s['owner_id'] in ('', user['id']) or account_store.owner(s['project_id']) == user['id'] or user['admin']]
+    return loaded, mine, [s for s in sessions if s not in mine]
+
+
+@status_router.get('/memory')
+def memory(request: Request) -> dict:
+    """What SAM and the viewer hold now, for the page."""
+    loaded, mine, others = _own_sessions(request)
+    clips = []
+    for session in mine:
+        try:
+            project = video_service.load_project(session['project_id'])
+        except Exception:  # deleted meanwhile
+            continue
+        for video in project.get('videos') or [{'video_id': None, 'name': project.get('name')}]:
+            if str(video_service.video_path(session['project_id'], video['video_id']) / 'frames') == session['frames_dir']:
+                clips.append({'session_id': session['session_id'], 'project_id': session['project_id'], 'project': project.get('name'),
+                              'video_id': video['video_id'], 'name': video.get('name'), 'busy': session['busy']})
+    return {'loaded': loaded, 'clips': clips, 'others': len(others), 'pictures': pictures_in_memory(), **performance.now()}
+
+
+@status_router.post('/memory/release')
+def release_memory(request: Request) -> dict:
+    """Unload SAM. Labels are on disk; the next click or run loads it again."""
+    _, mine, others = _own_sessions(request)
+    if others and not mine:
+        raise HTTPException(409, 'SAM is in use by another account.')
+    try:
+        sam_service.release_memory(mine)
+    except RuntimeError as exc:
+        raise HTTPException(409, f'SAM is working. Stop Propagate first (G), or wait for the click. ({exc})') from exc
+    for session in mine:
+        _prompted.pop(session['session_id'], None)
+        _unlinked.pop(session['session_id'], None)
+    return {'ok': True}
 
 
 @status_router.post("/backend")
@@ -619,7 +661,7 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
                     run.left.get(o, set()).discard(frame_index)
         if measured:
             measured.frame(time.monotonic() - began)
-        publish({"type": "frame", "frame_index": frame_index, "object_ids": object_ids})
+        publish({"type": "frame", "frame_index": frame_index, "object_ids": object_ids, "held": frame.get("held") or []})
 
     async def stream():
         last_sent = time.monotonic()

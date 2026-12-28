@@ -22,6 +22,7 @@ class MultiplexTracker:
         self.tracker = model.tracker
         self.state = state          # its inference state; only the frames and the video size are used
         self.features: dict[int, tuple] = {}  # of the last frame; every tracker reads this same dict
+        self.held: list[int] = []   # frames whose memory the running propagation keeps on the GPU
         self.interactive = False    # whether they include what clicks and seed masks need
 
     def _load(self, frame: int, interactive: bool) -> None:
@@ -75,14 +76,19 @@ class MultiplexTracker:
         Yields the masks found on each frame from start on, and None for the frames that only lead up to it."""
         step = 1 if end >= start else -1
         trackers = [(seed, self._seeded(seed, masks)) for seed, masks in groups]
+        self.held = sorted(seed for seed, _ in trackers)
         first = min((seed * step for seed, _ in trackers)) * step + step
-        for frame in range(first, end + step, step):
-            self._load(frame, interactive=False)
-            found: dict[int, np.ndarray] = {}
-            for seed, state in trackers:
-                if (frame - seed) * step > 0:
-                    found.update(self._advance(state, frame, step))
-            yield frame, found if (frame - start) * step >= 0 else None
+        try:
+            for frame in range(first, end + step, step):
+                self._load(frame, interactive=False)
+                found: dict[int, np.ndarray] = {}
+                for seed, state in trackers:
+                    if (frame - seed) * step > 0:
+                        found.update(self._advance(state, frame, step))
+                self.held = sorted({f for _, state in trackers for kept in state['output_dict'].values() for f in kept})
+                yield frame, found if (frame - start) * step >= 0 else None
+        finally:
+            self.held = []
 
     def _seeded(self, frame: int, masks: dict[int, np.ndarray]) -> dict:
         import torch
