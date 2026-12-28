@@ -215,7 +215,7 @@ class MarkingTests(Base):
                             elif what == 'new':
                                 self.segment(frame, [(rng.randint(0, 99), 1)] * rng.randint(1, 6))
                             elif what == 'undo' and clicked:
-                                object_id, frame = clicked.pop()
+                                object_id, frame = clicked.pop(rng.randrange(len(clicked)))  # not only the last one
                                 keys = self.store.tracks('p', 'v').get(str(object_id), {}).get('keys', [])
                                 if frame in keys and len(keys) > 1:
                                     projects_api.forget_click('p', object_id, frame, 'v', 's')
