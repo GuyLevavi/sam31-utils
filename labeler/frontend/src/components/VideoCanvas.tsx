@@ -1,17 +1,19 @@
-import { Maximize2, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getFrameAnnotations, saveBBoxAnnotation, savePolygonAnnotation } from "../api/annotation";
 import { useAnnotationStore } from "../store/annotationStore";
 import { addClick, clickPoint, useClickStore } from "../store/clickStore";
 import { useProjectStore } from "../store/projectStore";
-import { inRanges, useTrackStore } from "../store/trackStore";
+import { objectsAt } from "../utils/hit";
 import { displayBoxToImageBox, displayToImageCoord } from "../utils/coordinate";
-import { rgb } from "../utils/color";
+import { lookOf } from "../utils/look";
 import { normalizeObject } from "../utils/project";
 import { requestError, say } from "../utils/say";
+import CanvasBar from "./CanvasBar";
 import MaskLayer from "./MaskLayer";
 
 const MANUAL_CLOSE_RADIUS = 12;
+const CLICK_SLOP = 4;  // screen pixels the mouse may move between press and release of a click
+const PICK_REACH = 6;  // a wheel press this many screen pixels beside a small object still selects it
 type BoxDragHandle = "move" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
 interface BoxDragState {
   handle: BoxDragHandle;
@@ -26,17 +28,17 @@ export default function VideoCanvas() {
   const stageRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [draftStart, setDraftStart] = useState<{ x: number; y: number }>();
-  const [pan, setPan] = useState<{ pointerId: number; x: number; y: number }>();
+  const [pan, setPan] = useState<{ pointerId: number; x: number; y: number; press?: { x: number; y: number } }>();  // press: where the wheel went down, until it moves
   const [boxDrag, setBoxDrag] = useState<BoxDragState>();
   const [manualPolygon, setManualPolygon] = useState<Array<[number, number]>>([]);
   const zoomAnchor = useRef<{ x: number; y: number; clientX: number; clientY: number }>();
   const { project, objects, selectedObjectId, setObjects, setSelectedObjectId } = useProjectStore();
-  const { frameIndex, sessionObjectIds, tool, box, zoom, fit, sessionId, setBox, setZoom, setFit } = useAnnotationStore();
+  const { frameIndex, sessionObjectIds, tool, box, zoom, fit, setBox, setZoom } = useAnnotationStore();
   const pointSets = useClickStore((state) => state.points);
   const waiting = useClickStore((state) => state.busy);
   const selectedObject = objects.find((object) => object.objectId === selectedObjectId);
-  const promptColor = selectedObject ? rgb(selectedObject.color) : undefined;
-  const pointing = tool === "point" || tool === "negative";
+  const promptColor = selectedObject ? lookOf(selectedObject.objectId).color : undefined;
+  const pointing = tool === "point";
 
   const imageUrl = useMemo(() => {
     if (!project || project.frameCount === 0) return "";
@@ -175,19 +177,20 @@ export default function VideoCanvas() {
     if (event.button === 1 || (event.altKey && event.button === 0)) {
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
-      setPan({ pointerId: event.pointerId, x: event.clientX, y: event.clientY });
+      const at = { x: event.clientX, y: event.clientY };
+      setPan({ pointerId: event.pointerId, ...at, press: event.button === 1 ? at : undefined });
       setDraftStart(undefined);
       return;
     }
     const p = localPoint(event);
     const image = displayToImageCoord(p.x, p.y, p.width, p.height, project.width, project.height);
     if (event.button === 2) {
-      if (pointing || tool === "view") addClick("new", { ...image, label: 1 });
+      if (pointing) addClick("current", { ...image, label: 0 });
       return;
     }
     if (event.button !== 0) return;
     if (pointing) {
-      addClick("current", { ...image, label: event.shiftKey !== (tool === "negative") ? 0 : 1 });
+      addClick(event.shiftKey ? "new" : "current", { ...image, label: 1 });
     } else if (tool === "box" || tool === "manual-bbox") {
       setDraftStart({ x: p.x, y: p.y });
       setBox(undefined);
@@ -211,6 +214,7 @@ export default function VideoCanvas() {
   function pointerMove(event: React.PointerEvent) {
     if (boxDrag) return;
     if (pan) {
+      if (pan.press && Math.hypot(event.clientX - pan.press.x, event.clientY - pan.press.y) < CLICK_SLOP) return;
       const dx = event.clientX - pan.x;
       const dy = event.clientY - pan.y;
       if (shellRef.current) {
@@ -228,6 +232,7 @@ export default function VideoCanvas() {
   function pointerUp(event: React.PointerEvent) {
     if (pan?.pointerId === event.pointerId) {
       setPan(undefined);
+      if (pan.press && event.type === "pointerup") void selectObjectAt(event);
     }
     const shouldSaveManualBBox = tool === "manual-bbox" && draftStart && project;
     setBoxDrag(undefined);
@@ -235,6 +240,21 @@ export default function VideoCanvas() {
     if (shouldSaveManualBBox) {
       saveManualBBox();
     }
+  }
+
+  /** Wheel press: select the object under the cursor. Pressing again where masks overlap goes on to the next one. */
+  async function selectObjectAt(event: React.PointerEvent) {
+    if (!project) return;
+    const p = localPoint(event);
+    const at = displayToImageCoord(p.x, p.y, p.width, p.height, project.width, project.height);
+    const reach = PICK_REACH * project.width / p.width;
+    try {
+      const annotation = await getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId);
+      const store = useProjectStore.getState();
+      const shown = Object.values(annotation.objects).filter(({ objectId }) => store.objects.some(object => object.objectId === objectId && object.visible));
+      const ids = objectsAt(shown, at.x, at.y, reach);
+      if (ids.length) store.setSelectedObjectId(ids[(ids.indexOf(store.selectedObjectId ?? NaN) + 1) % ids.length]);
+    } catch (error) { say(requestError(error)); }
   }
 
   function startBoxDrag(event: React.PointerEvent, handle: BoxDragHandle) {
@@ -302,6 +322,7 @@ export default function VideoCanvas() {
   function applyManualObject(rawObject: any) {
     if (!rawObject) return;
     const nextObject = normalizeObject(rawObject);
+    const { objects } = useProjectStore.getState();  // clicks may have added some meanwhile
     const nextObjects = objects.some((object) => object.objectId === nextObject.objectId)
       ? objects.map((object) => object.objectId === nextObject.objectId ? nextObject : object)
       : [...objects, nextObject];
@@ -309,21 +330,13 @@ export default function VideoCanvas() {
     setSelectedObjectId(nextObject.objectId);
   }
 
-  const tracks = useTrackStore((store) => store.tracks);
-  const skipped = useTrackStore((store) => inRanges(store.skip, frameIndex));
-
   if (!project || project.frameCount === 0) {
     return <main className="canvas-empty">Create or open a project, then click Add from pod.</main>;
   }
 
-  const track = selectedObjectId !== undefined ? tracks[selectedObjectId] : undefined;
-  const state = selectedObject === undefined ? "" : selectedObject.objectId < 0 ? "asking SAM…"
-    : inRanges(track?.stale, frameIndex) ? "out of date here: propagate"
-    : inRanges(track?.masks, frameIndex) ? "on this frame"
-    : inRanges(track?.empty, frameIndex) ? (pointing ? "not found here: click it to track it from this frame" : "not found here") : "no mask here yet";
-
   return (
     <main className="canvas-wrap" onContextMenu={(event) => event.preventDefault()}>
+      <CanvasBar />
       <div ref={shellRef} className="canvas-shell">
       <div ref={stageRef} className="canvas-stage" style={{ width: project.width * zoom, height: project.height * zoom }}>
         <div
@@ -355,7 +368,7 @@ export default function VideoCanvas() {
               transform: `scale(${1 / zoom})`
             }}
             onPointerDown={(event) => {
-              if (event.button !== 0 || event.altKey) return;
+              if (event.button !== 0 || event.altKey || event.shiftKey) return;  // Shift: new object, also on top of a point
               event.stopPropagation();
               clickPoint(selectedObject.objectId, frameIndex, index);
             }}
@@ -380,20 +393,6 @@ export default function VideoCanvas() {
         )}
         </div>
       </div>
-      </div>
-      <div className="canvas-hud">
-        {selectedObject
-          ? <><span className="swatch" style={{ background: rgb(selectedObject.color) }} /><strong>{selectedObject.objectId > 0 ? `#${selectedObject.objectId} ` : ""}{selectedObject.category.replace(/_/g, " ")}</strong><span className="canvas-hud-state">{state}{sessionId && selectedObject.objectId > 0 && !sessionObjectIds.includes(selectedObject.objectId) ? " · not tracked, click it to track again" : ""}</span></>
-          : <strong>No object selected</strong>}
-        {skipped && <span className="canvas-hud-skip">skipped in the export</span>}
-        {pointing && <span className="canvas-hud-keys">left click: {tool === "negative" ? "cut from" : selectedObject ? "add to" : "new object"}{selectedObject ? " this object" : ""} · right click: new object · wheel: switch object</span>}
-        {tool === "box" && <span className="canvas-hud-keys">draw a box around one example, then Enter finds every match</span>}
-      </div>
-      <div className="zoom-controls">
-        <button title="Zoom out (Ctrl+wheel)" onClick={() => setZoom(zoom / 1.25)}><ZoomOut size={15} /></button>
-        <span>{Math.round(zoom * 100)}%</span>
-        <button title="Zoom in (Ctrl+wheel)" onClick={() => setZoom(zoom * 1.25)}><ZoomIn size={15} /></button>
-        <button className={fit ? "active" : ""} title="Fit to window (0)" onClick={setFit}><Maximize2 size={15} /></button>
       </div>
     </main>
   );

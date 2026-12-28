@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.classes import yolo_classes
 from app.api import annotations, auth, exports, podfs, projects, sam, videos
-from app.api.deps import sam_service, account_store, video_service, export_jobs
+from app.api.deps import sam_service, account_store, video_service, export_jobs, performance
 from app.config import get_settings
 
 
@@ -79,10 +79,16 @@ app.include_router(podfs.router)
 
 
 
+@app.on_event("startup")
+def start_monitor() -> None:
+    performance.start()
+
+
 @app.on_event("shutdown")
 def stop_export_workers() -> None:
     export_jobs.shutdown()
     sam_service.shutdown()
+    performance.stop()
 
 
 @app.get("/api/health")
@@ -94,6 +100,8 @@ def health() -> dict:
         "sam_devices": sam_service.available_devices(),
         "sam_fallback_error": sam_service.fallback_error(),
         "classes": yolo_classes(),
+        "marks_while_tracking": sam_service.marks_while_tracking(),
+        "memory_warning": performance.warning,
     }
 
 

@@ -1,22 +1,25 @@
 import { isCurrentProject } from "../utils/project";
-import { BoxSelect, CircleMinus, CirclePlus, Keyboard, MousePointer2, PanelLeft, PanelRight, PencilLine, Play, RectangleHorizontal, RotateCcw, Power, Search } from "lucide-react";
+import { BoxSelect, CircleHelp, CirclePlus, MousePointer2, PanelLeft, PanelRight, PencilLine, Play, RectangleHorizontal, RotateCcw, Power, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { getHealth } from "../api/health";
-import { getVideoSession, resetSession, startSession, closeSession, getGPUResources } from "../api/sam";
+import { getVideoSession, resetSession, startSession, releaseMemory, getGPUResources } from "../api/sam";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
-import { setNewClass, useClickStore } from "../store/clickStore";
+import { useClickStore } from "../store/clickStore";
+import { usePropagationStore } from "../store/propagationStore";
+import { loadMemory, rangesText, useMemoryStore } from "../store/memoryStore";
 import { setClasses } from "../store/classStore";
 import { findAll } from "../utils/samSession";
-import ClassSelect from "./ClassSelect";
-import HelpTip from "./HelpTip";
+import ClassBar from "./ClassBar";
+import HelpTip, { openHelp } from "./HelpTip";
 
 interface Sides { left: boolean; right: boolean; toggle: (side: "left" | "right") => void }
 
 export default function TopControls({ left, right, toggle }: Sides) {
   const { project } = useProjectStore();
   const state = useAnnotationStore();
+  const [memoryWarning, setMemoryWarning] = useState("");
   const [busy, setBusy] = useState<"session" | "reset" | "release" | null>(null);
   const [message, setMessage] = useState("");
   const newClass = useClickStore((store) => store.newClass);
@@ -37,6 +40,18 @@ export default function TopControls({ left, right, toggle }: Sides) {
     window.addEventListener("mousedown", close);
     return () => { window.removeEventListener("hotkey:segment", find); window.removeEventListener("mousedown", close); };
   }, []);
+  const memory = useMemoryStore((store) => store.memory);
+  const { run, held } = usePropagationStore();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const isOpen = (item: { project_id: string; video_id?: string }) => item.project_id === project?.projectId && (item.video_id ?? undefined) === project?.activeVideoId;
+  const clip = memory?.clips.find(isOpen) ?? memory?.clips[0];
+  const loadedHere = Boolean(state.sessionId) || Boolean(clip && isOpen(clip));
+  useEffect(() => {
+    void loadMemory();
+    const timer = window.setInterval(loadMemory, menuOpen ? 3000 : 15000);
+    window.addEventListener("sam-resources-changed", loadMemory);
+    return () => { window.clearInterval(timer); window.removeEventListener("sam-resources-changed", loadMemory); };
+  }, [menuOpen, state.sessionId, run, busy]);
   const [resources, setResources] = useState<{ pool: boolean; free: number } | null>(null);
 
   useEffect(() => {
@@ -53,6 +68,8 @@ export default function TopControls({ left, right, toggle }: Sides) {
     const refresh = () => getHealth().then(health => {
       if (!active) return;
       setClasses(health.classes);
+      usePropagationStore.setState({ live: Boolean(health.marks_while_tracking) });
+      setMemoryWarning(health.memory_warning ?? "");
       const store = useAnnotationStore.getState();
       if (!store.sessionId) {
         store.setBackend(health.sam_backend);
@@ -61,8 +78,9 @@ export default function TopControls({ left, right, toggle }: Sides) {
       if (health.sam_fallback_error) setMessage(health.sam_fallback_error);
     }).catch(() => { if (active && !useAnnotationStore.getState().sessionId) useAnnotationStore.getState().setBackend("unreachable"); });
     void refresh();
+    const timer = window.setInterval(refresh, 30000);
     window.addEventListener("sam-resources-changed", refresh);
-    return () => { active = false; window.removeEventListener("sam-resources-changed", refresh); };
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener("sam-resources-changed", refresh); };
   }, []);
 
   useEffect(() => {
@@ -133,7 +151,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
 
   async function onResetSession() {
     if (!project || !state.sessionId) return;
-    const confirmed = window.confirm("Reset the current SAM session? Project objects and annotations will be kept, but tracked objects and session prompts will be cleared.");
+    const confirmed = window.confirm("Clear what SAM remembers of this clip? All objects and masks are kept, and unlinked objects are linked again.");
     if (!confirmed) return;
     setBusy("reset");
     setMessage("Resetting SAM session...");
@@ -141,7 +159,9 @@ export default function TopControls({ left, right, toggle }: Sides) {
       await resetSession(project.projectId, state.sessionId, project.activeVideoId);
       if (!isCurrentProject(project.projectId, project.activeVideoId)) return;
       state.resetSessionObjects();
-      setMessage("Session reset. Existing annotations are kept; click on objects again to track them.");
+      const { session } = await getVideoSession(project.projectId, project.activeVideoId);
+      if (session && isCurrentProject(project.projectId, project.activeVideoId)) state.addSessionObjectIds(session.object_ids);
+      setMessage(session?.object_ids.length ? "Tracking reset. Objects carry on from their saved masks." : "Tracking reset. Existing masks are kept; click on objects again to track them.");
     } catch (error) {
       setMessage(errorMessage(error));
     } finally {
@@ -150,14 +170,11 @@ export default function TopControls({ left, right, toggle }: Sides) {
   }
 
   async function onRelease() {
-    if (!project || !state.sessionId) return;
     setBusy("release");
     try {
-      await closeSession(project.projectId, state.sessionId);
-      if (isCurrentProject(project.projectId, project.activeVideoId)) {
-        state.clearSession();
-        setMessage("Session closed, GPU released; saved annotations are kept.");
-      }
+      await releaseMemory();
+      state.clearSession();
+      setMessage("SAM is out of memory; all labels are saved. The next click or run loads it again.");
     } catch (error) {
       setMessage(errorMessage(error));
     } finally {
@@ -166,8 +183,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
   }
 
   const tools = [
-    ["point", "Click objects (W): left click adds to the selected object, right click makes a new one, Shift+click cuts away", CirclePlus],
-    ["negative", "Cut away (E): left click removes that area from the selected object", CircleMinus],
+    ["point", "Click objects (W)", CirclePlus],
     ["box", "Find by example (Q): draw a box around one, Enter finds every match", BoxSelect],
     ["view", "Edit mask outlines (V)", MousePointer2],
     ["manual-bbox", "Draw a box mask by hand, without SAM (R)", RectangleHorizontal],
@@ -180,9 +196,7 @@ export default function TopControls({ left, right, toggle }: Sides) {
       <div className="tool-group">
         {tools.map(([tool, title, Icon]) => <button key={tool} className={state.tool === tool ? "active" : ""} aria-pressed={state.tool === tool} title={title} aria-label={title} onClick={() => state.setTool(tool)}><Icon size={16} /></button>)}
       </div>
-      <label className="top-field" title="Class given to the next objects you click on. SAM ignores it.">New objects
-        <ClassSelect value={newClass} label="Class of new objects" onPick={setNewClass} />
-      </label>
+      <ClassBar />
       <div className="top-field find" title="Finds every match on this frame">
         <input className="top-text-prompt" aria-label="Text prompt" value={state.textPrompt} onChange={(e) => state.setTextPrompt(e.target.value)} placeholder="Find all by text (T)"
           onKeyDown={(e) => {
@@ -191,28 +205,32 @@ export default function TopControls({ left, right, toggle }: Sides) {
           }} />
         <button className="icon-button" title="Find all matches (Enter)" disabled={!project || (!state.textPrompt.trim() && !state.box)} onClick={() => void findAll(newClass)}><Search size={15} /></button>
       </div>
-      <HelpTip title="How SAM 3.1 prompts work">
-        <ul>
-          <li><b>Clicks</b> are for one object at a time, and every click runs at once. Left click adds to the selected object, right click makes a new one, Shift+click cuts away. Click a point again to remove it, Ctrl+Z undoes the last one.</li>
-          <li>Scroll over the video to switch between objects; Shift+scroll steps frames, Ctrl+scroll zooms, middle-drag moves the picture.</li>
-          <li><b>Text or a box</b> means "find every one of these" on this frame. Each match becomes a new object, also one you had already labeled.</li>
-          <li>Objects found by text get the class picked under <b>New objects</b>, unless the text is itself one of the classes.</li>
-          <li>So start with text or a box if you want one, propagate, then add single objects by clicking.</li>
-        </ul>
-      </HelpTip>
+      <HelpTip topic="find" title="find by text or box" />
       <span className="top-message" role="status" title={message}>{message}</span>
-      <details className="session-menu" ref={menu}>
-        <summary title={`${formatBackendName(state.backend)} · ${state.samDevice}`}><span className={`dock-dot ${state.sessionId ? "on" : ""}`} /> {busy === "session" ? "Starting SAM…" : state.sessionId ? "SAM ready" : "SAM off"}{state.backend === "mock" ? " (mock)" : ""}</summary>
+      {memoryWarning && <span className="memory-warning" role="alert" title="Close other programs in the pod, or restart the labeler. Labels are saved as you go.">{memoryWarning}</span>}
+      <details className="session-menu" ref={menu} onToggle={(event) => setMenuOpen(event.currentTarget.open)}>
+        <summary title={loadedHere ? "SAM has the open clip in memory" : clip ? `SAM has ${clip.name} in memory, not the clip you have open` : "SAM has no clip in memory"}>
+          <span className={`dock-dot ${loadedHere ? "on" : clip ? "other" : ""}`} /> {busy === "session" ? "Starting SAM…" : loadedHere ? "SAM: this clip" : clip ? <>SAM: <span className="sam-clip">{clip.name}</span></> : memory?.others ? "SAM: other account" : memory?.loaded ? "SAM: no clip" : "SAM off"}{state.backend === "mock" ? " (mock)" : ""}</summary>
         <div className="session-menu-box">
+          <h4>In memory now</h4>
+          <dl>
+            <dt>SAM model</dt><dd>{memory?.loaded ? <>loaded{memory.gpu_sam_gb ? `, ${memory.gpu_sam_gb.toFixed(1)} GB on the GPU with its clip` : ""}</> : "not loaded"}</dd>
+            <dt>Clip in SAM</dt><dd>{memory?.clips.length ? memory.clips.map(item => <div key={item.session_id}><b>{item.name}</b>{item.project_id !== project?.projectId ? ` in ${item.project}` : item.video_id === project?.activeVideoId ? " (open)" : ""}</div>) : memory?.others ? "one of another account" : "none"}</dd>
+            <dt>Frames in SAM</dt><dd>{held.length ? `${rangesText(held)}: what tracking looks back on` : clip?.busy ? "the last 16 it tracked" : clip ? "none kept; read when needed" : "none"}</dd>
+            <dt>Pictures</dt><dd>{memory?.pictures.frames ? `${memory.pictures.frames} frames of ${memory.pictures.clips} clip${memory.pictures.clips === 1 ? "" : "s"} for viewing, ${Math.round(memory.pictures.mb)} MB RAM` : "none"}</dd>
+            <dt>Masks</dt><dd>all saved on disk</dd>
+            {memory?.gpu_used_gb !== undefined && <><dt>GPU, all programs</dt><dd>{memory.gpu_used_gb.toFixed(1)}{memory.gpu_total_gb ? ` of ${Math.round(memory.gpu_total_gb)}` : ""} GB</dd></>}
+            {memory?.ram_used_gb !== undefined && <><dt>RAM of the pod</dt><dd>{memory.ram_used_gb.toFixed(1)}{memory.ram_limit_gb ? ` of ${Math.round(memory.ram_limit_gb)}` : ""} GB{memory.ram_labeler_gb ? `, labeler ${memory.ram_labeler_gb.toFixed(1)}` : ""}</dd></>}
+          </dl>
+          <button className="command" disabled={!memory?.loaded || (!memory.clips.length && memory.others > 0) || busy !== null || Boolean(run)} title={run ? "Stop Propagate first (G)" : "Takes SAM and its clip out of memory. Labels are saved; the next click or run loads SAM again, which takes a while."} onClick={onRelease}><Power size={15} /> {busy === "release" ? "Releasing…" : "Release SAM"}</button>
+          {!state.sessionId && <button className="command" disabled={!project || busy !== null || Boolean(run)} onClick={onSession}><Play size={15} /> {busy === "session" ? "Loading…" : "Load the open clip"}</button>}
+          <button className="command" disabled={!project || !state.sessionId || busy !== null || Boolean(run)} onClick={onResetSession}><RotateCcw size={15} /> {busy === "reset" ? "Resetting…" : "Reset tracking"}</button>
+          <label><input type="checkbox" checked={autoStart} onChange={(event) => setAutoStart(event.target.checked)} /> Load SAM when a video opens</label>
+          <p>SAM holds one clip at a time. Looking at another clip leaves it loaded; clicking or propagating there swaps it. {resources?.pool ? "It is released after a while without use." : "It stays loaded until you release it."}</p>
           <span className="session-menu-info">{formatBackendName(state.backend)} · {state.samDevice}{resources?.pool ? ` · ${resources.free} idle GPU` : ""}</span>
-          {!state.sessionId && <button className="command" disabled={!project || busy !== null} onClick={onSession}><Play size={15} /> {busy === "session" ? "Starting…" : "Start session"}</button>}
-          <button className="command" disabled={!project || !state.sessionId || busy !== null} onClick={onResetSession}><RotateCcw size={15} /> {busy === "reset" ? "Resetting…" : "Reset tracking"}</button>
-          <button className="command" disabled={!project || !state.sessionId || busy !== null} onClick={onRelease}><Power size={15} /> {busy === "release" ? "Releasing…" : "Release GPU"}</button>
-          <label><input type="checkbox" checked={autoStart} onChange={(event) => setAutoStart(event.target.checked)} /> Start when a video opens</label>
-          <p>A session is SAM's working memory for one video and holds the GPU while open. It starts by itself on your first click and is released after 10 idle minutes. <b>Reset</b> and <b>Release</b> keep all masks, but objects need a click before they propagate again.</p>
         </div>
       </details>
-      <button className="icon-button" title="Keyboard and mouse (?)" aria-label="Keyboard and mouse" onClick={() => window.dispatchEvent(new CustomEvent("hotkey:help"))}><Keyboard size={16} /></button>
+      <button className="command help-button" title="Instructions and all keys (?)" onClick={() => openHelp("start")}><CircleHelp size={15} /> Help</button>
       <button className={`icon-button ${right ? "active" : ""}`} aria-pressed={right} title="This frame and export (F3)" onClick={() => toggle("right")}><PanelRight size={16} /></button>
     </header>
   );

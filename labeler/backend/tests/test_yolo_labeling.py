@@ -208,6 +208,16 @@ class ExportTests(ProjectCase):
         self.assertEqual(sorted(self.labels(out, 'train', 'busy')), [0, 5, 10, 15, 30, 35, 40, 45, 50])
         self.assertIn('3 out of date', summary)
 
+    def test_frames_without_the_object_are_usable(self):
+        self.store.ensure_object('p', 2, 'person', 40, 'busy')
+        self.click('busy', 2, 40)
+        self.track('busy', 2, range(41, 61))
+        self.store.set_absent('p', 2, [(51, 99)], 100, 'busy')
+        out, _ = export_yolo(self.root, self.project, 5)
+        frames = self.labels(out, 'train', 'busy')
+        self.assertIn(60, frames)
+        self.assertIn(95, frames)
+
     def test_objects_need_a_class(self):
         self.store.ensure_object('p', 2, None, 40, 'busy')
         self.click('busy', 2, 40)

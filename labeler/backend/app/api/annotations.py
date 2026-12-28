@@ -5,6 +5,8 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from app.api.deps import annotation_store, settings, video_service
+from app.api.numbers import keeps_numbers
+from app.api.sam import hold_runs, join_runs
 from app.schemas.annotation import BatchDeleteAnnotationsRequest, ManualBBoxRequest, ManualMaskRequest, ManualPolygonRequest
 from app.utils.mask import (
     area_from_mask,
@@ -15,7 +17,7 @@ from app.utils.mask import (
     read_mask_png,
     save_mask_png,
 )
-from app.utils.paths import mask_path, project_dir, rel_to_project
+from app.utils.paths import project_dir, rel_to_project
 
 router = APIRouter(prefix="/api/projects/{project_id}/annotations", tags=["annotations"])
 
@@ -34,32 +36,37 @@ def get_annotations(project_id: str, video_id: str | None = Query(default=None))
 
 
 @router.post("/mask")
+@keeps_numbers
 def save_manual_mask(project_id: str, payload: ManualMaskRequest, video_id: str | None = Query(default=None)) -> dict:
     if payload.format != "png_base64":
         raise HTTPException(status_code=400, detail="Only png_base64 masks are implemented in phase 4")
     resolved_video_id = video_service.active_video_id(project_id, video_id)
     mask = mask_from_base64_png(payload.mask)
-    obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
-    object_id = int(obj["object_id"])
-    path = mask_path(settings.projects_dir, project_id, object_id, payload.frame_index, resolved_video_id)
-    save_mask_png(mask, path)
-    root = project_dir(settings.projects_dir, project_id)
-    ann = {
-        "object_id": object_id,
-        "track_id": object_id,
-        "frame_index": payload.frame_index,
-        "mask_path": rel_to_project(path, root),
-        "bbox": bbox_from_mask(mask),
-        "area": area_from_mask(mask),
-        "score": 1.0,
-        "source": "manual",
-        "is_keyframe": payload.is_keyframe,
-    }
-    annotation_store.save_frame_object(project_id, payload.frame_index, ann, payload.is_keyframe, resolved_video_id)
-    return {**ann, "object": obj}
+    with hold_runs(project_id, resolved_video_id) as runs:  # a propagation keeps this mask
+        obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
+        object_id = int(obj["object_id"])
+        if payload.object_id is None:
+            join_runs(runs, object_id)
+        path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[object_id]
+        save_mask_png(mask, path)
+        root = project_dir(settings.projects_dir, project_id)
+        ann = {
+            "object_id": object_id,
+            "track_id": object_id,
+            "frame_index": payload.frame_index,
+            "mask_path": rel_to_project(path, root),
+            "bbox": bbox_from_mask(mask),
+            "area": area_from_mask(mask),
+            "score": 1.0,
+            "source": "manual",
+            "is_keyframe": payload.is_keyframe,
+        }
+        annotation_store.save_frame_object(project_id, payload.frame_index, ann, payload.is_keyframe, resolved_video_id)
+        return {**ann, "object": obj}
 
 
 @router.post("/polygon")
+@keeps_numbers
 def save_manual_polygon(project_id: str, payload: ManualPolygonRequest, video_id: str | None = Query(default=None)) -> dict:
     root = project_dir(settings.projects_dir, project_id)
     project = root / "project.json"
@@ -73,26 +80,30 @@ def save_manual_polygon(project_id: str, payload: ManualPolygonRequest, video_id
         int(video["width"]),
         int(video["height"]),
     )
-    obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
-    object_id = int(obj["object_id"])
-    path = mask_path(settings.projects_dir, project_id, object_id, payload.frame_index, resolved_video_id)
-    save_mask_png(mask, path)
-    ann = {
-        "object_id": object_id,
-        "track_id": object_id,
-        "frame_index": payload.frame_index,
-        "mask_path": rel_to_project(path, root),
-        "bbox": bbox_from_mask(mask),
-        "area": area_from_mask(mask),
-        "score": 1.0,
-        "source": "manual",
-        "is_keyframe": payload.is_keyframe,
-    }
-    annotation_store.save_frame_object(project_id, payload.frame_index, ann, payload.is_keyframe, resolved_video_id)
-    return {**ann, "polygons": payload.polygons, "mask_url": _mask_url(project_id, object_id, payload.frame_index, resolved_video_id), "object": obj}
+    with hold_runs(project_id, resolved_video_id) as runs:  # a propagation keeps this mask
+        obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
+        object_id = int(obj["object_id"])
+        if payload.object_id is None:
+            join_runs(runs, object_id)
+        path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[object_id]
+        save_mask_png(mask, path)
+        ann = {
+            "object_id": object_id,
+            "track_id": object_id,
+            "frame_index": payload.frame_index,
+            "mask_path": rel_to_project(path, root),
+            "bbox": bbox_from_mask(mask),
+            "area": area_from_mask(mask),
+            "score": 1.0,
+            "source": "manual",
+            "is_keyframe": payload.is_keyframe,
+        }
+        annotation_store.save_frame_object(project_id, payload.frame_index, ann, payload.is_keyframe, resolved_video_id)
+        return {**ann, "polygons": payload.polygons, "mask_url": _mask_url(project_id, object_id, payload.frame_index, resolved_video_id), "object": obj}
 
 
 @router.post("/bbox")
+@keeps_numbers
 def save_manual_bbox(project_id: str, payload: ManualBBoxRequest, video_id: str | None = Query(default=None)) -> dict:
     root = project_dir(settings.projects_dir, project_id)
     project = root / "project.json"
@@ -112,23 +123,26 @@ def save_manual_bbox(project_id: str, payload: ManualBBoxRequest, video_id: str 
         raise HTTPException(status_code=400, detail="BBox must have positive width and height")
     mask = np.zeros((height, width), dtype=bool)
     mask[top:bottom, left:right] = True
-    obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
-    object_id = int(obj["object_id"])
-    path = mask_path(settings.projects_dir, project_id, object_id, payload.frame_index, resolved_video_id)
-    save_mask_png(mask, path)
-    ann = {
-        "object_id": object_id,
-        "track_id": object_id,
-        "frame_index": payload.frame_index,
-        "mask_path": rel_to_project(path, root),
-        "bbox": bbox_from_mask(mask),
-        "area": area_from_mask(mask),
-        "score": 1.0,
-        "source": "manual",
-        "is_keyframe": payload.is_keyframe,
-    }
-    annotation_store.save_frame_object(project_id, payload.frame_index, ann, payload.is_keyframe, resolved_video_id)
-    return {**ann, "mask_url": _mask_url(project_id, object_id, payload.frame_index, resolved_video_id), "object": obj}
+    with hold_runs(project_id, resolved_video_id) as runs:  # a propagation keeps this mask
+        obj = _manual_object(project_id, payload.object_id, payload.frame_index, payload.allow_overwrite, resolved_video_id)
+        object_id = int(obj["object_id"])
+        if payload.object_id is None:
+            join_runs(runs, object_id)
+        path = annotation_store.mask_files(project_id, payload.frame_index, resolved_video_id)[object_id]
+        save_mask_png(mask, path)
+        ann = {
+            "object_id": object_id,
+            "track_id": object_id,
+            "frame_index": payload.frame_index,
+            "mask_path": rel_to_project(path, root),
+            "bbox": bbox_from_mask(mask),
+            "area": area_from_mask(mask),
+            "score": 1.0,
+            "source": "manual",
+            "is_keyframe": payload.is_keyframe,
+        }
+        annotation_store.save_frame_object(project_id, payload.frame_index, ann, payload.is_keyframe, resolved_video_id)
+        return {**ann, "mask_url": _mask_url(project_id, object_id, payload.frame_index, resolved_video_id), "object": obj}
 
 
 @router.get("/tracks")
@@ -145,6 +159,22 @@ def set_skip_ranges(project_id: str, payload: SkipRanges, video_id: str | None =
     if not video:
         raise HTTPException(404, "Video not found")
     return {"skip": annotation_store.set_skip_ranges(project_id, payload.ranges, int(video.get("frame_count") or 0), resolved_video_id)}
+
+
+@router.put("/absent/{object_id}")
+def set_absent_ranges(project_id: str, object_id: int, payload: SkipRanges, video_id: str | None = Query(default=None)) -> dict:
+    """label_ui_kit: frames where the object is not in the picture: before its start, after its end, or in between."""
+    resolved_video_id = video_service.active_video_id(project_id, video_id)
+    video = video_service.video_info(project_id, resolved_video_id)
+    if not video:
+        raise HTTPException(404, "Video not found")
+    try:
+        with hold_runs(project_id, resolved_video_id, [object_id]):
+            return {"absent": annotation_store.set_absent(project_id, object_id, payload.ranges, int(video.get("frame_count") or 0), resolved_video_id)}
+    except KeyError as exc:
+        raise HTTPException(404, "Object not found") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/{frame_index}")
@@ -172,28 +202,31 @@ def batch_delete_annotations(project_id: str, payload: BatchDeleteAnnotationsReq
     if not payload.delete_annotations and not payload.delete_prompts:
         raise HTTPException(status_code=400, detail="Select annotations, prompts, or both to delete")
     resolved_video_id = video_service.active_video_id(project_id, video_id)
-    return annotation_store.batch_delete(
-        project_id,
-        payload.start_frame,
-        payload.end_frame,
-        payload.object_ids,
-        payload.delete_annotations,
-        payload.delete_prompts,
-        resolved_video_id,
-    )
+    with hold_runs(project_id, resolved_video_id, payload.object_ids or [int(o) for o in annotation_store.object_records(project_id, resolved_video_id)], gone=True):  # or it would fill them again at once
+        return annotation_store.batch_delete(
+            project_id,
+            payload.start_frame,
+            payload.end_frame,
+            payload.object_ids,
+            payload.delete_annotations,
+            payload.delete_prompts,
+            resolved_video_id,
+        )
 
 
 @router.delete("/{frame_index}/objects/{object_id}")
 def delete_frame_annotation(project_id: str, frame_index: int, object_id: int, video_id: str | None = Query(default=None)) -> dict:
-    deleted = annotation_store.delete_frame_object(project_id, frame_index, object_id, video_id)
-    object_deleted = annotation_store.delete_object_if_unreferenced(project_id, object_id, video_id) if deleted else False
+    with hold_runs(project_id, video_service.active_video_id(project_id, video_id), [object_id], gone=True):
+        deleted = annotation_store.delete_frame_object(project_id, frame_index, object_id, video_id)
+        object_deleted = annotation_store.delete_object_if_unreferenced(project_id, object_id, video_id) if deleted else False
     return {"deleted": deleted, "object_deleted": object_deleted, "frame_index": frame_index, "object_id": object_id}
 
 
 @router.patch("/{frame_index}/objects/{object_id}")
 def update_frame_annotation(project_id: str, frame_index: int, object_id: int, payload: FrameAnnotationUpdate, video_id: str | None = Query(default=None)) -> dict:
     try:
-        annotation = annotation_store.update_frame_object(project_id, frame_index, object_id, payload.model_dump(), video_id)
+        with hold_runs(project_id, video_service.active_video_id(project_id, video_id)):
+            annotation = annotation_store.update_frame_object(project_id, frame_index, object_id, payload.model_dump(), video_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Annotation not found") from exc
     return annotation

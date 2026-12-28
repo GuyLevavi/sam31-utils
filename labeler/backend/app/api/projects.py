@@ -2,7 +2,7 @@ import shutil
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.api.sam import forget_prompts, still_tracked, undo_correction
+from app.api.sam import clicks_changed, forget_prompts, hold_runs, still_tracked, undo_correction
 from app.api.deps import account_store, annotation_store, sam_service, settings, video_service, export_jobs
 from app.schemas.annotation import ObjectUpdate, TrackedObjectCreate
 from app.schemas.project import ProjectCreate, ProjectRename, ProjectTransfer, ProjectPermanentDelete
@@ -172,12 +172,14 @@ def remove_object_from_session(
     session_id: str = Query(...),
     video_id: str | None = Query(default=None),
 ) -> dict:
-    _ = video_service.active_video_id(project_id, video_id)
-    try:
-        sam_service.remove_object(project_id, session_id, object_id)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    forget_prompts(session_id, object_id)
+    resolved_video_id = video_service.active_video_id(project_id, video_id)
+    if not sam_service.tracks_from_masks():  # else SAM knows no objects
+        try:
+            sam_service.remove_object(project_id, session_id, object_id)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with hold_runs(project_id, resolved_video_id, [object_id], gone=True):
+        forget_prompts(session_id, object_id)
     return {"ok": True, "object_id": object_id, "session_id": session_id}
 
 
@@ -189,9 +191,11 @@ def forget_click(project_id: str, object_id: int, frame_index: int, video_id: st
     from_masks = sam_service.tracks_from_masks()
     if session_id and not from_masks:
         remove_object_from_session(project_id, object_id, session_id, video_id)
-    annotation_store.forget_click(project_id, object_id, frame_index, resolved_video_id)
-    if from_masks:
-        undo_correction(project_id, resolved_video_id, object_id, frame_index)
+    with hold_runs(project_id, resolved_video_id, [object_id]):
+        annotation_store.forget_click(project_id, object_id, frame_index, resolved_video_id)
+        if from_masks:
+            undo_correction(project_id, resolved_video_id, object_id, frame_index)
+            clicks_changed(project_id, resolved_video_id, object_id, frame_index)
     return {"ok": True, "from_masks": from_masks, "tracked": still_tracked(project_id, session_id, resolved_video_id, object_id)}
 
 
@@ -206,14 +210,16 @@ def delete_object(
     sam_removed = False
     if session_id:
         try:
-            sam_service.remove_object(project_id, session_id, object_id)
+            if not sam_service.tracks_from_masks():
+                sam_service.remove_object(project_id, session_id, object_id)
             sam_removed = True
             forget_prompts(session_id, object_id)
         except Exception as exc:
             sam_warning = str(exc)
-    annotation_store.delete_object(project_id, object_id, video_id)
     resolved_video_id = video_service.active_video_id(project_id, video_id)
-    root = project_dir(settings.projects_dir, project_id)
-    base = video_service.video_path(project_id, resolved_video_id) if resolved_video_id else root
-    shutil.rmtree(base / "masks" / f"object_{object_id}", ignore_errors=True)
+    with hold_runs(project_id, resolved_video_id, [object_id], gone=True):
+        mask_file = annotation_store.mask_files(project_id, 0, resolved_video_id).get(object_id)
+        annotation_store.delete_object(project_id, object_id, resolved_video_id)
+        if mask_file:
+            shutil.rmtree(mask_file.parent, ignore_errors=True)
     return {"ok": True, "sam_removed": sam_removed, "sam_warning": sam_warning}

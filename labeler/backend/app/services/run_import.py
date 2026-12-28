@@ -18,7 +18,7 @@ import numpy as np
 
 from app.services.annotation_store import AnnotationStore
 from app.utils.mask import area_from_mask, bbox_from_mask, polygons_from_mask, save_mask_png
-from app.utils.paths import mask_path, project_dir, rel_to_project
+from app.utils.paths import project_dir, rel_to_project
 from app.utils.rle import decode_rle
 
 SOURCE = "sam31_pseudo"
@@ -149,7 +149,7 @@ def import_run(projects_dir: Path, store: AnnotationStore, project_id: str, run:
                 store.ensure_object(project_id, id_map[key], name, frame, video_id)
                 result.objects[key] = {"object_id": id_map[key], "category": name, "frames": 0}
             oid = id_map[key]
-            path = mask_path(projects_dir, project_id, oid, frame, video_id)
+            path = store.mask_files(project_id, frame, video_id)[oid]
             save_mask_png(mask, path)
             annotations.append({
                 "object_id": oid, "track_id": oid, "frame_index": frame,

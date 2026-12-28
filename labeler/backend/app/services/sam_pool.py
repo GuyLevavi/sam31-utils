@@ -130,6 +130,9 @@ class SAMPool(SAMService):
     def _pooled(self):
         return self.config.sam_gpu_pool and self._active_backend != 'mock'
 
+    def marks_while_tracking(self):
+        return super().marks_while_tracking() and not self._pooled()
+
     def device_name(self):
         return 'Auto-assign GPU' if self._pooled() else super().device_name()
 
@@ -407,6 +410,21 @@ class SAMPool(SAMService):
                 self._dispose(lease)
             finally:
                 lease.lock.release()
+
+    def loaded(self):
+        if not self._pooled():
+            return super().loaded()
+        with self._pool_lock:
+            sessions = [{'session_id': lease.session_id, 'project_id': lease.project_id, 'frames_dir': lease.frames_dir, 'owner_id': lease.owner_id,
+                         'busy': lease.lock.locked()} for lease in self._leases.values() if lease.native_id]
+        return bool(sessions), sessions
+
+    def release_memory(self, sessions):
+        """These clips and the model that has them open. Without a pool there is one model for everybody."""
+        if not self._pooled():
+            return self.unload()
+        for session in sessions:
+            self.close_session(session['project_id'], session['session_id'])
 
     def close_project_sessions(self, project_id):
         if not self._pooled():

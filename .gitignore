@@ -13,3 +13,5 @@ pipeline/envkit/sam31_kit/
 finetune/runs/
 finetune/mlruns/
 finetune/mlflow.db
+labeler/projects/
+labeler/backend/projects/

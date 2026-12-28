@@ -5,7 +5,7 @@
 
 A frame is left out when its labels cannot be trusted: it is in a skipped range, a mask on it is out of date, or an
 object was not tracked there. Before its first mask an object counts as "not in the picture yet", because objects are
-normally clicked where they first appear. A frame on which nothing is left to label gets an empty label file.
+normally clicked where they first appear. Frames set by hand as without the object are fine too. A frame on which nothing is left to label gets an empty label file.
 """
 import json
 import re
@@ -33,7 +33,7 @@ def usable_frames(tracks: dict[str, dict], skip: list[list[int]], frame_count: i
         if not masks:
             continue
         out_of_date |= _frames(track['stale'])
-        untracked |= set(range(min(masks), frame_count)) - masks - _frames(track['empty'])
+        untracked |= set(range(min(masks), frame_count)) - masks - _frames(track['empty']) - _frames(track.get('absent', []))
     frames, left_out = [], Counter()
     for frame in range(0, frame_count, stride):
         reason = 'skipped' if frame in skipped else 'out_of_date' if frame in out_of_date else 'not_tracked' if frame in untracked else None

@@ -34,35 +34,53 @@ First visit: create the **admin** account. Accounts → add one account per anno
 Per clip: New project → **Add from pod** (browse the pod, tick video files or frame folders; nothing is uploaded) →
 click on things → `G` to propagate → fix with more clicks on any frame → Export (right panel, `F3`).
 
-**Mouse** (`?` in the app shows all keys)
+**Mouse** (`?` or **Help** in the app opens the full instructions)
 
 | on the video | does |
 |---|---|
 | left click | add a point to the selected object |
-| right click | new object |
-| Shift+click | cut away from the selected object |
+| right click | cut away from the selected object |
+| Shift+left click | new object |
 | click a point / `Ctrl+Z` | remove that point / undo the last click |
+| press the wheel on a mask | select that object (again: the next one where masks overlap) |
+| type a number | select that object; for 12 type `1` and `2` quickly |
 | scroll | previous / next object |
+| `Alt+←` / `Alt+→` | previous / next frame where the selected object was clicked on, drawn or found (also `[` `]`) |
 | Shift+scroll, Ctrl+scroll, middle-drag | step frames, zoom at the cursor, move the picture |
 
 Every click runs SAM at once; there is no Segment button and no batch mode any more. The session starts by itself.
-**Classes:** pick the class of the next objects in **New objects** (top left). `Shift+1` to `Shift+6` or the list in the
+**Looks:** the last digit of an object's number is its color and the tens are its line style (#3 yellow solid, #13 yellow
+dashed, #23 yellow dotted). The selected one has a white outline and corner marks. `L` hides the other numbers.
+
+**Gaps in the numbers:** after deleting objects, **Renumber** at the top of the objects bar moves the higher numbers down.
+Masks, classes, clicks and start/end stay with their object; color and line style follow the new number. Mask files keep their
+folder name, and exports use the new numbers. Reload other tabs that show the clip. Not available with `SAM_TRACK_FROM_MASKS=false`.
+
+**Classes:** pick the class of the next objects in **New objects** (top). `Shift+1` to `Shift+6` or the list in the
 timeline row change the selected object. Default list: person, car, truck, bus, two_wheeler, other_vehicle. To change it:
 `set -gx LABEL_UI_CLASSES person,car,...` before `start_primary.sh`; the order is the class number in YOLO.
 
 **Timeline:** one row per object. Solid = mask, striped = out of date since a later click, empty = not tracked,
-black marks = frames you clicked on. Drag the top edge to give it more room; `F2` / `F3` hide the side panels.
+black marks = frames you clicked on. Drag the top edge to give it more room; "4 more ↓" next to **Objects** means rows are hidden below; `F2` / `F3` hide the side panels.
+
+**While it runs**, rows being tracked are green with a marker at the current frame; a ring means waiting, a check mark finished,
+a faded row is not part of the run. Dragging the red line shows picture and masks as you go.
 
 **Propagate (`G`, again to stop)** only tracks what is missing or striped:
 - A new object is tracked on its own; the others are not run again. After Stop it continues where it stopped.
-- Click on a bad frame to correct its mask: left click adds, Shift+click cuts away, also as the first click there. The masks
+- Click on a bad frame to correct its mask: left click adds, right click cuts away, also as the first click there. The masks
   after it turn striped; Propagate redoes those, up to the next frame you clicked on. `Ctrl+Z` brings the old mask back.
 - **Lost object** (for example after an RGB/IR switch): go to a frame where you see it, keep it selected and left click it.
   It keeps its number, its tracker starts again from that click, and Propagate fills forward and also back to where it was
   lost. A click on an object that still has a mask corrects the mask as before.
-- Frames you clicked on, drew or locked are never overwritten. A mask you delete counts as missing and is filled again.
+- Frames you clicked on, drew or locked are never overwritten. Masks cleared with Batch Delete
+  (right panel) count as missing and are filled again.
 - **Redo** tracks the range again even where masks exist. `Shift+G` runs the selected object only.
 - After a break or restart just propagate: every object with masks carries on from them. **Unlink** leaves one out.
+
+**Start and end of an object:** `I` on its first frame and `O` on its last one (or **Start here** / **End here** above the picture).
+Propagate never tracks it outside them, also with Redo. `Delete` removes it from the current frame for good. The same key on the
+same frame takes it back, and hidden masks return. Left click the object on a later frame if it comes back into the picture.
 
 **Skip frames (`X`):** press it on the first bad frame and again on the last one (`Esc` cancels); on a skipped frame it
 removes that range. Masks stay and tracking still runs through; only the YOLO export leaves these frames out.
@@ -73,6 +91,35 @@ removes that range. Masks stay and tracking still runs through; only the YOLO ex
 limit of 16 and 16 objects cost little more than one. It goes fastest when the objects were clicked on the same frame. SAM
 keeps only the last 16 frames, so memory does not grow with the length of the clip. `SAM_TRACK_FROM_MASKS=false` goes back to
 SAM's own session tracking (at most 16 objects, all lost when the session ends).
+
+**Marking during a run (v12):** keep clicking on the clip while Propagate works on it: new objects, corrections, undo, start and
+end, drawing, deleting. A click waits for the frame SAM is on. The run then tracks what you touched again from there. Find all
+and closing number gaps need a stop first. This needs `SAM_TRACK_FROM_MASKS` on and `SAM_GPU_POOL=false`, the kit's defaults.
+
+**Queue (v12):** during a run, **Queue** (or `Shift+G` for the selected object) lines up more runs, also for another clip once you
+open it. They run one after the other while the page stays open. Stop empties the queue.
+
+**What is in memory (v12):** the SAM button at the top right names the clip SAM has loaded, also while another one is open, and that
+clip is marked **in SAM** in the list. Click the button for the model, the frames tracking looks back on (also the purple line under
+the frame numbers), pictures kept for viewing, GPU and RAM. SAM holds one clip at a time and stays loaded until **Release SAM**, which
+also unloads the model and so frees the GPU for other programs. The next click or run loads it again.
+
+**Speed and memory (v12):** while Propagate runs, the bar shows frames per second, GPU memory and RAM. The terminal prints the
+same twice a minute, and `vsl/performance.csv` in the data folder gets a line every 5 s (once a minute when idle). Each line is on
+disk before the next, so the last ones survive a crash. To read it:
+```bash
+bash scripts/performance.sh            # every run with fps and highest memory use, and the last measurements before each crash
+bash scripts/performance.sh --watch    # live
+```
+RAM is that of the pod, from its cgroup, without what the kernel can give back (file cache); `labeler` is the labeler's own
+share. GPU memory is what `nvidia-smi` reports, other programs included. `save%` is the share of time spent writing masks.
+
+**High memory:** the page shows a warning from 85% of the pod's RAM limit, or 90% of the GPU. At 92% (GPU 97%) Propagate stops by
+itself, before the pod is killed; all finished frames are saved and the next run continues from there. Memory that SAM holds but
+can reuse does not count. `LABEL_UI_RAM_STOP` and `LABEL_UI_GPU_STOP` change the percentages, 0 turns one off. Without a RAM limit
+on the pod there is no RAM warning.
+
+To compare settings, run the same objects and range with **Redo** and compare the lines.
 
 **As a Run:ai training job (full GPU, no VS Code):** stop the labeler in the workspace, then submit a job with the same image
 and volumes and this command (`<kit>` as an absolute path):

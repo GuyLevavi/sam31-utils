@@ -13,8 +13,8 @@ import { requestError, say } from "../utils/say";
 import { useAnnotationStore } from "./annotationStore";
 import { setObjectClass } from "./classStore";
 import { useProjectStore } from "./projectStore";
-import { isRunning, usePropagationStore } from "./propagationStore";
-import { countFrames, hasFrame, loadTracks, useTrackStore } from "./trackStore";
+import { changeBlocked, joinRun, unqueueObject, usePropagationStore } from "./propagationStore";
+import { countFrames, inRanges, loadTracks, useTrackStore } from "./trackStore";
 
 type PointSets = Record<number, Record<number, PointPrompt[]>>;  // object -> frame -> points
 interface Job { objectId: number; frameIndex: number; scope?: string }
@@ -48,19 +48,21 @@ useTrackStore.subscribe((state) => {
 export function addClick(target: "current" | "new", point: PointPrompt) {
   const project = useProjectStore.getState().project;
   if (!project) return;
-  if (isRunning()) { say("Propagation is running. Stop it first (G); nothing done so far is lost."); return; }
+  const blocked = changeBlocked(true);
+  if (blocked) { say(blocked); return; }
   const frameIndex = useAnnotationStore.getState().frameIndex;
   let objectId = target === "current" ? useProjectStore.getState().selectedObjectId : undefined;
   if (objectId === undefined) {
-    if (point.label !== 1) { say("Select an object first: a negative point cuts away from its mask."); return; }
+    if (point.label !== 1) { say("Select an object first: right click cuts away from its mask."); return; }
     objectId = addTemporaryObject(frameIndex);
   }
   const existing = useClickStore.getState().points[objectId]?.[frameIndex] ?? [];
-  if (point.label !== 1 && !existing.length && !hasFrame(useTrackStore.getState().tracks[objectId]?.masks, frameIndex)) {
-    say("This object has no mask on this frame to cut from. Click on it (positive point) first.");
+  if (point.label !== 1 && !existing.length && !inRanges(useTrackStore.getState().tracks[objectId]?.masks, frameIndex)) {
+    say("This object has no mask on this frame to cut from. Left click on it first.");
     return;
   }
-  usePropagationStore.setState({ message: "" });
+  if (!usePropagationStore.getState().run) usePropagationStore.setState({ message: "" });
+  if (inRanges(useTrackStore.getState().tracks[objectId]?.absent, frameIndex)) say(`#${objectId} is back in the picture from frame ${frameIndex}. Ctrl+Z undoes it.`);
   setPoints(objectId, frameIndex, [...existing, point]);
   history.push({ objectId, frameIndex });
   enqueue({ objectId, frameIndex });
@@ -69,13 +71,15 @@ export function addClick(target: "current" | "new", point: PointPrompt) {
 /** A click on a point removes it; if the object is not tracked now, it means "track this again" instead. */
 export function clickPoint(objectId: number, frameIndex: number, index: number) {
   if (objectId > 0 && !useAnnotationStore.getState().sessionObjectIds.includes(objectId)) {
-    if (isRunning()) { say("Propagation is running. Stop it first (G)."); return; }
+    const blocked = changeBlocked(true);
+    if (blocked) { say(blocked); return; }
     enqueue({ objectId, frameIndex });
   } else removeClick(objectId, frameIndex, index);
 }
 
 function removeClick(objectId: number, frameIndex: number, index: number) {
-  if (isRunning()) { say("Propagation is running. Stop it first (G)."); return; }
+  const blocked = changeBlocked(true);
+  if (blocked) { say(blocked); return; }
   const points = useClickStore.getState().points[objectId]?.[frameIndex];
   if (!points?.[index]) return;
   setPoints(objectId, frameIndex, points.filter((_, item) => item !== index));
@@ -175,6 +179,7 @@ async function segment(projectId: string, videoId: string | undefined, job: Job,
   confirmed = withPoints(confirmed, objectId, job.frameIndex, points);
   const store = useAnnotationStore.getState();
   store.addSessionObjectIds([objectId]);
+  joinRun(objectId);
   invalidateFrameAnnotations(projectId, job.frameIndex, videoId);
   store.refreshOverlay();
 }
@@ -198,7 +203,7 @@ async function clearFrame(projectId: string, videoId: string | undefined, job: J
       await segmentFrame(projectId, { session_id: sessionId, frame_index: Number(frame), object_id: job.objectId, points, retrack: true }, videoId);
       useAnnotationStore.getState().addSessionObjectIds([job.objectId]);
     }
-    say(others.length || left.tracked ? "Click removed. Propagate (G) if this frame needs filling again." : `Click removed. Object #${job.objectId} is no longer tracked; click on it to track it again.`);
+    say(others.length || left.tracked ? usePropagationStore.getState().run ? "Click removed. Propagate fills the frame again." : "Click removed. Propagate (G) if this frame needs filling again." : `Click removed. Object #${job.objectId} is no longer tracked; click on it to track it again.`);
   }
   if (isCurrentProject(projectId, videoId)) {
     invalidateVideoAnnotations(projectId, videoId);
@@ -224,6 +229,14 @@ function adopt(temporary: number, objectId: number) {
   });
 }
 
+/** The objects got other numbers. */
+export function moveClicks(now: (objectId: number) => number) {
+  const move = (sets: PointSets): PointSets => Object.fromEntries(Object.entries(sets).map(([id, frames]) => [now(Number(id)), frames]));
+  confirmed = move(confirmed);
+  history = history.map(job => ({ ...job, objectId: now(job.objectId) }));
+  useClickStore.setState((state) => ({ points: move(state.points) }));
+}
+
 function upsertObject(object: TrackedObject, replaces: number) {
   useProjectStore.setState((state) => ({
     objects: state.objects.some(item => item.objectId === replaces) ? state.objects.map(item => item.objectId === replaces ? object : item)
@@ -233,6 +246,8 @@ function upsertObject(object: TrackedObject, replaces: number) {
 }
 
 function dropObject(objectId: number) {
+  const project = useProjectStore.getState().project;
+  if (project) unqueueObject(project.projectId, project.activeVideoId, objectId);
   useProjectStore.setState((state) => {
     const objects = state.objects.filter(item => item.objectId !== objectId);
     return { objects, selectedObjectId: state.selectedObjectId === objectId ? objects[objects.length - 1]?.objectId : state.selectedObjectId };

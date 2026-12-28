@@ -4,6 +4,7 @@ import { FolderOpen, FolderPlus, HardDrive, Search, Sparkles, Trash2 } from "luc
 import { activateVideo, createProject, getProject, getVideoStats, importFromPod, importPipelineRun, listProjects, removeVideo, setVideoSplit, setVideoStatus, type LabelStatus, type Split, type ProjectSummary, type VideoStats } from "../api/project";
 import PodBrowser from "./PodBrowser";
 import HelpTip from "./HelpTip";
+import { useMemoryStore } from "../store/memoryStore";
 import { useProjectStore } from "../store/projectStore";
 import { useAnnotationStore } from "../store/annotationStore";
 import type { ProjectInfo } from "../types/project";
@@ -103,6 +104,7 @@ export default function ProjectPanel() {
     setCreateMessage(`Imported ${result.annotations} pseudo-labels on ${result.frames} frames (${Object.keys(result.objects).length} objects)`);
   }
 
+  const loadedClips = useMemoryStore((state) => state.memory?.clips);
   const filteredVideos = useMemo(() => {
     const videos = project?.videos ?? [];
     const indexedVideos = videos.map((video, index) => ({ video, index }));
@@ -204,16 +206,7 @@ export default function ProjectPanel() {
 
   return (
     <section className="panel">
-      <div className="panel-title">Project<HelpTip title="Projects and videos">
-        <ul>
-          <li><b>Status</b>: <i>To do</i> (no labels) and <i>In progress</i> (some frames labelled) are set automatically. <i>Done</i> is yours to set from the dropdown; <i>Auto</i> goes back to automatic.</li>
-          <li><b>train / val</b> decides where a Done clip goes in the YOLO export.</li>
-          <li><b>Add from pod</b> uses files already on the pod; nothing is uploaded. With torchcodec a video is only scanned (a second or two) and its frames are decoded when you look at them, so <b>keep the source file where it is</b> while labelling. Without torchcodec the clip is converted to JPEG frames in the background (the Add dialog says which).</li>
-          <li>The first view of a far-away frame can take up to a second or two (the decoder starts from the previous keyframe); stepping and playback are read ahead.</li>
-          <li><b>Removing a clip</b> moves its masks, labels and exports into the project's <code>removed_videos</code> folder (recoverable by hand) and deletes any JPEG frames made for it. The original video file is never touched.</li>
-          <li>The last project you opened reopens after a page reload. <b>Projects</b> lists all of them with how many videos are done.</li>
-        </ul>
-      </HelpTip></div>
+      <div className="panel-title">Project<HelpTip topic="export" title="videos and export" /></div>
       <div className="current-project" style={{ display: "grid", gap: 2 }}>
         <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={project?.name}>{project ? project.name : "No project open"}</strong>
         {project && <span style={{ color: "#64748b", fontSize: 12 }}>{project.videos.length} video{project.videos.length === 1 ? "" : "s"}{Object.keys(stats).length ? ` · ${Object.values(stats).filter(item => item.label_status === "done").length} done` : ""}</span>}
@@ -330,6 +323,7 @@ export default function ProjectPanel() {
                   <span className="video-name-row">
                     <span className="video-index">#{index + 1}</span>
                     <span className="video-name">{video.name}</span>
+                    {loadedClips?.some(clip => clip.project_id === project.projectId && clip.video_id === video.videoId) && <span className="video-in-sam" title="SAM has this clip in memory">in SAM</span>}
                   </span>
                   <span className="video-path">{video.relativePath ?? video.videoId}</span>
                   {(!video.importState || video.importState === "ready") && <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps · {video.width}×{video.height}</span>}

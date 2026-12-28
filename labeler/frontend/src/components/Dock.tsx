@@ -4,17 +4,21 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useProjectStore } from "../store/projectStore";
+import { useObjectWork, usePropagationStore, type ObjectWork } from "../store/propagationStore";
+import { closeNumberGaps } from "../store/renumberStore";
 import { pendingStart, toggleSkip, useSkipStore } from "../store/skipStore";
 import { inRanges, loadTracks, useTrackStore } from "../store/trackStore";
 import HelpTip from "./HelpTip";
 import ObjectRow from "./ObjectRow";
 import PropagateBar from "./PropagateBar";
-import Playback from "./Playback";
+import Playback, { loadFrame } from "./Playback";
 
 export interface TimeView { start: number; end: number }  // visible frames, inclusive
 
 const LABEL_WIDTH = 320;
 const MIN_HEIGHT = 96;
+export const ROW_HEIGHT = 22;
+const IDLE: ObjectWork = { state: "idle", ranges: [] };
 
 export default function Dock() {
   const { project, objects, selectedObjectId, setSelectedObjectId } = useProjectStore();
@@ -25,11 +29,14 @@ export default function Dock() {
   const tracks = useTrackStore((state) => state.tracks);
   const skip = useTrackStore((state) => state.skip);
   const skipStart = useSkipStore(pendingStart);
+  const work = useObjectWork();
+  const next = usePropagationStore((state) => state.next);
   const last = Math.max(0, (project?.frameCount ?? 1) - 1);
   const [view, setView] = useState<TimeView>({ start: 0, end: last });
   const [height, setHeight] = useState(() => { try { return Number(localStorage.getItem("dockHeight")) || 230; } catch { return 230; } });
   const [laneWidth, setLaneWidth] = useState(0);
   const [scrubFrame, setScrubFrame] = useState<number>();
+  const [below, setBelow] = useState(0);  // object rows hidden under the lower edge
   const body = useRef<HTMLDivElement>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -40,10 +47,16 @@ export default function Dock() {
   useLayoutEffect(() => {
     if (!body.current) return;
     const element = body.current;
-    const observer = new ResizeObserver(() => setLaneWidth(Math.max(0, element.clientWidth - LABEL_WIDTH)));
+    const observer = new ResizeObserver(() => { setLaneWidth(Math.max(0, element.clientWidth - LABEL_WIDTH)); countBelow(); });
     observer.observe(element);
     return () => observer.disconnect();
   }, [Boolean(project?.frameCount)]);
+  useLayoutEffect(countBelow, [objects.length]);
+
+  function countBelow() {
+    const element = body.current;
+    if (element) setBelow(Math.max(0, Math.ceil((element.scrollHeight - element.clientHeight - element.scrollTop - 4) / ROW_HEIGHT)));
+  }
 
   // keep the current frame in view when the timeline is zoomed in
   useEffect(() => {
@@ -83,6 +96,8 @@ export default function Dock() {
   const tracked = useMemo(() => new Set(sessionId ? sessionObjectIds : []), [sessionId, sessionObjectIds]);
   if (!project || project.frameCount === 0) return null;
 
+  const gaps = objects.every(object => object.objectId > 0) && objects.some(object => object.objectId > objects.length);
+
   function resize(event: ReactPointerEvent) {
     event.preventDefault();
     const from = event.clientY;
@@ -110,22 +125,33 @@ export default function Dock() {
     const store = useAnnotationStore.getState();
     store.setPlaying(false);
     store.setFrameIndex(frameAt(event.clientX, left));
-    // Seeking far costs a decode, so the frame loads only once the mouse pauses or is let go.
     let frame = frameAt(event.clientX, left);
-    let timer: number | undefined;
+    let loading = false;
+    let held = true;
     const show = () => { if (frame !== useAnnotationStore.getState().frameIndex) store.setFrameIndex(frame); };
+    // The picture and its masks follow the mouse together. Seeking far costs a decode, so one frame loads at a time and
+    // the next one is wherever the mouse is by then.
+    const follow = async () => {
+      if (loading) return;
+      loading = true;
+      while (held && frame !== useAnnotationStore.getState().frameIndex) {
+        const target = frame;
+        await loadFrame(project!.projectId, target, project!.activeVideoId);
+        if (held) store.setFrameIndex(target);
+      }
+      loading = false;
+    };
     const move = (next: PointerEvent) => {
       frame = frameAt(next.clientX, left);
       if (!useAnnotationStore.getState().scrubbing) store.setScrubbing(true);
       setScrubFrame(frame);
-      window.clearTimeout(timer);
-      timer = window.setTimeout(show, 120);
+      void follow();
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
-      window.clearTimeout(timer);
+      held = false;
       show();
       setScrubFrame(undefined);
       store.setScrubbing(false);
@@ -151,37 +177,29 @@ export default function Dock() {
         </button>
         <PropagateBar />
       </div>
-      <div className="dock-body" ref={body}>
+      <div className="dock-body" ref={body} onScroll={countBelow}>
         <div className="dock-head">
           <div className="dock-head-label">
             Objects <span className="dock-count">{objects.length}</span>
-            <HelpTip title="Objects and their timelines">
-              <ul>
-                <li><b>Solid</b>: the object has a mask. <b>Striped</b>: the mask is out of date because you clicked on an earlier frame since; Propagate redoes it. <b>Thin grey line</b>: SAM looked and did not find it. <b>Blank</b>: not done yet. <b>Diamond</b>: a frame you clicked on or drew.</li>
-                <li>Click a row to select the object and jump to that frame; drag to scrub.</li>
-                <li><b>Ctrl+wheel</b> zooms the timeline, <b>Shift+wheel</b> moves it. Drag the top edge for more rows.</li>
-                <li>A green dot means Propagate includes the object. Every object with masks has one, also after a break or a restart. There is no limit of 16 objects.</li>
-                <li>Unlink leaves an object out of Propagate but keeps its masks; click on it in the video to include it again. The bin deletes it with all its masks.</li>
-                <li>The class applies to all frames of the object. SAM ignores it. <b>Shift+1</b> … sets it for the selected object.</li>
-                <li><b>Lost at an RGB/IR switch</b> (thin grey line): keep the object selected, go to the first frame where you see it again, click it and propagate. It keeps its number, starts afresh from that click, and frames missed just before the click are filled in backwards.</li>
-                <li><b>Red hatching</b>: skipped frames (<b>X</b>). They keep their masks but are left out of the YOLO export.</li>
-              </ul>
-            </HelpTip>
+            {below > 0 && <button className="dock-more" title="Scroll down to them. Drag the top edge of this bar to see more rows at once." onClick={() => body.current?.scrollBy({ top: body.current.clientHeight - 2 * ROW_HEIGHT, behavior: "smooth" })}>{below} more ↓</button>}
+            {gaps && <button className="dock-reset" title="Deleting objects left gaps in the numbers. Move the higher numbers down; masks, classes and clicks stay with their object." onClick={() => void closeNumberGaps()}>Renumber 1–{objects.length}</button>}
+            <HelpTip topic="timeline" title="objects bar" />
             {zoomed && <button className="dock-reset" title="Show the whole clip" onClick={() => setView({ start: 0, end: last })}>{view.start}–{view.end} ✕</button>}
           </div>
           <Ruler view={view} width={laneWidth} onScrub={scrub} frameIndex={shown} last={last} />
         </div>
         {objects.length === 0 && <div className="dock-empty">No objects yet. Click on something in the video.</div>}
         {objects.map((object, index) => (
-          <ObjectRow key={object.objectId} object={object} index={index} selected={object.objectId === selectedObjectId} tracked={tracked.has(object.objectId)}
+          <ObjectRow key={object.objectId} object={object} index={index} selected={object.objectId === selectedObjectId} tracked={tracked.has(object.objectId)} due={!next || next.object_ids.includes(object.objectId)}
+            work={work && (work[object.objectId] ?? IDLE)}
             track={tracks[object.objectId]} view={view} width={laneWidth} frameCount={project.frameCount} onScrub={scrub} frameAt={frameAt} />
         ))}
         {[...skip, ...(skipStart !== undefined ? [[Math.min(skipStart, shown), Math.max(skipStart, shown)] as const] : [])].map(([from, to]) => {
           const left = Math.max(0, ((from - view.start) / span) * laneWidth);
           const right = Math.min(laneWidth, ((to + 1 - view.start) / span) * laneWidth);
-          return right > left && <div key={`${from}-${to}`} className="dock-skip" style={{ left: LABEL_WIDTH + left, width: right - left, height: 24 + Math.max(1, objects.length) * 26 }} />;
+          return right > left && <div key={`${from}-${to}`} className="dock-skip" style={{ left: LABEL_WIDTH + left, width: right - left, height: 24 + Math.max(1, objects.length) * ROW_HEIGHT }} />;
         })}
-        {playhead >= 0 && playhead <= laneWidth && <div className="dock-playhead" style={{ left: LABEL_WIDTH + playhead, height: 24 + Math.max(1, objects.length) * 26 }}>{scrubFrame !== undefined && <span>{scrubFrame}</span>}</div>}
+        {playhead >= 0 && playhead <= laneWidth && <div className="dock-playhead" style={{ left: LABEL_WIDTH + playhead, height: 24 + Math.max(1, objects.length) * ROW_HEIGHT }}>{scrubFrame !== undefined && <span>{scrubFrame}</span>}</div>}
       </div>
     </footer>
   );
@@ -192,9 +210,14 @@ function Ruler({ view, width, onScrub, frameIndex, last }: { view: TimeView; wid
   const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000].find(value => (value / span) * width >= 56) ?? 20000;
   const ticks: number[] = [];
   for (let frame = Math.ceil(view.start / step) * step; frame <= view.end; frame += step) ticks.push(frame);
+  const project = useProjectStore((state) => state.project);
+  const { run, held } = usePropagationStore();
+  const kept = run && project && run.projectId === project.projectId && run.videoId === project.activeVideoId ? held : [];
+  const at = (frame: number) => ((frame - view.start) / span) * width;
   return (
     <div className="dock-ruler" role="slider" aria-label="Frame" aria-valuemin={0} aria-valuemax={last} aria-valuenow={frameIndex} onPointerDown={onScrub}>
       {ticks.map(frame => <span key={frame} style={{ left: ((frame - view.start + 0.5) / span) * width }}>{frame}</span>)}
+      {kept.map(([from, to]) => <i key={from} className="held-frames" title="Frames SAM keeps in memory now" style={{ left: at(from), width: Math.max(2, at(to + 1) - at(from)) }} />)}
     </div>
   );
 }

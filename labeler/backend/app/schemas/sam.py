@@ -27,4 +27,5 @@ class PropagateRequest(BaseModel):
     end_frame: int
     direction: Literal["forward", "backward", "bidirectional"] = "bidirectional"
     mode: Literal["auto", "multiplex", "per_object"] = "auto"
+    others: list[int] = []  # label_ui_kit: not tracked now; say which of them still miss something
     redo: bool = False  # label_ui_kit: also re-track frames that already have a mask

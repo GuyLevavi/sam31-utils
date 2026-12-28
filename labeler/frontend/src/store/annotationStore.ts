@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { BoxPrompt } from "../types/annotation";
 
-export type ToolMode = "point" | "negative" | "box" | "view" | "manual-bbox" | "manual-polygon";
+export type ToolMode = "point" | "box" | "view" | "manual-bbox" | "manual-polygon";
 type FramePromptState = { box?: BoxPrompt; textPrompt: string };
 
 interface AnnotationState {
@@ -18,6 +18,7 @@ interface AnnotationState {
   annotatedFrames: number[];
   zoom: number;
   fit: boolean;
+  tags: boolean;  // numbers of all objects on the picture
   playing: boolean;
   scrubbing: boolean;
   setFrameIndex: (frameIndex: number) => void;
@@ -35,6 +36,7 @@ interface AnnotationState {
   setPlaying: (playing: boolean) => void;
   setScrubbing: (scrubbing: boolean) => void;
   togglePlaying: () => void;
+  toggleTags: () => void;
   clearPrompts: () => void;
   setTextPrompt: (textPrompt: string) => void;
   refreshOverlay: () => void;
@@ -53,6 +55,7 @@ export const useAnnotationStore = create<AnnotationState>((set) => ({
   annotatedFrames: [],
   zoom: 1,
   fit: true,
+  tags: readTags(),
   playing: false,
   scrubbing: false,
   setFrameIndex: (frameIndex) => set((state) => {
@@ -80,6 +83,10 @@ export const useAnnotationStore = create<AnnotationState>((set) => ({
   setPlaying: (playing) => set({ playing }),
   setScrubbing: (scrubbing) => set({ scrubbing }),
   togglePlaying: () => set((state) => ({ playing: !state.playing })),
+  toggleTags: () => set((state) => {
+    try { localStorage.setItem("objectTags", state.tags ? "0" : "1"); } catch { /* private mode */ }
+    return { tags: !state.tags };
+  }),
   clearPrompts: () => set((state) => ({ box: undefined, textPrompt: "", promptsByFrame: setFramePrompt(state.promptsByFrame, state.frameIndex, { textPrompt: "" }) })),
   setTextPrompt: (textPrompt) => set((state) => ({
     textPrompt,
@@ -88,6 +95,10 @@ export const useAnnotationStore = create<AnnotationState>((set) => ({
   refreshOverlay: () => set((state) => ({ overlayVersion: state.overlayVersion + 1 })),
   setAnnotatedFrames: (frames) => set({ annotatedFrames: frames })
 }));
+
+function readTags(): boolean {
+  try { return localStorage.getItem("objectTags") !== "0"; } catch { return true; }
+}
 
 function setFramePrompt(promptsByFrame: Record<number, FramePromptState>, frameIndex: number, prompt: FramePromptState) {
   const next = { ...promptsByFrame };
