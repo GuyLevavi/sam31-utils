@@ -1,58 +1,99 @@
 # sam31-utils
 
-SAM 3.1 on aerial / IR / RGB out-of-distribution video, on an offline GPU pod with no root and only a narrow tunnel to
-the annotator's PC (built for Run:ai; works on any Linux box). Three parts share one SAM 3.1 venv:
+Label objects in long drone and surveillance video (RGB and infrared) with SAM 3.1: click an object, press `G`, and it is
+tracked through the clip. Around the labeler are batch tools for pseudo-labels, evaluation, and training a small YOLO detector
+on the result.
 
-- **Pipeline** (`pipeline/`): long-video SAM 3.1 runner with shot/modality splitting and multi-text, mask cleanup,
-  PE-Core search, YOLO export, evaluation against human labels, and teacher fine-tune prep. Plus `pipeline/envkit/`,
-  the offline SAM 3.1 runtime kit.
-- **Labeler** (`labeler/` + `kit/`): a web labeler (fork of [VideoSegLabeling](https://github.com/Alioth5670/VideoSegLabeling),
-  Apache-2.0) running next to the pod's SAM 3.1. The browser only sends prompts and shows frames; videos stay on the pod.
-  It imports pipeline runs as pseudo-labels for review, and its exports feed the evaluation and fine-tuning tools.
-  Fallback: X-AnyLabeling on KasmVNC.
-- **Plan** (`docs/`): the end-to-end walk-through [`docs/PIPELINE.md`](docs/PIPELINE.md) (label → pseudo-label → review →
-  evaluate → fine-tune → distill), the [research plan](docs/RESEARCH_PLAN_sam31_ir_pseudolabels.md), the
-  [survey summary and license flags](docs/ADAPTATION.md), and long-video / pod notes.
+![Three parked cars clicked one after the other, then propagated through the clip](.github/images/click-propagate.gif)
 
-## Layout
+*The quickstart below, recorded with the stand-in for SAM. It paints a disc where you click and repeats it on every frame, which is
+why only parked cars are clicked here. With SAM 3.1 the mask follows the object's outline and movement.*
+
+## Quickstart (no GPU, no SAM)
+
+You need Linux, macOS or WSL, and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+```bash
+git clone https://github.com/GuyLevavi/sam31-utils
+cd sam31-utils/labeler
+uv run demo.py
+```
+
+It builds the page, draws a short clip, and prints an address and a login. Open the **demo** project, click a parked car,
+Shift+click another one, press `G`. `?` opens the help. Labels are deleted when you stop it; `--data ~/labels` keeps them, and
+`--videos ~/clips` offers your own videos under **Add from pod**.
+
+## With SAM 3.1
+
+You need an NVIDIA GPU with CUDA, Linux and Python 3.12, and the `sam3.1_multiplex.pt` checkpoint from
+[facebook/sam3.1](https://huggingface.co/facebook/sam3.1), where you accept Meta's SAM License.
+
+- **Machine with internet:** in `labeler/`, after the quickstart has built the page. These are the versions the offline kit uses,
+  but this short route has **not been tried yet**:
+  ```bash
+  uv venv --python 3.12 ~/sam_env
+  uv pip install --python ~/sam_env torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
+  uv pip install --python ~/sam_env "sam3 @ git+https://github.com/facebookresearch/sam3@31cb7e6" torchcodec==0.11.1 \
+      einops scipy psutil scikit-image matplotlib pandas pycocotools "opencv-python-headless<4.12" pillow \
+      fastapi==0.168.1 starlette==1.10.0 uvicorn==0.57.0 pydantic==2.14.4 python-multipart==0.0.34
+  cd backend
+  SAM_BACKEND=sam3_multiplex_video SAM_GPU_POOL=false SAM31_CHECKPOINT_PATH=/path/to/sam3.1_multiplex.pt \
+      PROJECTS_DIR=~/labels ~/sam_env/bin/python -m uvicorn app.main:app --port 8010
+  ```
+- **Offline pod without root** (what this was built for): [`kit/README_POD.md`](kit/README_POD.md), the one guide from install to export.
+
+If the page says **mock** in the top bar, SAM did not load; `/api/health` gives the reason once you are signed in.
+
+## What is proven and what is not
+
+State of December 2026. "Pod" is one offline H100 machine used by the author. No speed, memory or accuracy numbers from it have been
+recorded, so nothing here is a benchmark.
+
+| part | on the pod's GPU | otherwise tested | open |
+|---|---|---|---|
+| SAM 3.1 runtime kit | runs | clean offline install on a PC | cannot be rebuilt from this repo alone, see [`BUILD.md`](pipeline/envkit/BUILD.md) |
+| Labeler up to v11: click, propagate, correct | in use on real clips | browser tests with the stand-in | speed, memory on long clips, several annotators at once |
+| Labeler v12: marking during a run, queue, renumbering, memory guard | not yet | browser tests with the stand-in; 4 frames with real SAM 3.1 code and fine-tuned weights on a CPU | everything on a GPU |
+| Batch runner `sam31_video.py` | has run | plumbing on a CPU with random weights | quality and speed |
+| Several text classes in one session (`sam31_multitext.py`) | no record | CPU, random weights | quality and speed with real weights |
+| RGB / infrared shot splitting | no | made-up clip: finds RGB and grayscale IR, **misses color-palette IR** | thresholds for real footage |
+| Evaluation, SAM fine-tune preparation, checkpoint merge | no | CPU tests, also against the real sam3 code with random weights | a real training run, and whether it helps |
+| YOLO training and studies (`finetune/`) | no record | made-up data | results on real labels |
+| Distilling SAM 3.1 into a small detector | no | no | the whole experiment, see the [research plan](docs/RESEARCH_PLAN_sam31_ir_pseudolabels.md) |
+
+The labeler relies on internal parts of `sam3` at commit 31cb7e6. Other versions may not work.
+
+**Not for:** comparing trained YOLO models across many videos. This repo makes the labels; for browsing predictions use a tool like
+[FiftyOne](https://github.com/voxel51/fiftyone). The labeler is also made for a trusted network, not the open internet.
+
+## What the labeler does
+
+- **Click first.** Left click adds to the object, right click cuts away, Shift+click starts a new one. Text or a box finds every match.
+- **Propagate only what is missing.** Forward, backward or both; stop and continue at any time, and correct any frame.
+- **One timeline row per object:** what is tracked, what a later click made out of date, and the frames you clicked on.
+- **No 16-object limit.** Tracking starts from the saved masks instead of SAM's session (`sam_tracker.py`).
+- **Lost objects** keep their number: click them where they reappear, and the gap is filled backwards.
+- **Videos stay on the server.** The browser gets frames and masks, which keeps it usable over a slow tunnel ([measurements](kit/BENCH.md)).
+- **Exports:** YOLO dataset with train/val per clip, COCO video, mask PNGs. It also imports pseudo-labels from the batch runner to correct.
+
+## Where things are
 
 | path | what |
 |---|---|
-| `pipeline/` | batch tools around SAM 3.1 (see `pipeline/README.md`); `pipeline/tests/` CPU tests |
-| `pipeline/envkit/` | the offline SAM 3.1 runtime kit: `build_kit.sh`, uv pyprojects (build/offline/Artifactory), `check_env.py`, transfer + troubleshooting docs |
-| `finetune/` | fine-tune YOLO on a labeler export, with label-count and model-size studies in MLflow (see `finetune/README.md`) |
-| `docs/` | `PIPELINE.md` (start here), research plan, survey summary, long-video notes, pod troubleshooting, the labeler agent brief |
-| `labeler/` | the patched web labeler source: `backend/` (FastAPI) and `frontend/` (React/Vite). See `labeler/UPSTREAM.txt` |
-| `kit/` | the offline kit: install/start/stop/smoke-test scripts, env files (fish + sh), docs, `pyproject.toml` + `uv.lock` |
-| `kit/build/` | how the kit is built: upstream patch + translation scripts, `.patch` files vs upstream, shard tools, deb resolver |
-| `kit/bench/` | `linkemu.py`, a bandwidth/RTT link emulator used for the tunnel benchmarks (`kit/BENCH.md`) |
-| `tools/` | `assemble_kit.sh` (repo → labeler kit), `make_delta.sh` (one-file labeler update), `assemble_pipeline.sh` (repo → pipeline transfer) |
+| [`kit/README_POD.md`](kit/README_POD.md) | **the pod guide:** install, start, label, export |
+| [`docs/PIPELINE.md`](docs/PIPELINE.md) | **the pipeline guide:** label, pseudo-label, review, evaluate, fine-tune, distill |
+| `labeler/` | web labeler: `backend/` (FastAPI), `frontend/` (React), `demo.py`. Fork of VideoSegLabeling, changes in `UPSTREAM.txt` |
+| `pipeline/` | batch tools around SAM 3.1 ([script reference](pipeline/README.md)) |
+| `pipeline/envkit/` | builds the offline SAM 3.1 runtime ([`BUILD.md`](pipeline/envkit/BUILD.md)) |
+| `finetune/` | YOLO training on a labeler export ([README](finetune/README.md)) |
+| `kit/` | offline labeler kit: scripts, [troubleshooting](kit/TROUBLESHOOTING.md), [why this design](kit/DECISION.md) |
+| `docs/` | also: [research plan](docs/RESEARCH_PLAN_sam31_ir_pseudolabels.md), [survey and license flags](docs/ADAPTATION.md), [SAM 3.1 on long video](docs/sam31_long_video_notes.md) |
+| `tools/` | pack the kits for transfer |
 
-## Use on the pod
-
-Read [`kit/README_POD.md`](kit/README_POD.md): install once, `bash scripts/start_primary.sh`, open the page through a
-port-forward or a Run:ai tool, **Add from pod**, prompt, Propagate, Export. Problems: [`kit/TROUBLESHOOTING.md`](kit/TROUBLESHOOTING.md).
-Why this design: [`kit/DECISION.md`](kit/DECISION.md), measurements: [`kit/BENCH.md`](kit/BENCH.md).
-
-Labeler highlights:
-
-- **Add from pod.** Videos and frame folders on the pod filesystem are decoded in the background; nothing is uploaded.
-- **Click-first.** Left click adds to the current object, right click makes a new one, Shift+click cuts away, the wheel switches objects. Text or a box finds every instance.
-- **Propagation.** Forward, backward or both. Only missing or out-of-date frames are tracked; stop and continue at any time.
-- **Timeline per object.** Shows what is tracked, what a later click made out of date, and the frames you clicked on.
-- **Lost objects.** Click an object again after a modality switch: same ID, fresh tracker, and the gap is filled backwards.
-- **YOLO dataset.** Every clip marked Done in one export, with train/val per clip, a fixed class list and skipped ranges.
-- **Export.** COCO-video, mask PNGs or project JSON, saved on the pod and downloadable.
-- **Video status.** To do / In progress / Done per clip, labelled-frame counts, progress per project.
-- **Keyboard shortcuts.** Press `?` in the app.
-- **Import pseudo-labels.** Load a `pipeline/sam31_video.py` run into the open video: each track becomes an object named
-  by its class (`source = sam31_pseudo`) to correct. Exports carry each object's class.
-- **SAM 3.1 multiplex fix.** Without it, masks on frames the tracker had not cached yet were dropped (`labeler/backend/app/services/sam_state.py`).
-
-## Build a transfer (online PC)
+<details><summary>Packing a transfer for an offline pod (PC with internet)</summary>
 
 ```bash
-# SAM 3.1 runtime (once): see pipeline/envkit/AGENT_INSTRUCTIONS.md
+# SAM 3.1 runtime (once): see pipeline/envkit/BUILD.md
 OLD_KIT=... FA3_WHL=... bash pipeline/envkit/build_kit.sh
 # pipeline code (+ PE-Core wheels/weights when they change)
 WHEELS=/path/to/pe_wheels WEIGHTS=/path/to/pe_weights bash tools/assemble_pipeline.sh out/sam31_pipeline
@@ -62,20 +103,22 @@ bash out/label_ui_kit/build/make_shards.sh out/label_ui_kit out/shards 50       
 bash tools/make_delta.sh out/label_ui_kit out/apply_delta.sh v5 <earlier kit dirs>   # small update transfer
 ```
 
-The Python wheelhouses, PE-Core weights and the KasmVNC prefix are binaries and are not in git; `kit/build/BUILD.md`
-and `pipeline/envkit/` show how to produce them. The SAM 3.1 checkpoint is not part of this repo; the labeler kit uses
-the SAM 3.1 venv built by `pipeline/envkit` and never modifies it.
+The wheelhouses, PE-Core weights and the KasmVNC prefix are binaries and not in git; `kit/build/BUILD.md` and
+`pipeline/envkit/BUILD.md` say how to make them.
+</details>
 
 ## Tests (CPU)
 
 ```bash
-cd labeler/backend && python -m pytest -q tests/test_run_import.py      # pseudo-label import + export class
-python -m pytest -q pipeline/tests/test_adapt_tools.py                  # eval, fine-tune prep, checkpoint merge
+(cd labeler/backend && uv run --group dev python -m pytest -q tests/test_run_import.py)
+uv run --no-project --with pytest,numpy,opencv-python-headless,torch python -m pytest -q pipeline/tests/test_adapt_tools.py   # needs ffmpeg
 ```
 
 ## Licenses
 
-`labeler/` is Apache-2.0 (upstream `LICENSE` and `THIRD_PARTY_NOTICES.md` kept). Third-party components of the kit and
-their licenses are listed in [`kit/LICENSES.md`](kit/LICENSES.md); non-commercial components are excluded.
-SAM 3 / 3.1 (SAM License: no military/ITAR end use), Ultralytics YOLO (AGPL-3.0) and the dataset licenses are
-discussed in [`docs/ADAPTATION.md`](docs/ADAPTATION.md).
+[Apache-2.0](LICENSE), with one exception: `pipeline/sam31_multitext.py` contains functions adapted from Meta's SAM 3, which stay under
+the [SAM License](LICENSES/SAM_LICENSE.txt). `labeler/` is a modified copy of
+[VideoSegLabeling](https://github.com/Alioth5670/VideoSegLabeling), also Apache-2.0. See [`NOTICE`](NOTICE).
+
+What you run with it has its own terms: SAM 3.1 and anything trained from it (SAM License, no military use), Ultralytics YOLO
+(AGPL-3.0), and the [parts of the offline kit](kit/LICENSES.md). [`docs/ADAPTATION.md`](docs/ADAPTATION.md) covers what this means for a product.

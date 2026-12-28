@@ -1,0 +1,24 @@
+# The labeler from a checkout, without a GPU: `uv run demo.py` here, or the tests.
+# On a GPU machine the web stack is installed from kit/pyproject.toml (same versions) next to an existing SAM 3.1 venv.
+[project]
+name = "sam31-labeler"
+version = "12"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi==0.168.1",
+  "starlette==1.10.0",
+  "uvicorn==0.57.0",
+  "pydantic==2.14.4",
+  "python-multipart==0.0.34",
+  "numpy",
+  "opencv-python-headless",
+  "pillow",
+]
+
+[dependency-groups]
+dev = ["pytest", "httpx"]
+
+[tool.uv]
+package = false
+default-groups = []
+environments = ["sys_platform == 'linux'", "sys_platform == 'darwin'"]
