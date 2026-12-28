@@ -2,11 +2,15 @@
 
 <project>/exports/yolo_<date>_<time>/
   images/{train,val}/<clip>_f000123.jpg    labels/{train,val}/<clip>_f000123.txt    data.yaml    report.json
+  frames.csv      one line per image: image, split, clip, frame, modality (rgb, ir or unsure)
+  data_rgb.yaml   the same dataset with only the RGB (or IR) images as val, to score a model on each separately;
+  data_ir.yaml    only written when there are such val images
 
 A frame is left out when its labels cannot be trusted: it is in a skipped range, a mask on it is out of date, or an
 object was not tracked there. Before its first mask an object counts as "not in the picture yet", because objects are
 normally clicked where they first appear. Frames set by hand as without the object are fine too. A frame on which nothing is left to label gets an empty label file.
 """
+import csv
 import json
 import re
 import shutil
@@ -17,6 +21,7 @@ from pathlib import Path
 
 from app.classes import yolo_classes
 from app.services.annotation_store import AnnotationStore
+from app.services.modality import ModalityService
 from app.services.video_source import has_frame_images, open_decoder, rgb_frame
 from app.utils.mask import main_bbox, read_mask_png
 from app.utils.project_registry import project_root
@@ -69,6 +74,7 @@ def export_yolo(projects_dir: Path, project: dict, stride: int = 5, progress: Ca
     out = root / 'exports' / f"yolo_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     work = out.with_name(out.name + '.partial')
     report = {'classes': names, 'stride': stride, 'clips': []}
+    modality, images = ModalityService(projects_dir, store), []
     try:
         for split in ('train', 'val'):
             (work / 'images' / split).mkdir(parents=True)
@@ -79,6 +85,7 @@ def export_yolo(projects_dir: Path, project: dict, stride: int = 5, progress: Ca
             clip = _clip_id(video)
             write_image = _image_writer(root, video)
             boxes, empty = Counter(), 0
+            tags = modality.tags(project['project_id'], video) if frames else []
             for frame in frames:
                 write_image(frame, work / 'images' / split / f'{clip}_f{frame:06d}.jpg')
                 lines = []
@@ -93,12 +100,19 @@ def export_yolo(projects_dir: Path, project: dict, stride: int = 5, progress: Ca
                         boxes[names[class_id]] += 1
                 (work / 'labels' / split / f'{clip}_f{frame:06d}.txt').write_text(''.join(lines), encoding='utf-8')
                 empty += not lines
+                images.append((f'images/{split}/{clip}_f{frame:06d}.jpg', split, clip, frame, tags[frame]))
                 done += 1
                 progress(2 + 96 * done / total, f"{video['name']}: frame {frame}")
             report['clips'].append({'clip': clip, 'name': video['name'], 'split': split, 'images': len(frames), 'without_objects': empty,
-                                    'boxes': dict(boxes), 'left_out': dict(left_out)})
-        (work / 'data.yaml').write_text(f"path: {json.dumps(str(out))}\ntrain: images/train\nval: images/val\nnames:\n"
-                                        + ''.join(f'  {i}: {json.dumps(name)}\n' for i, name in enumerate(names)), encoding='utf-8')
+                                    'boxes': dict(boxes), 'modality': dict(Counter(tags[frame] for frame in frames)), 'left_out': dict(left_out)})
+        with (work / 'frames.csv').open('w', newline='', encoding='utf-8') as file:
+            csv.writer(file).writerows([('image', 'split', 'clip', 'frame', 'modality'), *images])
+        (work / 'data.yaml').write_text(_data_yaml(out, names, 'images/val'), encoding='utf-8')
+        for tag in ('rgb', 'ir'):
+            chosen = [image for image, split, _clip, _frame, found in images if split == 'val' and found == tag]
+            if chosen:
+                (work / f'val_{tag}.txt').write_text(''.join(f'./{image}\n' for image in chosen), encoding='utf-8')
+                (work / f'data_{tag}.yaml').write_text(_data_yaml(out, names, f'val_{tag}.txt'), encoding='utf-8')
         (work / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         work.rename(out)
     except BaseException:
@@ -107,12 +121,20 @@ def export_yolo(projects_dir: Path, project: dict, stride: int = 5, progress: Ca
     return out, summarize(report)
 
 
+def _data_yaml(folder: Path, names: list[str], val: str) -> str:
+    return (f"path: {json.dumps(str(folder))}\ntrain: images/train\nval: {val}\nnames:\n"
+            + ''.join(f'  {i}: {json.dumps(name)}\n' for i, name in enumerate(names)))
+
+
 def summarize(report: dict) -> str:
     clips = report['clips']
     images = {split: sum(c['images'] for c in clips if c['split'] == split) for split in ('train', 'val')}
     left_out = sum((Counter(c['left_out']) for c in clips), Counter())
     text = (f"{len(clips)} clip{'s' if len(clips) != 1 else ''}: {images['train']} train and {images['val']} val images, "
             f"{sum(sum(c['boxes'].values()) for c in clips)} boxes, {sum(c['without_objects'] for c in clips)} images without objects.")
+    counts = {split: sum((Counter(c['modality']) for c in clips if c['split'] == split), Counter()) for split in ('train', 'val')}
+    text += ''.join(f" {split.capitalize()}: {', '.join(f'{found[tag]} {label}' for tag, label in (('rgb', 'RGB'), ('ir', 'IR'), ('unsure', 'unsure')) if found[tag])}."
+                    for split, found in counts.items() if found)
     reasons = [f'{left_out[key]} {label}' for key, label in (('skipped', 'skipped by you'), ('out_of_date', 'out of date'), ('not_tracked', 'not tracked to the end')) if left_out[key]]
     if reasons:
         text += f" Left out: {', '.join(reasons)}."

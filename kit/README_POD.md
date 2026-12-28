@@ -111,6 +111,16 @@ limit of 16 and 16 objects cost little more than one. It goes fastest when the o
 keeps only the last 16 frames, so memory does not grow with the length of the clip. `SAM_TRACK_FROM_MASKS=false` goes back to
 SAM's own session tracking (at most 16 objects, all lost when the session ends).
 
+**RGB and IR (v13):** the strip under the frame numbers shows which frames are RGB and which IR. `S` jumps to the next switch,
+`Shift+S` back: check the masks there first. A red outline marks a switch that flips back and forth; `Shift+X` there leaves it out of
+the export. Click the strip to correct a stretch. Clips made with `explore/prepare.py` bring the tags in a `.json` beside the video;
+other clips are judged by color (gray = IR), which dark RGB or color-palette IR can fool. The YOLO export writes the tag of every
+image to `frames.csv`, and `data_rgb.yaml` / `data_ir.yaml` to score a model on the RGB or IR val images only.
+
+**Clips added before v13:** run `bash scripts/check_frames.sh` once. Older versions read wrong frames from most `.ts`, `.mpg` and
+`.avi` files and from some `.mp4` files made with `ffmpeg -c copy`. `--fix` (labeler stopped) repairs the clips it finds; their
+labels need checking.
+
 **Marking during a run (v12):** keep clicking on the clip while Propagate works on it: new objects, corrections, undo, start and
 end, drawing, deleting. A click waits for the frame SAM is on. The run then tracks what you touched again from there. Find all
 and closing number gaps need a stop first. This needs `SAM_TRACK_FROM_MASKS` on and `SAM_GPU_POOL=false`, the kit's defaults.

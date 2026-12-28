@@ -12,6 +12,7 @@ import { useAnnotationStore } from "./store/annotationStore";
 import { pickClass } from "./store/classStore";
 import { undoClick } from "./store/clickStore";
 import { toggleAbsent, toggleEnd, toggleStart } from "./store/absentStore";
+import { acceptSkip, jumpToSwitch } from "./store/modalityStore";
 import { cancelSkip, toggleSkip } from "./store/skipStore";
 import { useProjectStore } from "./store/projectStore";
 import { usePropagationStore } from "./store/propagationStore";
@@ -105,7 +106,10 @@ function Workspace() {
         pickClass(Number(event.code.slice(5)) - 1);
       } else if (key === "x") {
         event.preventDefault();
-        if (!event.repeat) toggleSkip();
+        if (!event.repeat) (event.shiftKey ? acceptSkip : toggleSkip)();
+      } else if (key === "s") {
+        event.preventDefault();
+        jumpToSwitch(event.shiftKey ? -1 : 1);
       } else if (key === "i" || key === "o") {
         event.preventDefault();
         if (!event.repeat) (key === "i" ? toggleStart : toggleEnd)();

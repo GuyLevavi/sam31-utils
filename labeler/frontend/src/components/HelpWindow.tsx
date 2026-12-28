@@ -14,6 +14,7 @@ const TOPICS = [
   ["span", "Start and end"],
   ["fix", "Fixing masks"],
   ["find", "Find by text or box"],
+  ["modality", "RGB and IR"],
   ["classes", "Classes and skipping"],
   ["export", "Videos and export"],
   ["sam", "SAM and memory"],
@@ -97,6 +98,7 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         [<><K>Shift</K> + <K>A</K> <K>D</K></>, "10 frames"],
         [<><K>Home</K> <K>End</K></>, "First, last frame"],
         [<><K>Alt</K> + <K>←</K> <K>→</K></>, "Previous, next clicked frame of the selected object (also [ ])"],
+        [<><K>S</K> <K>Shift</K> + <K>S</K></>, "Next, previous RGB/IR switch"],
         [<K>Space</K>, "Play or pause"],
       ]} /></section>
       <section><h3>Objects</h3><Keys rows={[
@@ -114,6 +116,7 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         [<><K>Shift</K> + <K>G</K></>, "Propagate the selected object only; during a run: queue it"],
         [<><K>Ctrl</K> + <K>Z</K></>, "Undo the last click"],
         [<K>X</K>, "Start or end a skipped range"],
+        [<><K>Shift</K> + <K>X</K></>, "Skip the messy switch you are on"],
         [<K>Esc</K>, "Cancel"],
       ]} /></section>
       <section><h3>Tools</h3><Keys rows={[
@@ -236,7 +239,7 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
       <h3>The object was lost, for example at an RGB/IR switch</h3>
       <ol>
         <li>Keep the object selected. Its row shows a thin grey line.</li>
-        <li>Go to the first frame where you see it again, and left click it.</li>
+        <li>Press <K>S</K> to go to the switch, then to the first frame where you see it again, and left click it.</li>
         <li>Press <K>G</K>. It keeps its number, and the frames just before your click are filled in too.</li>
       </ol>
       <h3>SAM cannot get the outline right</h3>
@@ -257,6 +260,25 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         <li><b>Use it first,</b> before you click objects. It also finds objects you already have, and makes them twice.</li>
         <li>Matches get the class chosen under <b>New objects</b>, unless your text is a class name itself.</li>
       </ul>
+    </>;
+    case "modality": return <>
+      <p className="help-lead">The strip under the frame numbers shows where the clip is RGB and where it is infrared. SAM loses objects most often at the switches.</p>
+      <h3>After Propagate</h3>
+      <ol>
+        <li>Press <K>S</K> to go to the next switch, <K>Shift</K> + <K>S</K> for the previous one.</li>
+        <li>Step a few frames on with <K>D</K> and check the masks. See {link("fix", "Fixing masks")}.</li>
+      </ol>
+      <h3>Messy switches</h3>
+      <p>Where the picture flips back and forth, the strip has a red outline. On such a frame press <b>Skip</b> or <K>Shift</K> + <K>X</K> to leave the stretch out of the YOLO export. Nothing is skipped unless you do.</p>
+      <h3>When the tag is wrong</h3>
+      <p>Click the strip, set the frames and choose <b>RGB</b>, <b>IR</b> or <b>unsure</b>. <b>Automatic</b> takes your correction back. Corrections are kept with your labels, not in the clip's own files.</p>
+      <h3>Where it comes from</h3>
+      <ul>
+        <li><b>Clips made with <code>prepare.py</code></b> bring it with them, in a <code>.json</code> file beside the video.</li>
+        <li><b>Other clips</b> are judged <b>by color</b>: gray is IR. Dark or washed-out RGB can pass as IR, and IR in a color palette as RGB, so look the strip over once.</li>
+      </ul>
+      <h3>In the export</h3>
+      <p>The YOLO export lists the tag of every image in <code>frames.csv</code>. Use <code>data_rgb.yaml</code> or <code>data_ir.yaml</code> in place of <code>data.yaml</code> to score a model on the RGB or IR val images only.</p>
     </>;
     case "classes": return <>
       <h3>Classes</h3>

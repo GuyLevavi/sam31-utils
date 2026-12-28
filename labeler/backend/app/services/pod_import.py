@@ -23,7 +23,7 @@ import cv2
 logger = logging.getLogger(__name__)
 VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".webm", ".ts"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
-JPEG_QUALITY = int(os.getenv("LABEL_UI_JPEG_QUALITY", "85"))
+JPEG_QUALITY = int(os.getenv("LABEL_UI_JPEG_QUALITY", "95"))
 STATUS = "import_status.json"
 _lock = threading.Lock()
 _active: set[str] = set()   # video_ids queued/running in this process
@@ -231,9 +231,13 @@ def _decode_video(source: Path, video_root: Path, status: dict, video_id: str = 
         except Exception as exc:  # noqa: BLE001 - fall back to OpenCV + JPEG frames, and say so
             if video_source.MODE == "video":
                 raise
-            status["import_note"] = f"torchcodec could not read this file ({str(exc).splitlines()[0][:160]}); converted to JPEG frames instead"
+            status["import_note"] = f"Converted to JPEG frames: {str(exc).splitlines()[0][:160]}"
     else:
         status["import_note"] = f"Converted to JPEG frames: {decoder['reason']}"
+    return to_jpeg_frames(source, video_root, status, video_id)
+
+
+def to_jpeg_frames(source: Path, video_root: Path, status: dict, video_id: str = "", folder: str = "frames") -> dict:
     cap = cv2.VideoCapture(str(source))
     if not cap.isOpened():
         raise ValueError(f"OpenCV cannot open {source.name} (codec not supported?)")
@@ -241,7 +245,7 @@ def _decode_video(source: Path, video_root: Path, status: dict, video_id: str = 
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
     status.update(import_total=int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0), fps=fps, width=width, height=height)
-    frames_dir = video_root / "frames"
+    frames_dir = video_root / folder
     params = [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]
     index = 0
     try:

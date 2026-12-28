@@ -318,6 +318,28 @@ class AnnotationStore:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('skip_ranges',?)", (database.dump(merged),))
         return merged
 
+    # ---- label_ui_kit: RGB or infrared, where someone corrected the automatic tag (services/modality.py) ----
+    @serialized
+    def modality_fixes(self, project_id: str, video_id: str | None = None) -> list[list]:
+        """[first frame, last frame, 'rgb' | 'ir' | 'unsure'], in order and without overlap."""
+        with self._database(project_id, video_id) as db:
+            row = db.execute("SELECT data FROM metadata WHERE key='modality_fixes'").fetchone()
+        return json.loads(row[0]) if row else []
+
+    @serialized
+    def set_modality(self, project_id: str, low: int, high: int, tag: str | None, video_id: str | None = None) -> list[list]:
+        """Correct the frames low to high; None goes back to the automatic tag there."""
+        with self._database(project_id, video_id) as db:
+            row = db.execute("SELECT data FROM metadata WHERE key='modality_fixes'").fetchone()
+            fixes = []
+            for start, end, old in json.loads(row[0]) if row else []:
+                fixes += [part for part in ([start, min(end, low - 1), old], [max(start, high + 1), end, old]) if part[0] <= part[1]]
+            if tag:
+                fixes.append([low, high, tag])
+            fixes.sort()
+            db.execute("INSERT OR REPLACE INTO metadata VALUES ('modality_fixes',?)", (database.dump(fixes),))
+        return fixes
+
     # ---- label_ui_kit: frames where an object is not in the picture, set by hand (start, end, single frames) ----
     @staticmethod
     def _absent(db, object_id: int) -> list[list[int]]:

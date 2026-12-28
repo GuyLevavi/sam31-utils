@@ -327,6 +327,7 @@ export default function ProjectPanel() {
                   </span>
                   <span className="video-path">{video.relativePath ?? video.videoId}</span>
                   {(!video.importState || video.importState === "ready") && <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps · {video.width}×{video.height}</span>}
+                  {video.importNote && video.importState !== "failed" && <span className="video-meta" title={video.importNote}>stored as JPEG frames</span>}
                   {(!video.importState || video.importState === "ready") && video.videoId && stats[video.videoId] && <span className="video-meta" style={{ paddingBottom: 23 }}>
                     <span title={`${stats[video.videoId].annotated_frames} of ${stats[video.videoId].frame_count || video.frameCount} frames labelled`}>{stats[video.videoId].annotated_frames} labelled · {stats[video.videoId].objects} objects</span>
                   </span>}
@@ -335,7 +336,6 @@ export default function ProjectPanel() {
                     <progress style={{ width: "100%" }} value={video.importDone ?? 0} max={video.importTotal || undefined} />
                   </span>}
                   {video.importState === "failed" && <span className="video-meta" style={{ color: "#b42318" }}>Failed: {video.importError}</span>}
-                  {video.importNote && video.importState !== "failed" && <span className="video-meta" title={video.importNote}>JPEG frames (no torchcodec)</span>}
                 </button>
                 {video.videoId && stats[video.videoId] && <select aria-label={`Status of ${video.name}`} title="Label status (Done is set by you; the others follow the labels)"
                   value={stats[video.videoId].label_status_manual ? stats[video.videoId].label_status : ""}

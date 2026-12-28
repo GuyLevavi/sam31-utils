@@ -9,6 +9,7 @@ import { closeNumberGaps } from "../store/renumberStore";
 import { pendingStart, toggleSkip, useSkipStore } from "../store/skipStore";
 import { inRanges, loadTracks, useTrackStore } from "../store/trackStore";
 import HelpTip from "./HelpTip";
+import ModalityRow from "./ModalityRow";
 import ObjectRow from "./ObjectRow";
 import PropagateBar from "./PropagateBar";
 import Playback, { loadFrame } from "./Playback";
@@ -16,7 +17,8 @@ import Playback, { loadFrame } from "./Playback";
 export interface TimeView { start: number; end: number }  // visible frames, inclusive
 
 const LABEL_WIDTH = 320;
-const MIN_HEIGHT = 96;
+const MIN_HEIGHT = 112;
+const HEAD_HEIGHT = 41;  // frame numbers and the RGB/IR strip
 export const ROW_HEIGHT = 22;
 const IDLE: ObjectWork = { state: "idle", ranges: [] };
 
@@ -188,6 +190,7 @@ export default function Dock() {
           </div>
           <Ruler view={view} width={laneWidth} onScrub={scrub} frameIndex={shown} last={last} />
         </div>
+        <ModalityRow view={view} width={laneWidth} frameIndex={shown} last={last} />
         {objects.length === 0 && <div className="dock-empty">No objects yet. Click on something in the video.</div>}
         {objects.map((object, index) => (
           <ObjectRow key={object.objectId} object={object} index={index} selected={object.objectId === selectedObjectId} tracked={tracked.has(object.objectId)} due={!next || next.object_ids.includes(object.objectId)}
@@ -197,9 +200,9 @@ export default function Dock() {
         {[...skip, ...(skipStart !== undefined ? [[Math.min(skipStart, shown), Math.max(skipStart, shown)] as const] : [])].map(([from, to]) => {
           const left = Math.max(0, ((from - view.start) / span) * laneWidth);
           const right = Math.min(laneWidth, ((to + 1 - view.start) / span) * laneWidth);
-          return right > left && <div key={`${from}-${to}`} className="dock-skip" style={{ left: LABEL_WIDTH + left, width: right - left, height: 24 + Math.max(1, objects.length) * ROW_HEIGHT }} />;
+          return right > left && <div key={`${from}-${to}`} className="dock-skip" style={{ left: LABEL_WIDTH + left, width: right - left, height: HEAD_HEIGHT + Math.max(1, objects.length) * ROW_HEIGHT }} />;
         })}
-        {playhead >= 0 && playhead <= laneWidth && <div className="dock-playhead" style={{ left: LABEL_WIDTH + playhead, height: 24 + Math.max(1, objects.length) * ROW_HEIGHT }}>{scrubFrame !== undefined && <span>{scrubFrame}</span>}</div>}
+        {playhead >= 0 && playhead <= laneWidth && <div className="dock-playhead" style={{ left: LABEL_WIDTH + playhead, height: HEAD_HEIGHT + Math.max(1, objects.length) * ROW_HEIGHT }}>{scrubFrame !== undefined && <span>{scrubFrame}</span>}</div>}
       </div>
     </footer>
   );

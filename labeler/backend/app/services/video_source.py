@@ -4,6 +4,7 @@
 - A browser frame request decodes that frame, encodes a JPEG and keeps recent ones in memory. A background
   thread reads a few frames ahead, so playback and next-frame steps are served from memory.
 - SAM's frame loader opens its own decoder (a torchcodec decoder is not thread-safe).
+- torchcodec 0.11 returns the wrong frames of some files, so probe() compares some with OpenCV first (wrong_frames).
 - Without torchcodec/FFmpeg (or with LABEL_UI_FRAME_SOURCE=jpeg) videos are converted to JPEG frames as before.
 - Clips imported before this change keep their JPEG frames and are served from them.
 """
@@ -16,6 +17,7 @@ MODE = os.getenv("LABEL_UI_FRAME_SOURCE", "auto").strip().lower()  # auto | vide
 JPEG_QUALITY = int(os.getenv("LABEL_UI_FRAME_JPEG_QUALITY", "90"))
 CACHE_FRAMES = max(8, int(os.getenv("LABEL_UI_FRAME_CACHE", "96")))
 READAHEAD = max(0, int(os.getenv("LABEL_UI_FRAME_READAHEAD", "12")))
+CHECK_FRAMES = 600  # the start of a video that wrong_frames() compares
 THREADS = max(0, int(os.getenv("LABEL_UI_DECODE_THREADS", "2")))
 MAX_OPEN = max(1, int(os.getenv("LABEL_UI_OPEN_VIDEOS", "4")))
 
@@ -55,8 +57,65 @@ def open_decoder(path: str | Path):
     return VideoDecoder(str(path), seek_mode="exact", num_ffmpeg_threads=THREADS)
 
 
+def wrong_frames(path: str | Path) -> str | None:
+    """Why the frames torchcodec gives for this file cannot be trusted; None if they can.
+
+    torchcodec 0.11 seeks to the wrong place in MPEG-TS, MPEG-PS and AVI files with B-frames, and in some .mp4 files made or
+    cut with `ffmpeg -c copy`: frame 0 can be frame 49. Its timestamps do not show it. OpenCV, reading from the start, is right.
+    """
+    import random
+    import cv2
+    import numpy as np
+    with open(path, "rb") as file:
+        head = file.read(377)
+    if head[:4] == b"RIFF" or head[:4] == b"\x00\x00\x01\xba" or (len(head) > 376 and head[0] == head[188] == head[376] == 0x47) \
+            or (len(head) > 196 and head[4] == head[196] == 0x47):
+        return "torchcodec returns wrong frames from .ts, .mpg and .avi files"
+
+    def small(gray):
+        scale = min(1.0, 320 / gray.shape[1])
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA).astype(np.int16)
+        return gray - int(gray.mean())  # the two decoders differ a little in brightness
+
+    cap = cv2.VideoCapture(str(path))
+    right = []
+    try:
+        while len(right) < CHECK_FRAMES:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            right.append(small(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)))
+    finally:
+        cap.release()
+    if not right:
+        return None  # OpenCV cannot read it, so there is nothing to compare with
+    right = np.stack(right)
+    order = random.Random(0)
+    frames = sorted({*range(min(8, len(right))), *order.sample(range(len(right)), min(40, len(right)))})
+    order.shuffle(frames)  # jumping around is what goes wrong
+    decoder = open_decoder(path)
+    count = int(decoder.metadata.num_frames or 0)
+    for index in frames:
+        if index >= count:
+            continue
+        try:
+            frame = small(cv2.cvtColor(rgb_frame(decoder, index), cv2.COLOR_RGB2GRAY))
+        except RuntimeError:
+            return f"torchcodec cannot decode frame {index}"
+        if frame.shape != right[0].shape:
+            return None  # one of them applies the rotation stored in the file
+        apart = np.array([np.abs(frame - other).mean() for other in right])
+        nearest = int(apart.argmin())
+        if apart[index] - apart[nearest] > 1 and apart[nearest] < apart[index] / 2:
+            return f"torchcodec returns frame {nearest} as frame {index}"
+    return None
+
+
 def probe(path: str | Path) -> dict:
-    """Frame count, fps and size of a video, after checking its first frame decodes."""
+    """Frame count, fps and size of a video, after checking that its frames are the right ones."""
+    problem = wrong_frames(path)
+    if problem:
+        raise ValueError(problem)
     decoder = open_decoder(path)
     meta = decoder.metadata
     count = int(meta.num_frames or 0)

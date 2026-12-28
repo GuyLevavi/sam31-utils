@@ -1,10 +1,11 @@
 import json
+from typing import Literal
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from app.api.deps import annotation_store, settings, video_service
+from app.api.deps import annotation_store, modality_service, settings, video_service
 from app.api.numbers import keeps_numbers
 from app.api.sam import hold_runs, join_runs
 from app.schemas.annotation import BatchDeleteAnnotationsRequest, ManualBBoxRequest, ManualMaskRequest, ManualPolygonRequest
@@ -24,6 +25,12 @@ router = APIRouter(prefix="/api/projects/{project_id}/annotations", tags=["annot
 
 class SkipRanges(BaseModel):
     ranges: list[tuple[int, int]]
+
+
+class ModalityFix(BaseModel):
+    start: int
+    end: int
+    tag: Literal["rgb", "ir", "unsure"] | None  # None: back to the automatic tag
 
 
 class FrameAnnotationUpdate(BaseModel):
@@ -159,6 +166,27 @@ def set_skip_ranges(project_id: str, payload: SkipRanges, video_id: str | None =
     if not video:
         raise HTTPException(404, "Video not found")
     return {"skip": annotation_store.set_skip_ranges(project_id, payload.ranges, int(video.get("frame_count") or 0), resolved_video_id)}
+
+
+@router.get("/modality")
+def get_modality(project_id: str, video_id: str | None = Query(default=None)) -> dict:
+    """label_ui_kit: RGB and infrared stretches. The first call for a clip without a clip.json starts looking at its frames."""
+    video = video_service.video_info(project_id, video_service.active_video_id(project_id, video_id))
+    if not video:
+        raise HTTPException(404, "Video not found")
+    return modality_service.view(project_id, video)
+
+
+@router.put("/modality")
+def set_modality(project_id: str, payload: ModalityFix, video_id: str | None = Query(default=None)) -> dict:
+    video = video_service.video_info(project_id, video_service.active_video_id(project_id, video_id))
+    if not video:
+        raise HTTPException(404, "Video not found")
+    low, high = max(0, min(payload.start, payload.end)), min(int(video.get("frame_count") or 0) - 1, max(payload.start, payload.end))
+    if low > high:
+        raise HTTPException(400, "No such frames")
+    annotation_store.set_modality(project_id, low, high, payload.tag, video.get("video_id"))
+    return modality_service.view(project_id, video)
 
 
 @router.put("/absent/{object_id}")
