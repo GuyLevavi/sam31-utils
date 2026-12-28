@@ -6,7 +6,8 @@
 set -euo pipefail
 NEW="$(realpath "$1")"; OUTF="$(realpath -m "$2")"; LABEL="$3"; shift 3; BASES=("$@")
 [[ ${#BASES[@]} -ge 1 ]] || { echo "usage: $0 NEW_KIT OUT.sh LABEL BASE_KIT..." >&2; exit 1; }
-EXCL='^(\.venv|wheelhouse|\.delta_backup|env/label_ui_local\.)'
+# Never in an update: what is made on the pod, and the package setup, which a pod may do its own way.
+EXCL='^(\.venv/|wheelhouse/|\.delta_backup|env/label_ui_local\.|env/label_ui_env\.|pyproject\.toml$|uv\.(lock|toml)$|scripts/install\.sh$)'
 P="$(mktemp -d)"; trap 'rm -rf "$P"' EXIT
 list() { (cd "$1" && find . -type f -o -type l | sed 's|^\./||' | grep -Ev "$EXCL" | sort); }
 list "$NEW" > "$P/new.lst"; : > "$P/changed.txt"; : > "$P/deleted.txt"

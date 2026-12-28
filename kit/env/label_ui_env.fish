@@ -8,7 +8,7 @@ if test -f $_k/env/label_ui_local.sh
         set -q $kv[1]; or set -gx $kv[1] $v
     end
 end
-set -gx HF_HUB_OFFLINE 1; set -gx TRANSFORMERS_OFFLINE 1; set -gx UV_LINK_MODE copy; set -gx UV_OFFLINE 1
+set -gx HF_HUB_OFFLINE 1; set -gx TRANSFORMERS_OFFLINE 1; set -gx UV_LINK_MODE copy
 alias label-ui-primary "bash $_k/scripts/start_primary.sh"
 alias label-ui-fallback "bash $_k/scripts/start_fallback.sh"
 alias label-ui-stop "bash $_k/scripts/stop.sh"
