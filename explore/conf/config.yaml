@@ -1,0 +1,55 @@
+defaults:
+  - _self_
+  - override hydra/job_logging: disabled
+
+videos: ???             # a video, or a folder of videos (searched recursively)
+name: uav               # dataset name in FiftyOne
+out: explore_data       # where the sampled frames are written
+fps: 1                  # frames sampled per second of video
+
+# Pixels in the original video. Every frame, RGB too, is cropped to crop_b.
+frame_a_width: ???      # A: the full video frame
+frame_a_height: ???
+crop_b_left: ???        # B: the smaller box inside A that IR fills
+crop_b_top: ???
+crop_b_width: ???
+crop_b_height: ???
+
+ir:                     # a frame is IR when A outside B is black and B has no color
+  black_level: 20       # a pixel this dark or darker (0-255) counts as black
+  min_black: 0.9        # share of the pixels outside B that must be black
+  max_color: 8          # mean (max - min) of R, G, B inside B; 0 is pure gray
+
+models:                 # name shown in FiftyOne: weights, or {weights: x.pt, ...} with settings only for this model
+  visdrone_s: visdrone_yolo26s_p2.pt
+  thermal_s_640: {weights: thermal_yolo26s_p2.pt, imgsz: 640}   # white-hot IR only; for black-hot add invert_ir: true
+  thermal_s_1280: thermal_yolo26s_p2.pt
+  coco_s: yolo26s.pt
+  # nighteye: {weights: nighteye_v2.pt, imgsz: 640}             # person only
+  # coco_x: yolo26x.pt
+
+predict:                # any Ultralytics predict setting
+  imgsz: 1280
+  conf: 0.01            # keep weak boxes; boxes_per_frame decides what is shown
+  max_det: 1000
+  batch: 16
+  quantize: 16          # half precision
+
+boxes_per_frame: 10     # each model gets its own confidence cut, for IR and for RGB, that shows this many on average
+match_iou: 0.3          # two models agree on a box when class matches and overlap is at least this (low: tiny boxes)
+
+pe: null                # folder with PE-Core's open_clip_config.json and open_clip_model.safetensors; null = skip PE
+pe_batch: 64
+crop_margin: 1.0        # context around a detection crop, 1.0 = twice the box width and height
+
+classes:                # your class: names in the weights, in lower case, that count as it; others are dropped
+  person: [person, pedestrian, people]
+  car: [car, van]
+  truck: [truck]
+  bus: [bus]
+  two_wheeler: [two_wheeler, bicycle, motor, motorcycle]
+  other_vehicle: [other_vehicle, othervehicle, tricycle, awning-tricycle, train]
+
+hydra:
+  run: {dir: .}
+  output_subdir: null
