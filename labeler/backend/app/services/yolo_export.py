@@ -9,18 +9,20 @@
 A frame is left out when its labels cannot be trusted: it is in a skipped range, a mask on it is out of date, or an
 object was not tracked there. Before its first mask an object counts as "not in the picture yet", because objects are
 normally clicked where they first appear. Frames set by hand as without the object are fine too. A frame on which nothing is left to label gets an empty label file.
+Classes can be left out: their objects are ignored and the ids of the others move up.
 """
 import csv
 import json
 import re
 import shutil
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 
 from app.classes import yolo_classes
 from app.services.annotation_store import AnnotationStore
+from app.services.dataset import clip_plan, flight_of, ready, split_of
 from app.services.modality import ModalityService
 from app.services.video_source import has_frame_images, open_decoder, rgb_frame
 from app.utils.mask import main_bbox, read_mask_png
@@ -29,62 +31,41 @@ from app.utils.project_registry import project_root
 JPEG_QUALITY = 95
 
 
-def usable_frames(tracks: dict[str, dict], skip: list[list[int]], frame_count: int, stride: int) -> tuple[list[int], Counter]:
-    """Every stride-th frame whose labels are complete, and why the others were left out."""
-    skipped = _frames(skip)
-    out_of_date, untracked = set(), set()
-    for track in tracks.values():
-        masks = _frames(track['masks'])
-        if not masks:
-            continue
-        out_of_date |= _frames(track['stale'])
-        untracked |= set(range(min(masks), frame_count)) - masks - _frames(track['empty']) - _frames(track.get('absent', []))
-    frames, left_out = [], Counter()
-    for frame in range(0, frame_count, stride):
-        reason = 'skipped' if frame in skipped else 'out_of_date' if frame in out_of_date else 'not_tracked' if frame in untracked else None
-        if reason:
-            left_out[reason] += 1
-        else:
-            frames.append(frame)
-    return frames, left_out
-
-
-def export_yolo(projects_dir: Path, project: dict, stride: int = 5, progress: Callable[[float, str], None] = lambda value, stage: None) -> tuple[Path, str]:
+def export_yolo(projects_dir: Path, project: dict, stride: int = 5, progress: Callable[[float, str], None] = lambda value, stage: None,
+                leave_out: Iterable[str] = ()) -> tuple[Path, str]:
     root = project_root(projects_dir, project['project_id'])
     store = AnnotationStore(projects_dir)
-    names = yolo_classes()
-    clips = [v for v in project.get('videos', []) if v.get('label_status') == 'done' and v.get('import_state') in (None, 'ready')]
+    left = [name for name in yolo_classes() if name in set(leave_out)]
+    names = [name for name in yolo_classes() if name not in left]  # the ids run on without gaps; data.yaml says which is which
+    if not names:
+        raise ValueError('Keep at least one class.')
+    clips = [v for v in project.get('videos', []) if v.get('label_status') == 'done' and ready(v)]
     if not clips:
         raise ValueError('No clip is marked Done. Set the status of finished clips to Done in the Videos list, then export.')
 
     plans, unclassed = [], []
     for video in clips:
-        project_id, video_id = project['project_id'], video['video_id']
-        tracks = store.tracks(project_id, video_id)
-        objects = store.object_records(project_id, video_id)
-        labelled = {k: t for k, t in tracks.items() if t['masks']}
-        missing = [f"#{k} ({objects[k]['category']})" for k in labelled if objects[k]['category'] not in names]
-        if missing:
-            unclassed.append(f"{video['name']}: {', '.join(missing)}")
-        plans.append((video, labelled, {k: names.index(objects[k]['category']) for k in labelled if objects[k]['category'] in names},
-                      *usable_frames(labelled, store.skip_ranges(project_id, video_id), int(video.get('frame_count') or 0), stride)))
+        plan = clip_plan(store, project['project_id'], video, stride, left)
+        if plan['unclassed']:
+            unclassed.append(f"{video['name']}: {', '.join(plan['unclassed'])}")
+        plans.append((video, {k: names.index(name) for k, name in plan['class_of'].items()}, plan['frames'], plan['left_out']))
     if unclassed:
         raise ValueError('Give these objects a class first. ' + '; '.join(unclassed))
 
     out = root / 'exports' / f"yolo_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     work = out.with_name(out.name + '.partial')
-    report = {'classes': names, 'stride': stride, 'clips': []}
+    report = {'classes': names, 'classes_left_out': left, 'stride': stride, 'clips': []}
     modality, images = ModalityService(projects_dir, store), []
     try:
         for split in ('train', 'val'):
             (work / 'images' / split).mkdir(parents=True)
             (work / 'labels' / split).mkdir(parents=True)
-        total, done = max(1, sum(len(plan[3]) for plan in plans)), 0
-        for video, _tracks, class_of, frames, left_out in plans:
-            split = 'val' if video.get('split') == 'val' else 'train'
+        total, done = max(1, sum(len(plan[2]) for plan in plans)), 0
+        for video, class_of, frames, left_out in plans:
+            split = split_of(video)
             clip = _clip_id(video)
             write_image = _image_writer(root, video)
-            boxes, empty = Counter(), 0
+            boxes, empty, seen = Counter(), 0, {}
             tags = modality.tags(project['project_id'], video) if frames else []
             for frame in frames:
                 write_image(frame, work / 'images' / split / f'{clip}_f{frame:06d}.jpg')
@@ -98,13 +79,14 @@ def export_yolo(projects_dir: Path, project: dict, stride: int = 5, progress: Ca
                     if box:
                         lines.append(_yolo_line(class_id, box, mask.shape[1], mask.shape[0]))
                         boxes[names[class_id]] += 1
+                        seen[object_id] = names[class_id]
                 (work / 'labels' / split / f'{clip}_f{frame:06d}.txt').write_text(''.join(lines), encoding='utf-8')
                 empty += not lines
                 images.append((f'images/{split}/{clip}_f{frame:06d}.jpg', split, clip, frame, tags[frame]))
                 done += 1
                 progress(2 + 96 * done / total, f"{video['name']}: frame {frame}")
-            report['clips'].append({'clip': clip, 'name': video['name'], 'split': split, 'images': len(frames), 'without_objects': empty,
-                                    'boxes': dict(boxes), 'modality': dict(Counter(tags[frame] for frame in frames)), 'left_out': dict(left_out)})
+            report['clips'].append({'clip': clip, 'name': video['name'], 'flight': flight_of(video), 'split': split, 'images': len(frames), 'without_objects': empty,
+                                    'objects': dict(Counter(seen.values())), 'boxes': dict(boxes), 'modality': dict(Counter(tags[frame] for frame in frames)), 'left_out': dict(left_out)})
         with (work / 'frames.csv').open('w', newline='', encoding='utf-8') as file:
             csv.writer(file).writerows([('image', 'split', 'clip', 'frame', 'modality'), *images])
         (work / 'data.yaml').write_text(_data_yaml(out, names, 'images/val'), encoding='utf-8')
@@ -138,13 +120,14 @@ def summarize(report: dict) -> str:
     reasons = [f'{left_out[key]} {label}' for key, label in (('skipped', 'skipped by you'), ('out_of_date', 'out of date'), ('not_tracked', 'not tracked to the end')) if left_out[key]]
     if reasons:
         text += f" Left out: {', '.join(reasons)}."
+    if report.get('classes_left_out'):
+        text += f" Classes left out: {', '.join(report['classes_left_out'])}."
+    both = {c['flight'] for c in clips if c['split'] == 'train' and c['images']} & {c['flight'] for c in clips if c['split'] == 'val' and c['images']}
+    if both:
+        text += f" In both train and val, so val scores will look too good: flight {', '.join(sorted(both))}."
     if not images['val']:
         text += ' No val images: set at least one clip to val before training.'
     return text
-
-
-def _frames(ranges: list) -> set[int]:
-    return {frame for low, high in ranges for frame in range(low, high + 1)}
 
 
 def _clip_id(video: dict) -> str:

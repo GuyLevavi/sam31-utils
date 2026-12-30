@@ -89,10 +89,32 @@ class ModalityService:
         tags = found[0] if found else ["unsure"] * int(video.get("frame_count") or 0)
         return _corrected(tags, self.store.modality_fixes(project_id, video.get("video_id")))
 
+    def known_tags(self, project_id: str, video: dict) -> list[str] | None:
+        """As tags(), without waiting: None while the frames are looked at. That starts here if nothing else is looked at,
+        so that a clip that gets opened never waits for a whole project."""
+        folder = self._folder(project_id, video)
+        found = self._automatic(folder, video)
+        if found is None:
+            with self._lock:
+                future = self._looking.get(folder)
+                busy = any(not other.done() for other in self._looking.values())
+            if future is None or not future.done():
+                if future is None and not busy:
+                    self._start(project_id, video)
+                return None
+            if future.exception() is None:
+                found = self._automatic(folder, video)
+        tags = found[0] if found else ["unsure"] * int(video.get("frame_count") or 0)
+        return _corrected(tags, self.store.modality_fixes(project_id, video.get("video_id")))
+
+    def _folder(self, project_id: str, video: dict) -> Path:
+        root = project_root(self.projects_dir, project_id)
+        return root / (video.get("storage_dir") or f"videos/{video['video_id']}") if video.get("video_id") else root
+
     def _start(self, project_id: str, video: dict):
         """The clip's folder, and the running (or failed) look at its frames if it needs one."""
         root = project_root(self.projects_dir, project_id)
-        folder = root / (video.get("storage_dir") or f"videos/{video['video_id']}") if video.get("video_id") else root
+        folder = self._folder(project_id, video)
         with self._lock:
             future = self._looking.get(folder)
             if future is not None and future.done() and future.exception() is None:
@@ -109,11 +131,11 @@ class ModalityService:
         count = int(video.get("frame_count") or 0)
         source = Path(video["source_path"]) if video.get("source_path") else None
         if source and video.get("source_kind", "video") == "video":
-            about = _read(source.with_suffix(".json"))
+            about = read_json(source.with_suffix(".json"))
             tags = about.get("modality")
             if about.get("version") == 1 and isinstance(tags, list) and len(tags) == count and set(tags) <= {"rgb", "ir", "unsure"}:
                 return tags, "clip.json"
-        color = _read(folder / "modality.json").get("color")
+        color = read_json(folder / "modality.json").get("color")
         if isinstance(color, list) and len(color) == count:
             return tags_from_color(color, float(video.get("fps") or 0) or 10), "gray"
         return None
@@ -126,7 +148,7 @@ def _corrected(tags: list[str], fixes: list[list]) -> list[str]:
     return tags
 
 
-def _read(path: Path) -> dict:
+def read_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

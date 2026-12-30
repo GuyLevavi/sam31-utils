@@ -56,6 +56,7 @@ export async function setModality(start: number, end: number, tag: Modality | nu
     if (!isCurrentProject(projectId, activeVideoId)) return;
     const before = useModalityStore.getState().fixes;
     useModalityStore.setState(data);
+    changed();
     record({ text: () => `RGB/IR of frames ${start} to ${end}`, frame: start, undo: () => putFixes(before), redo: () => putFixes(data.fixes) });
     say(tag ? `Frames ${start}–${end} are ${MODALITY_NAMES[tag]} now.` : `Frames ${start}–${end} have their automatic tag again.`);
   } catch (error) { say(requestError(error)); }
@@ -66,7 +67,11 @@ async function putFixes(fixes: ModalityData["fixes"]) {
   if (!project) return;
   const { data } = await api.put<ModalityData>(`/projects/${project.projectId}/annotations/modality/fixes`, { fixes }, params(project.activeVideoId));
   if (isCurrentProject(project.projectId, project.activeVideoId)) useModalityStore.setState(data);
+  changed();
 }
+
+/** The videos list filters by it. */
+const changed = () => window.dispatchEvent(new Event("clip-modality-changed"));
 
 export function jumpToSwitch(direction: -1 | 1): void {
   const { state, switches } = useModalityStore.getState();

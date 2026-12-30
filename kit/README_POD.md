@@ -112,6 +112,14 @@ removes that range. Masks stay and tracking still runs through; only the YOLO ex
 
 **Text / box** (`T` / `Q`) finds *every* match on this frame. Each becomes a new object, also one you had already labeled.
 
+**Finding clips (v14):** the three lists above the clips show only RGB, IR or mixed clips, one status, or one side of train and val.
+Clips without tags from `explore/prepare.py` are looked at one after the other in the background, so the list fills up by itself.
+
+**YOLO dataset (v14):** **Train / val...** above the clips opens a window with the classes, the split and its balance.
+Click a class to leave it out of the export; its labels stay in the project, and the class ids in the export run on without a gap
+(`data.yaml` lists them). **Suggest a split** gives val your share of the images, of RGB and IR, and of the objects of each class, and
+never parts clips of one flight. The flight is the source video in the clip's `.json`, else the clip's name; correct it in the list.
+
 **Many objects and memory (v10):** propagation starts from the saved masks and follows all objects together, so there is no
 limit of 16 and 16 objects cost little more than one. It goes fastest when the objects were clicked on the same frame. SAM
 keeps only the last 16 frames, so memory does not grow with the length of the clip. `SAM_TRACK_FROM_MASKS=false` goes back to

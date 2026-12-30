@@ -396,3 +396,23 @@ def set_split(service, project_id: str, video_id: str, split: str | None) -> dic
         video["split"] = split
         service.save_project(project_id, project)
     return video
+
+
+def save_dataset(service, project_id: str, split: dict[str, str], flight: dict[str, str], settings: dict) -> None:
+    """The split and flights of several clips and the settings of the export, all at once. An empty flight: the automatic name."""
+    if any(side not in SPLITS for side in split.values()):
+        raise ValueError(f"split must be one of {SPLITS}")
+    with _lock:
+        project = service.load_project(project_id)
+        for video in project.get("videos", []):
+            video_id = video.get("video_id")
+            if video_id in split:
+                video["split"] = split[video_id]
+            if video_id in flight:
+                name = " ".join(flight[video_id].split())[:100]
+                if name:
+                    video["flight"] = name
+                else:
+                    video.pop("flight", None)
+        project["export"] = settings
+        service.save_project(project_id, project)

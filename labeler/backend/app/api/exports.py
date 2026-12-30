@@ -12,12 +12,13 @@ class ExportRequest(BaseModel):
     format: str
     video_id: str | None = None
     stride: int = Field(default=5, ge=1, le=1000)  # YOLO export: every Nth frame
+    leave_out: list[str] | None = None  # YOLO export: classes; None: as saved in the project
 
 
 @router.post("/export", status_code=202)
 def export(project_id: str, payload: ExportRequest) -> dict:
     try:
-        return export_jobs.submit(project_id, payload.format, payload.video_id, payload.stride)
+        return export_jobs.submit(project_id, payload.format, payload.video_id, payload.stride, payload.leave_out)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
