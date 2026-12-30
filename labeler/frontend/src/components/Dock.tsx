@@ -9,14 +9,16 @@ import { closeNumberGaps } from "../store/renumberStore";
 import { pendingStart, toggleSkip, useSkipStore } from "../store/skipStore";
 import { inRanges, loadTracks, useTrackStore } from "../store/trackStore";
 import HelpTip from "./HelpTip";
+import ModalityRow from "./ModalityRow";
 import ObjectRow from "./ObjectRow";
 import PropagateBar from "./PropagateBar";
-import Playback, { loadFrame } from "./Playback";
+import Playback from "./Playback";
 
 export interface TimeView { start: number; end: number }  // visible frames, inclusive
 
 const LABEL_WIDTH = 320;
-const MIN_HEIGHT = 96;
+const MIN_HEIGHT = 112;
+const HEAD_HEIGHT = 41;  // frame numbers and the RGB/IR strip
 export const ROW_HEIGHT = 22;
 const IDLE: ObjectWork = { state: "idle", ranges: [] };
 
@@ -30,6 +32,7 @@ export default function Dock() {
   const skip = useTrackStore((state) => state.skip);
   const skipStart = useSkipStore(pendingStart);
   const work = useObjectWork();
+  const { hideFinished, toggleHideFinished } = useAnnotationStore();
   const next = usePropagationStore((state) => state.next);
   const last = Math.max(0, (project?.frameCount ?? 1) - 1);
   const [view, setView] = useState<TimeView>({ start: 0, end: last });
@@ -51,7 +54,7 @@ export default function Dock() {
     observer.observe(element);
     return () => observer.disconnect();
   }, [Boolean(project?.frameCount)]);
-  useLayoutEffect(countBelow, [objects.length]);
+  useLayoutEffect(countBelow, [objects, hideFinished]);
 
   function countBelow() {
     const element = body.current;
@@ -96,6 +99,8 @@ export default function Dock() {
   const tracked = useMemo(() => new Set(sessionId ? sessionObjectIds : []), [sessionId, sessionObjectIds]);
   if (!project || project.frameCount === 0) return null;
 
+  const rows = objects.filter(object => !hideFinished || !object.finished || object.objectId === selectedObjectId);
+  const finished = objects.filter(object => object.finished).length;
   const gaps = objects.every(object => object.objectId > 0) && objects.some(object => object.objectId > objects.length);
 
   function resize(event: ReactPointerEvent) {
@@ -126,33 +131,16 @@ export default function Dock() {
     store.setPlaying(false);
     store.setFrameIndex(frameAt(event.clientX, left));
     let frame = frameAt(event.clientX, left);
-    let loading = false;
-    let held = true;
-    const show = () => { if (frame !== useAnnotationStore.getState().frameIndex) store.setFrameIndex(frame); };
-    // The picture and its masks follow the mouse together. Seeking far costs a decode, so one frame loads at a time and
-    // the next one is wherever the mouse is by then.
-    const follow = async () => {
-      if (loading) return;
-      loading = true;
-      while (held && frame !== useAnnotationStore.getState().frameIndex) {
-        const target = frame;
-        await loadFrame(project!.projectId, target, project!.activeVideoId);
-        if (held) store.setFrameIndex(target);
-      }
-      loading = false;
-    };
     const move = (next: PointerEvent) => {
       frame = frameAt(next.clientX, left);
       if (!useAnnotationStore.getState().scrubbing) store.setScrubbing(true);
       setScrubFrame(frame);
-      void follow();
+      store.setFrameIndex(frame);  // the picture and its masks follow as fast as they load
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
-      held = false;
-      show();
       setScrubFrame(undefined);
       store.setScrubbing(false);
     };
@@ -182,14 +170,16 @@ export default function Dock() {
           <div className="dock-head-label">
             Objects <span className="dock-count">{objects.length}</span>
             {below > 0 && <button className="dock-more" title="Scroll down to them. Drag the top edge of this bar to see more rows at once." onClick={() => body.current?.scrollBy({ top: body.current.clientHeight - 2 * ROW_HEIGHT, behavior: "smooth" })}>{below} more ↓</button>}
+            {finished > 0 && <button className="dock-more" aria-pressed={hideFinished} title={hideFinished ? "Show the finished objects again" : "Hide the rows of finished objects. Their masks stay on the picture."} onClick={toggleHideFinished}>{hideFinished ? `${finished} finished hidden` : `Hide ${finished} finished`}</button>}
             {gaps && <button className="dock-reset" title="Deleting objects left gaps in the numbers. Move the higher numbers down; masks, classes and clicks stay with their object." onClick={() => void closeNumberGaps()}>Renumber 1–{objects.length}</button>}
             <HelpTip topic="timeline" title="objects bar" />
             {zoomed && <button className="dock-reset" title="Show the whole clip" onClick={() => setView({ start: 0, end: last })}>{view.start}–{view.end} ✕</button>}
           </div>
           <Ruler view={view} width={laneWidth} onScrub={scrub} frameIndex={shown} last={last} />
         </div>
+        <ModalityRow view={view} width={laneWidth} frameIndex={shown} last={last} />
         {objects.length === 0 && <div className="dock-empty">No objects yet. Click on something in the video.</div>}
-        {objects.map((object, index) => (
+        {rows.map((object, index) => (
           <ObjectRow key={object.objectId} object={object} index={index} selected={object.objectId === selectedObjectId} tracked={tracked.has(object.objectId)} due={!next || next.object_ids.includes(object.objectId)}
             work={work && (work[object.objectId] ?? IDLE)}
             track={tracks[object.objectId]} view={view} width={laneWidth} frameCount={project.frameCount} onScrub={scrub} frameAt={frameAt} />
@@ -197,9 +187,9 @@ export default function Dock() {
         {[...skip, ...(skipStart !== undefined ? [[Math.min(skipStart, shown), Math.max(skipStart, shown)] as const] : [])].map(([from, to]) => {
           const left = Math.max(0, ((from - view.start) / span) * laneWidth);
           const right = Math.min(laneWidth, ((to + 1 - view.start) / span) * laneWidth);
-          return right > left && <div key={`${from}-${to}`} className="dock-skip" style={{ left: LABEL_WIDTH + left, width: right - left, height: 24 + Math.max(1, objects.length) * ROW_HEIGHT }} />;
+          return right > left && <div key={`${from}-${to}`} className="dock-skip" style={{ left: LABEL_WIDTH + left, width: right - left, height: HEAD_HEIGHT + Math.max(1, rows.length) * ROW_HEIGHT }} />;
         })}
-        {playhead >= 0 && playhead <= laneWidth && <div className="dock-playhead" style={{ left: LABEL_WIDTH + playhead, height: 24 + Math.max(1, objects.length) * ROW_HEIGHT }}>{scrubFrame !== undefined && <span>{scrubFrame}</span>}</div>}
+        {playhead >= 0 && playhead <= laneWidth && <div className="dock-playhead" style={{ left: LABEL_WIDTH + playhead, height: HEAD_HEIGHT + Math.max(1, rows.length) * ROW_HEIGHT }}>{scrubFrame !== undefined && <span>{scrubFrame}</span>}</div>}
       </div>
     </footer>
   );

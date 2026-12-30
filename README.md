@@ -53,6 +53,8 @@ recorded, so nothing here is a benchmark.
 |---|---|---|---|
 | SAM 3.1 runtime kit | runs | clean offline install on a PC | cannot be rebuilt from this repo alone, see [`BUILD.md`](pipeline/envkit/BUILD.md) |
 | Labeler up to v11: click, propagate, correct | in use on real clips | browser tests with the stand-in | speed, memory on long clips, several annotators at once |
+| Labeler v14: undo and redo, finished objects, whole clip kept in RAM, corrected GPU and RAM readings | not yet | browser and backend tests with the stand-in | GPU readings on a shared or split GPU |
+| Labeler v13: RGB/IR strip, check for wrong video frames | not yet | browser and backend tests on made-up clips | tags on real footage |
 | Labeler v12: marking during a run, queue, renumbering, memory guard | not yet | browser tests with the stand-in; 4 frames with real SAM 3.1 code and fine-tuned weights on a CPU | everything on a GPU |
 | Batch runner `sam31_video.py` | has run | plumbing on a CPU with random weights | quality and speed |
 | Several text classes in one session (`sam31_multitext.py`) | no record | CPU, random weights | quality and speed with real weights |

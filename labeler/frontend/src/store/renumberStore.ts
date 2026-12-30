@@ -5,6 +5,7 @@ import { isCurrentProject, normalizeObject } from "../utils/project";
 import { requestError, say } from "../utils/say";
 import { useAnnotationStore } from "./annotationStore";
 import { moveClicks, useClickStore } from "./clickStore";
+import { moveRefs } from "./historyStore";
 import { useProjectStore } from "./projectStore";
 import { isRunning, usePropagationStore } from "./propagationStore";
 import { loadTracks } from "./trackStore";
@@ -28,6 +29,7 @@ export async function closeNumberGaps() {
     if (!isCurrentProject(projectId, activeVideoId)) return;
     const now = (id: number) => moved[id] ?? id;
     moveClicks(now);
+    moveRefs(now);
     useProjectStore.setState((state) => ({ objects: renumbered.map(normalizeObject), selectedObjectId: state.selectedObjectId === undefined ? undefined : now(state.selectedObjectId) }));
     useAnnotationStore.setState((state) => ({ sessionObjectIds: state.sessionObjectIds.map(now) }));
     await loadTracks();

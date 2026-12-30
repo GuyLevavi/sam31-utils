@@ -13,7 +13,9 @@ const TOPICS = [
   ["propagate", "Propagate"],
   ["span", "Start and end"],
   ["fix", "Fixing masks"],
+  ["undo", "Undo and finishing"],
   ["find", "Find by text or box"],
+  ["modality", "RGB and IR"],
   ["classes", "Classes and skipping"],
   ["export", "Videos and export"],
   ["sam", "SAM and memory"],
@@ -97,7 +99,9 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         [<><K>Shift</K> + <K>A</K> <K>D</K></>, "10 frames"],
         [<><K>Home</K> <K>End</K></>, "First, last frame"],
         [<><K>Alt</K> + <K>←</K> <K>→</K></>, "Previous, next clicked frame of the selected object (also [ ])"],
+        [<><K>S</K> <K>Shift</K> + <K>S</K></>, "Next, previous RGB/IR switch"],
         [<K>Space</K>, "Play or pause"],
+        [<><K>,</K> <K>.</K></>, "Play slower, faster"],
       ]} /></section>
       <section><h3>Objects</h3><Keys rows={[
         [<><K>1</K> … <K>99</K></>, "Select by number; type 1 and 2 quickly for #12"],
@@ -105,6 +109,8 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         [<K>N</K>, "Select nothing"],
         [<><K>I</K> <K>O</K></>, "First, last frame of the selected object"],
         [<K>Delete</K>, "Not on this frame (again: put it back)"],
+        [<K>F</K>, "Finished with this object (again: open it)"],
+        [<><K>C</K> <K>Shift</K> + <K>C</K></>, "Out-of-date masks here, or all of the object, are good"],
         [<K>H</K>, "Hide or show the selected object"],
         [<K>L</K>, "Numbers on the picture on or off"],
         [<><K>Shift</K> + <K>1</K> …</>, "Class of the selected object and of new ones"],
@@ -112,8 +118,10 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
       <section><h3>Work</h3><Keys rows={[
         [<K>G</K>, "Propagate everything; again to stop"],
         [<><K>Shift</K> + <K>G</K></>, "Propagate the selected object only; during a run: queue it"],
-        [<><K>Ctrl</K> + <K>Z</K></>, "Undo the last click"],
+        [<><K>Ctrl</K> + <K>Z</K></>, "Undo"],
+        [<><K>Ctrl</K> + <K>Y</K></>, "Redo (also Ctrl + Shift + Z)"],
         [<K>X</K>, "Start or end a skipped range"],
+        [<><K>Shift</K> + <K>X</K></>, "Skip the messy switch you are on"],
         [<K>Esc</K>, "Cancel"],
       ]} /></section>
       <section><h3>Tools</h3><Keys rows={[
@@ -146,7 +154,7 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
       <p className="help-lead">One row per object, one column per frame.</p>
       <Keys rows={[
         [<Lane kind="solid" />, <><b>Solid:</b> has a mask.</>],
-        [<Lane kind="stale" />, <><b>Striped:</b> out of date, because you clicked on an earlier frame. Propagate redoes it.</>],
+        [<Lane kind="stale" />, <><b>Striped:</b> out of date, because you clicked on an earlier frame. Propagate redoes it. If it looks right anyway, press <K>C</K>.</>],
         [<Lane kind="lost" />, <><b>Thin grey line:</b> SAM looked and did not find the object.</>],
         [<Lane kind="none" />, <><b>Blank:</b> not done yet.</>],
         [<Lane kind="key" />, <><b>Diamond:</b> a frame you clicked on or drew. <K>Alt</K> + <K>←</K> <K>→</K> jumps between them.</>],
@@ -166,7 +174,7 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         <li><b>Green dot:</b> Propagate will track this object. <b>Check mark:</b> nothing to do for it. <b>Grey dot:</b> left out, click on it to include it.</li>
         <li><b>Percentage:</b> frames that are up to date, counted from its first mask.</li>
         <li><b>Eye:</b> hide or show. <b>Broken link:</b> leave it out of Propagate and keep its masks; click on the object to include it again.</li>
-        <li><b>Bin:</b> delete the object with all its masks.</li>
+        <li><b>Bin:</b> delete the object with all its masks. <K>Ctrl</K> + <K>Z</K> brings it back.</li>
       </ul>
     </>;
     case "propagate": return <>
@@ -236,7 +244,7 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
       <h3>The object was lost, for example at an RGB/IR switch</h3>
       <ol>
         <li>Keep the object selected. Its row shows a thin grey line.</li>
-        <li>Go to the first frame where you see it again, and left click it.</li>
+        <li>Press <K>S</K> to go to the switch, then to the first frame where you see it again, and left click it.</li>
         <li>Press <K>G</K>. It keeps its number, and the frames just before your click are filled in too.</li>
       </ol>
       <h3>SAM cannot get the outline right</h3>
@@ -245,6 +253,25 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
       <p>Delete it with the bin in its row. To remove it from one frame only, press <K>Delete</K>. If it has left the picture, press <K>O</K> on its last frame.</p>
       <h3>You want SAM to do some frames again</h3>
       <p>Tick <b>Redo</b> beside Propagate and set <b>From</b> and <b>to</b>.</p>
+    </>;
+    case "undo": return <>
+      <h3>Undo and redo</h3>
+      <p><K>Ctrl</K> + <K>Z</K> takes back your last change on this clip, <K>Ctrl</K> + <K>Y</K> does it again. The arrows above the picture do the same; point at one to read what it will change.</p>
+      <ul>
+        <li><b>Covers</b> clicks, drawn masks, new and deleted objects, classes, start and end, skipped ranges, RGB/IR corrections and finished marks.</li>
+        <li><b>Not Propagate itself.</b> To change what it made, click to fix it and propagate again.</li>
+        <li><b>Undoing a click after Propagate</b> also marks the masks that came from it as out of date.</li>
+        <li><b>Each clip has its own list.</b> It is lost when you reload the page.</li>
+      </ul>
+      <h3>Out-of-date masks that are fine</h3>
+      <p>After a correction the frames behind it turn striped. If they look right, there is no need to track them again:</p>
+      <Keys rows={[
+        [<><K>C</K> or <b>Mask is good</b></>, "The striped stretch around this frame is good as it is."],
+        [<><K>Shift</K> + <K>C</K></>, "All striped masks of the selected object."],
+      ]} />
+      <h3>Finished objects</h3>
+      <p>Press <K>F</K> or <b>Finish</b> when an object is right on the whole clip. Its striped masks count as good, and Propagate and clicks leave it alone, also with Redo. <K>F</K> again opens it. The button at the top of the objects bar hides finished rows.</p>
+      <p className="help-note">Finished only protects the object. The export still takes every object of a Done clip.</p>
     </>;
     case "find": return <>
       <p className="help-lead">Finds every match on this frame at once. Each match becomes a new object.</p>
@@ -257,6 +284,25 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
         <li><b>Use it first,</b> before you click objects. It also finds objects you already have, and makes them twice.</li>
         <li>Matches get the class chosen under <b>New objects</b>, unless your text is a class name itself.</li>
       </ul>
+    </>;
+    case "modality": return <>
+      <p className="help-lead">The strip under the frame numbers shows where the clip is RGB and where it is infrared. SAM loses objects most often at the switches.</p>
+      <h3>After Propagate</h3>
+      <ol>
+        <li>Press <K>S</K> to go to the next switch, <K>Shift</K> + <K>S</K> for the previous one.</li>
+        <li>Step a few frames on with <K>D</K> and check the masks. See {link("fix", "Fixing masks")}.</li>
+      </ol>
+      <h3>Messy switches</h3>
+      <p>Where the picture flips back and forth, the strip has a red outline. On such a frame press <b>Skip</b> or <K>Shift</K> + <K>X</K> to leave the stretch out of the YOLO export. Nothing is skipped unless you do.</p>
+      <h3>When the tag is wrong</h3>
+      <p>Click the strip, set the frames and choose <b>RGB</b>, <b>IR</b> or <b>unsure</b>. <b>Automatic</b> takes your correction back. Corrections are kept with your labels, not in the clip's own files.</p>
+      <h3>Where it comes from</h3>
+      <ul>
+        <li><b>Clips made with <code>prepare.py</code></b> bring it with them, in a <code>.json</code> file beside the video.</li>
+        <li><b>Other clips</b> are judged <b>by color</b>: gray is IR. Dark or washed-out RGB can pass as IR, and IR in a color palette as RGB, so look the strip over once.</li>
+      </ul>
+      <h3>In the export</h3>
+      <p>The YOLO export lists the tag of every image in <code>frames.csv</code>. Use <code>data_rgb.yaml</code> or <code>data_ir.yaml</code> in place of <code>data.yaml</code> to score a model on the RGB or IR val images only.</p>
     </>;
     case "classes": return <>
       <h3>Classes</h3>
@@ -295,9 +341,10 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
       <ul>
         <li><b>One clip at a time.</b> It is loaded when a video opens or on your first click, and marked <b>in SAM</b> in the list on the left. Looking at another clip leaves it there; clicking or propagating on the other clip swaps it.</li>
         <li><b>Frames.</b> While tracking, SAM keeps the frames it started from and the last 16. The purple line under the frame numbers shows them. Otherwise it keeps none, so memory does not grow with the length of the clip.</li>
-        <li><b>Pictures</b> for viewing are kept in normal RAM: the last 96 frames of up to 4 clips.</li>
+        <li><b>Pictures</b> for viewing are kept in normal RAM: a clip is read once in the background after you open it, up to 400 MB for all clips together. If a picture is not there yet, the canvas says so and the masks wait for it.</li>
         <li><b>Masks</b> are on disk as soon as they are made.</li>
         <li><b>Release SAM</b> frees the GPU for other programs. SAM stays loaded until then. The next click or run loads it again, which takes a while.</li>
+        <li><b>If the connection is lost,</b> a red bar says so and the page keeps trying. Clicks made meanwhile are sent when it is back.</li>
         <li><b>After a break or a restart</b> just carry on. Tracking continues from the saved masks.</li>
         <li><b>Reset tracking</b> clears what SAM remembers of the clip. All masks are kept.</li>
       </ul>

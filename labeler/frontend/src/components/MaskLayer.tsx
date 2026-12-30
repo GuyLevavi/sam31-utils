@@ -1,10 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
 import { getFrameAnnotations, peekFrameAnnotations, savePolygonAnnotation } from "../api/annotation";
 import { useAnnotationStore } from "../store/annotationStore";
+import { nameOf, refOf } from "../store/historyStore";
 import { useProjectStore } from "../store/projectStore";
+import { changeBlocked } from "../store/propagationStore";
+import { finishedText } from "../store/reviewStore";
+import { recordToken, showChange } from "../store/tokenEdits";
 import type { FrameAnnotation, MaskPolygon } from "../types/annotation";
 import { dashArray, lookOf } from "../utils/look";
+import { requestError, say } from "../utils/say";
 import { boundsOf, placeTags, type TagItem } from "../utils/tags";
 
 interface DragState {
@@ -22,11 +27,6 @@ interface InsertPreview {
   y: number;
 }
 
-interface UndoEdit {
-  objectId: number;
-  polygons: MaskPolygon[];
-}
-
 interface PointerLike {
   button?: number;
   buttons: number;
@@ -40,15 +40,13 @@ interface PointerLike {
 const VERTEX_HIT_RADIUS_PX = 8;
 const SMALL_PX = 24;  // objects smaller than this on screen get thinner outlines, so the outline does not cover them
 
-export default function MaskLayer({ containerRef }: { containerRef: RefObject<HTMLDivElement> }) {
+export default function MaskLayer({ frameIndex, containerRef }: { frameIndex: number; containerRef: RefObject<HTMLDivElement> }) {
   const { project, objects, selectedObjectId, setSelectedObjectId } = useProjectStore();
-  const { frameIndex, overlayVersion, refreshOverlay, tool, zoom, scrubbing, tags } = useAnnotationStore();
+  const { overlayVersion, tool, zoom, scrubbing, playing, tags } = useAnnotationStore();
   const [frameAnnotation, setFrameAnnotation] = useState<FrameAnnotation>();
   const [polygonsByObject, setPolygonsByObject] = useState<Record<number, MaskPolygon[]>>({});
   const [drag, setDrag] = useState<DragState>();
   const [insertPreview, setInsertPreview] = useState<InsertPreview>();
-  const [undoEdit, setUndoEdit] = useState<UndoEdit>();
-  const [, setMessage] = useState("");
   const polygonsRef = useRef<Record<number, MaskPolygon[]>>({});
   const overlayVersionRef = useRef(overlayVersion);
   const pendingFrameRef = useRef<number>();
@@ -56,16 +54,21 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
 
   const objectById = useMemo(() => new Map(objects.map((object) => [object.objectId, object])), [objects]);
 
-  useEffect(() => {
+  const dragging = useRef(false);
+  dragging.current = Boolean(drag);
+  const shownFrame = useRef<number>();
+  useEffect(() => { setDrag(undefined); setInsertPreview(undefined); }, [frameIndex]);
+
+  // before the browser paints: a frame's masks come on screen together with its picture
+  useLayoutEffect(() => {
     let cancelled = false;
-    if (!project) {
-      setFrameAnnotation(undefined);
-      setPolygonsByObject({});
-      return;
-    }
+    if (!project) return;
+    if (shownFrame.current !== frameIndex) dragging.current = false;
+    shownFrame.current = frameIndex;
     const forceRefresh = overlayVersion !== overlayVersionRef.current;
     const showAnnotation = (annotation: FrameAnnotation) => {
-      setFrameAnnotation(annotation);
+      if (dragging.current) return;  // the outline being changed must not jump back
+      setFrameAnnotation({ ...annotation, frameIndex });
       const next: Record<number, MaskPolygon[]> = {};
       for (const annotationObject of Object.values(annotation.objects)) {
         next[annotationObject.objectId] = annotationObject.polygons ?? [];
@@ -73,25 +76,27 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
       polygonsRef.current = next;
       setPolygonsByObject(next);
     };
-    // Show a cached frame immediately, but outside playback always revalidate it: the cache
-    // may predate a propagation whose per-frame events arrived late, out of order or not at all.
+    // A cached frame shows at once. Outside playback it is asked for again when the user stays on it: the cache may
+    // predate a propagation whose events arrived late, out of order or not at all.
     const cached = forceRefresh ? undefined : peekFrameAnnotations(project.projectId, frameIndex, project.activeVideoId);
     if (cached) showAnnotation(cached);
-    const playing = useAnnotationStore.getState().playing;
     if (cached && (playing || scrubbing)) return;
-    getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId, { force: forceRefresh || Boolean(cached) })
+    const load = () => getFrameAnnotations(project.projectId, frameIndex, project.activeVideoId, { force: forceRefresh || Boolean(cached) })
       .then((annotation) => {
         if (cancelled) return;
         overlayVersionRef.current = overlayVersion;
         showAnnotation(annotation);
       })
-      .catch((error) => {
-        if (!cancelled) setMessage(error instanceof Error ? error.message : "Failed to load frame masks.");
+      .catch(() => {
+        if (!cancelled) timer = window.setTimeout(() => void load(), 2000);
       });
+    let timer = cached ? window.setTimeout(() => void load(), 120) : undefined;
+    if (!cached) void load();
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [project?.projectId, project?.activeVideoId, frameIndex, overlayVersion, scrubbing]);
+  }, [project?.projectId, project?.activeVideoId, frameIndex, overlayVersion, scrubbing, playing]);
 
   useEffect(() => {
     if (tool !== "view") {
@@ -112,19 +117,6 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
   }, []);
 
   useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (isEditableTarget(event.target)) return;
-      if (tool !== "view" || !undoEdit || !project) return;
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z") return;
-      event.preventDefault();
-      event.stopPropagation();
-      restoreLastEdit();
-    }
-    window.addEventListener("keydown", onKeyDown, { capture: true });
-    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [tool, undoEdit, project?.projectId, project?.activeVideoId, frameIndex]);
-
-  useEffect(() => {
     if (!drag) return;
     function onPointerMove(event: globalThis.PointerEvent) {
       movePoint(event);
@@ -142,7 +134,7 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
     };
   }, [drag, project?.width, project?.height]);
 
-  if (!project || !frameAnnotation) return null;
+  if (!project || frameAnnotation?.frameIndex !== frameIndex) return null;  // never the masks of another frame
   const canEditMasks = tool === "view";
   const vertexRadius = 2 / zoom;
   const insertRadius = 2 / zoom;
@@ -161,14 +153,21 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
     return distance * (rect.width / project.width);
   }
 
+  /** Outlines of this object cannot be changed now. */
+  function refused(objectId: number): boolean {
+    const reason = changeBlocked() ?? finishedText(objectId);
+    if (reason) say(reason);
+    return Boolean(reason);
+  }
+
   function startDrag(event: ReactPointerEvent, nextDrag: DragState) {
     if (!canEditMasks || event.altKey || event.button !== 0) return;
     event.stopPropagation();
+    if (refused(nextDrag.objectId)) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     const target = nearestVertex(pointerToImage(event), nextDrag.objectId) ?? nextDrag;
     setSelectedObjectId(target.objectId);
     setDrag(target);
-    setUndoEdit(undefined);
     moveVertexToPointer(event, target);
   }
 
@@ -224,6 +223,7 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
   function insertPoint(event: ReactPointerEvent, nextDrag: InsertPreview) {
     if (!canEditMasks || event.altKey || event.button !== 0) return;
     event.stopPropagation();
+    if (refused(nextDrag.objectId)) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     const previousPolygons = cloneObjectPolygons(nextDrag.objectId);
     const objectPolygons = cloneObjectPolygons(nextDrag.objectId);
@@ -233,27 +233,7 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
     setObjectPolygons(nextDrag.objectId, objectPolygons);
     setSelectedObjectId(nextDrag.objectId);
     setInsertPreview(undefined);
-    setUndoEdit(undefined);
     setDrag({ ...nextDrag, previousPolygons });
-  }
-
-  function insertPointOnEdge(event: ReactPointerEvent, objectId: number, polygonIndex: number, insertIndex: number, start: [number, number], end: [number, number]) {
-    if (!canEditMasks || event.altKey || event.button !== 0) return;
-    event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    const point = pointerToImage(event);
-    const projected = projectPointToSegment(point, start, end);
-    const previousPolygons = cloneObjectPolygons(objectId);
-    const nextDrag = { objectId, polygonIndex, pointIndex: insertIndex, x: projected.x, y: projected.y, previousPolygons };
-    const objectPolygons = cloneObjectPolygons(objectId);
-    const polygon = objectPolygons[polygonIndex];
-    if (!polygon) return;
-    polygon.splice(insertIndex, 0, [projected.x, projected.y]);
-    setObjectPolygons(objectId, objectPolygons);
-    setSelectedObjectId(objectId);
-    setInsertPreview(undefined);
-    setUndoEdit(undefined);
-    setDrag(nextDrag);
   }
 
   async function finishDrag(event: PointerLike) {
@@ -263,31 +243,12 @@ export default function MaskLayer({ containerRef }: { containerRef: RefObject<HT
     setDrag(undefined);
     const polygons = polygonsRef.current[completed.objectId] ?? [];
     if (polygonsEqual(polygons, completed.previousPolygons)) return;
-    setMessage("Saving polygon...");
     try {
-      await savePolygonAnnotation(project.projectId, frameIndex, completed.objectId, polygons, project.activeVideoId, { allowOverwrite: true });
-      refreshOverlay();
-      setUndoEdit({ objectId: completed.objectId, polygons: completed.previousPolygons });
-      setMessage("");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Failed to save polygon.");
-    }
-  }
-
-  async function restoreLastEdit() {
-    if (!project || !undoEdit) return;
-    const previous = undoEdit;
-    setUndoEdit(undefined);
-    setDrag(undefined);
-    setObjectPolygons(previous.objectId, previous.polygons);
-    setMessage("Restoring polygon...");
-    try {
-      await savePolygonAnnotation(project.projectId, frameIndex, previous.objectId, previous.polygons, project.activeVideoId, { allowOverwrite: true });
-      refreshOverlay();
-      setMessage("");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Failed to restore polygon.");
-    }
+      const saved = await savePolygonAnnotation(project.projectId, frameIndex, completed.objectId, polygons, project.activeVideoId, { allowOverwrite: true });
+      const ref = refOf(completed.objectId);
+      recordToken(saved.undo, [ref], () => `outline of ${nameOf(ref)}`, frameIndex);
+    } catch (error) { say(requestError(error)); }
+    void showChange();  // after a failure too: back to what is saved
   }
 
   function setObjectPolygons(objectId: number, objectPolygons: MaskPolygon[]) {
@@ -516,12 +477,6 @@ function SelectionMarks({ box, px }: { box: [number, number, number, number]; px
       <path d={path} stroke="#ffffff" strokeWidth={2.6 * px} />
     </g>
   );
-}
-
-function isEditableTarget(target: EventTarget | null) {
-  if (!(target instanceof HTMLElement)) return false;
-  const tagName = target.tagName.toLowerCase();
-  return tagName === "input" || tagName === "textarea" || tagName === "select" || target.isContentEditable;
 }
 
 function maskUrl(url: string | undefined, version: number) {

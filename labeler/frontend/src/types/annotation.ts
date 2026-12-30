@@ -6,6 +6,7 @@ export interface TrackedObject {
   visible: boolean;
   locked: boolean;
   createdFrame: number;
+  finished?: boolean;  // looked through by the user: Propagate leaves it alone
 }
 
 export interface PointPrompt {

@@ -1,4 +1,6 @@
 import os
+import sys
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -17,6 +19,7 @@ from app.services.sam_check import Sam3VersionError, check_sam3
 
 
 settings = get_settings()
+sys.setswitchinterval(0.001)  # SAM's Python work and the web server share one lock: let requests in more often (default 5 ms)
 
 app = FastAPI(title="Video Segmentation Labeling", version="1.0.0")
 app.add_middleware(
@@ -38,7 +41,7 @@ async def protect_data(request: Request, call_next):
             hosts = {request.headers.get("host"), *[h.strip() for h in request.headers.get("x-forwarded-host", "").split(",") if h.strip()]}
             if origin and urlsplit(origin).netloc not in hosts:
                 return JSONResponse({"detail": "Cross-site modification not allowed"}, status_code=403)
-        public = {"/api/auth/status", "/api/auth/setup", "/api/auth/login"}
+        public = {"/api/ping", "/api/auth/status", "/api/auth/setup", "/api/auth/login"}
         if path not in public:
             user = account_store.current_user(request.cookies.get(auth.COOKIE, ""))
             if not user:
@@ -112,6 +115,15 @@ def stop_export_workers() -> None:
     performance.stop()
 
 
+SERVER = uuid.uuid4().hex[:12]  # another one after a restart
+
+
+@app.get("/api/ping")
+async def ping() -> dict:
+    """The page asks every few seconds whether the labeler is still there. It answers without waiting for anything."""
+    return {"server": SERVER}
+
+
 @app.get("/api/health")
 def health() -> dict:
     return {
@@ -160,7 +172,7 @@ import os as _os
 
 
 class _QuietPolls(_logging.Filter):
-    _noisy = re.compile(r'"GET /(?:[^ ]*/)?api/(?:projects/[^/ ]+/(?:frames|annotations|masks|videos/stats|sam/session)|sam/resources|health|projects(?:\?| |/[^/ ]+(?:\?| )))[^"]*" (?:200|304)')
+    _noisy = re.compile(r'"GET /(?:[^ ]*/)?api/(?:projects/[^/ ]+/(?:frames|annotations|masks|videos/stats|sam/session)|sam/resources|health|ping|projects(?:\?| |/[^/ ]+(?:\?| )))[^"]*" (?:200|304)')
 
     def filter(self, record: _logging.LogRecord) -> bool:
         return not self._noisy.search(record.getMessage())

@@ -3,6 +3,7 @@
 #
 #   bash scripts/performance.sh            # every propagation, and the last measurements before each crash
 #   bash scripts/performance.sh --watch    # live
+#   bash scripts/performance.sh --check    # the memory numbers beside those of nvidia-smi and the pod
 set -euo pipefail
 KIT="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
 [[ -f "$KIT/env/label_ui_local.sh" ]] || { echo "run scripts/install.sh first" >&2; exit 1; }

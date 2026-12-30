@@ -21,6 +21,10 @@ interface AnnotationState {
   tags: boolean;  // numbers of all objects on the picture
   playing: boolean;
   scrubbing: boolean;
+  speed: number;  // of playback; 1 is the clip's own
+  hideFinished: boolean;  // rows of finished objects
+  setSpeed: (speed: number) => void;
+  toggleHideFinished: () => void;
   setFrameIndex: (frameIndex: number) => void;
   setSession: (sessionId: string, backend: string) => void;
   clearSession: () => void;
@@ -58,6 +62,10 @@ export const useAnnotationStore = create<AnnotationState>((set) => ({
   tags: readTags(),
   playing: false,
   scrubbing: false,
+  speed: Number(kept("playSpeed")) || 1,
+  hideFinished: kept("hideFinished") === "1",
+  setSpeed: (speed) => { keep("playSpeed", String(speed)); set({ speed }); },
+  toggleHideFinished: () => set((state) => { keep("hideFinished", state.hideFinished ? "0" : "1"); return { hideFinished: !state.hideFinished }; }),
   setFrameIndex: (frameIndex) => set((state) => {
     const prompt = state.promptsByFrame[frameIndex];
     return { frameIndex, box: prompt?.box, textPrompt: prompt?.textPrompt ?? "" };
@@ -95,6 +103,14 @@ export const useAnnotationStore = create<AnnotationState>((set) => ({
   refreshOverlay: () => set((state) => ({ overlayVersion: state.overlayVersion + 1 })),
   setAnnotatedFrames: (frames) => set({ annotatedFrames: frames })
 }));
+
+function kept(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function keep(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* private mode */ }
+}
 
 function readTags(): boolean {
   try { return localStorage.getItem("objectTags") !== "0"; } catch { return true; }

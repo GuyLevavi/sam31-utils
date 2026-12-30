@@ -1,4 +1,6 @@
 import base64
+import os
+import threading
 from io import BytesIO
 from pathlib import Path
 
@@ -10,7 +12,11 @@ from PIL import Image
 def save_mask_png(mask: np.ndarray, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     binary = (mask > 0).astype(np.uint8) * 255
-    Image.fromarray(binary, mode="L").save(path, compress_level=1)  # label_ui_kit: masks are tiny anyway; much quicker
+    # label_ui_kit: masks are tiny anyway, so little compression, which is much quicker. A new file each time: no one reads
+    # half a mask, and copies kept for undo (services/undo.py) stay as they are
+    part = path.with_name(f".{path.name}.{threading.get_ident()}.part")
+    Image.fromarray(binary, mode="L").save(part, format="PNG", compress_level=1)
+    os.replace(part, path)
 
 
 def read_mask_png(path: Path) -> np.ndarray:

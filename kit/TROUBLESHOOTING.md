@@ -37,8 +37,11 @@
 | GPU OOM with several users | one model is shared; sessions keep state per user. Fewer concurrent sessions, shorter clips, or a bigger GPU portion. Idle sessions close after `SAM_SESSION_IDLE_SECONDS` (600) |
 | GPU OOM partway through a long Propagate | Since v7 the app drops SAM's per-frame mask copy after saving each frame (`SAM_EVICT_FRAME_OUTPUTS`, default on). If it still runs out: fewer objects or shorter ranges; **Release SAM** in the SAM menu (top right) frees everything; objects carry on from their saved masks |
 | Add dialog says "converted to JPEG frames" | torchcodec is missing from the SAM venv or cannot load FFmpeg 4-8 (`libavcodec.so.58-62`, and `libpython3.12.so`). Check: `.venv/bin/python -c "from torchcodec.decoders import VideoDecoder"`. JPEG frames still work; they just use disk |
+| a clip in the Videos list says "stored as JPEG frames" | point at it for the reason. Usually torchcodec returned wrong frames for that file (most `.ts`, `.mpg`, `.avi`), so the labeler keeps its own copies of the frames. Nothing to do; it uses more disk |
+| masks and picture do not match in a clip added before v13 | `bash scripts/check_frames.sh` (see README) |
 | Frame shows "Source video not found" | A torchcodec clip reads its source file on every view. Put the file back at the path shown under the clip name |
-| First view of a far frame is slow (0.5-2 s) | The decoder starts from the previous keyframe; long keyframe spacing makes far jumps slow. Stepping and playback are read ahead (`LABEL_UI_FRAME_READAHEAD`, default 12; `LABEL_UI_DECODE_THREADS`, default 2) |
+| First view of a far frame is slow (0.5-2 s) | The decoder starts from the previous keyframe; long keyframe spacing makes far jumps slow. Since v14 the whole clip is read into RAM in the background after it is opened (`LABEL_UI_FRAME_CACHE_MB`, default 400 for all clips together; `LABEL_UI_DECODE_THREADS`, default 2), so this only happens in the first seconds. Raise the limit for long clips if the pod has RAM to spare |
+| GPU or RAM numbers on the page look wrong | `bash scripts/performance.sh --check` prints them beside those of `nvidia-smi` and the pod. If only a share of a GPU is yours and nothing in the pod says so, set `LABEL_UI_GPU_LIMIT_GB` to it |
 | first open of a clip is slow | frames are fetched as JPEGs and prefetched 20 ahead; 1080p ≈ 285 KB/frame. Re-visited frames come from browser cache |
 | Add from pod: "Not under an allowed folder" / folder missing | `set -gx LABEL_UI_MEDIA_ROOTS /your/data:/other` and restart `start_primary.sh` |
 | video shows "Failed: OpenCV cannot open" | codec not in OpenCV's ffmpeg: convert on the pod (`ffmpeg -i in.mkv -c:v libx264 out.mp4`) or add a folder of JPEG frames instead |
@@ -56,7 +59,7 @@
 | YOLO export: "No clip is marked Done" / "Give these objects a class first" | set finished clips to Done in the Videos list / give the named objects a class (`Shift+1`..`Shift+6`) |
 | Propagate says there is nothing to do | every frame in the range already has an up-to-date mask. Tick **Redo** to track it again |
 | second text prompt overwrote the first class (old version) | fixed in v4: each text/box prompt gets new object ids |
-| slow frame stepping | frames are JPEG q85 (~250–430 kB at 720p–1080p); `set -gx LABEL_UI_JPEG_QUALITY 75` before adding videos makes them smaller |
+| slow frame stepping | `set -gx LABEL_UI_FRAME_JPEG_QUALITY 75` (default 90) before `start_primary.sh` makes the pictures smaller; for clips stored as JPEG frames set `LABEL_UI_JPEG_QUALITY` (default 95) before adding them |
 | downloaded export zip is invalid (old version) | fixed: the link was absolute and broke behind the Run:ai path prefix. The zip is also on the pod (path shown under the progress bar) |
 
 ## Fallback (KasmVNC + X-AnyLabeling)

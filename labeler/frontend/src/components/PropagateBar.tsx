@@ -4,7 +4,9 @@ import { useAnnotationStore } from "../store/annotationStore";
 import { describeQueued, isRunning, labelOf, memoryText, planNext, queuePropagation, unqueue, startPropagation, stopPropagation, useObjectWork, usePropagationStore, type Direction, type PropagationOptions } from "../store/propagationStore";
 import type { PropagatePlan } from "../api/sam";
 import { useProjectStore } from "../store/projectStore";
+import { finishedText } from "../store/reviewStore";
 import { useTrackStore } from "../store/trackStore";
+import { say } from "../utils/say";
 import HelpTip from "./HelpTip";
 
 export default function PropagateBar() {
@@ -12,7 +14,8 @@ export default function PropagateBar() {
   const sessionId = useAnnotationStore((state) => state.sessionId);
   const linked = useAnnotationStore((state) => state.sessionObjectIds);
   const objects = useProjectStore((state) => state.objects);
-  const tracked = linked.filter(id => objects.some(object => object.objectId === id));  // deleting masks can delete an object
+  const open = new Set(objects.filter(object => !object.finished).map(object => object.objectId));
+  const tracked = linked.filter(id => open.has(id));  // deleting masks can delete an object
   const tracks = useTrackStore((state) => state.tracks);
   const { run, stopping, frame, done, total, message, alert, speed, next, queue, results } = usePropagationStore();
   const selectedId = useProjectStore((state) => state.selectedObjectId);
@@ -28,7 +31,7 @@ export default function PropagateBar() {
   useEffect(() => { try { localStorage.setItem("propagateDirection", direction); } catch { /* private mode */ } }, [direction]);
 
   const options = (include: (id: number) => boolean = () => true): PropagationOptions => ({ objectIds: tracked.filter(include),
-    others: objects.map(object => object.objectId).filter(id => id > 0 && !tracked.includes(id) && include(id)),
+    others: [...open].filter(id => id > 0 && !tracked.includes(id) && include(id)),
     start: Math.min(start, end), end: Math.max(start, end), direction, redo });
 
   // The number on the button is what the run will do, so the server plans it again after every change that matters.
@@ -42,6 +45,8 @@ export default function PropagateBar() {
 
   function enqueue(objectId?: number) {
     if (objectId !== undefined && objectId < 0) return;  // SAM has not made it yet
+    const finished = finishedText(objectId);
+    if (finished) { say(finished); return; }
     queuePropagation(options(), objectId);
     setRedo(false);
   }
@@ -53,6 +58,8 @@ export default function PropagateBar() {
       else void stopPropagation();
       return;
     }
+    const finished = onlySelected ? finishedText(selected) : undefined;
+    if (finished) { say(finished); return; }
     void startPropagation(options((id) => !onlySelected || id === selected));
     setRedo(false);
   }

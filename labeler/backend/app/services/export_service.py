@@ -7,6 +7,7 @@ from threading import RLock
 
 from app.services.annotation_store import AnnotationStore
 from app.services import annotation_database
+from app.services.modality import ModalityService, runs
 from app.utils.rle import encode_rle
 from app.utils.mask import read_mask_png
 from app.utils.project_registry import project_root
@@ -16,9 +17,11 @@ class ExportService:
     def __init__(self, projects_dir: Path, store: AnnotationStore | None = None):
         self.projects_dir = projects_dir
         self.store = store or AnnotationStore(projects_dir)
+        self.modality = ModalityService(projects_dir, self.store)
         self._lock = RLock()
         self._progress: Callable[[float, str], None] | None = None
         self._snapshot: dict | None = None
+        self._project_id = ''
 
     def _report(self, value: float, stage: str) -> None:
         if self._progress:
@@ -47,16 +50,19 @@ class ExportService:
             try:
                 self._report(1, 'Reading project')
                 root = project_root(self.projects_dir, project_id)
+                self._project_id = project_id
                 project = self._project(root)
                 videos = (project.get('videos') or [self._legacy_video(project)]) if export_format == 'all_videos_zip' else [self._active_video(project)]
-                revisions = []
+                revisions, tags = [], []
                 for video in videos:
                     base = self._video_root(root, video)
                     with annotation_database.connect(base / 'annotations.json', {'project_id': project_id}):
                         pass
                     stat = (base / 'annotations.sqlite3').stat()
                     revisions.append((video.get('video_id'), stat.st_mtime_ns, stat.st_size))
-                fingerprint = hashlib.sha256(json.dumps([project, revisions, export_format, 4], sort_keys=True).encode()).hexdigest()[:20]
+                    if 'coco' in export_format or export_format == 'all_videos_zip':
+                        tags.append(self._modality(video))
+                fingerprint = hashlib.sha256(json.dumps([project, revisions, tags, export_format, 5], sort_keys=True).encode()).hexdigest()[:20]
                 cache = root / 'exports' / f'{export_format}-{fingerprint}.zip'
                 if cache.exists():
                     self._report(99, 'Reusing existing export')
@@ -116,7 +122,7 @@ class ExportService:
         self._report(80, 'Building COCO JSON')
         out = base / 'exports' / 'coco_video_json.zip'
         with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
-            archive.writestr('coco_video.json', json.dumps({'videos': [self._coco_video_record(video)],
+            archive.writestr('coco_video.json', json.dumps({'videos': [{**self._coco_video_record(video), 'modality': self._modality(video)}],
                                                          'annotations': annotations}, ensure_ascii=False, indent=2))
         self._report(95, 'COCO JSON packed')
         return out
@@ -139,7 +145,7 @@ class ExportService:
                 self._report(low, f'Processing video {index + 1}/{len(videos)}')
                 data = self._data(root, base)
                 annotations = self._coco_annotations(root, base, video, data=data, bounds=(low, middle))
-                record = self._coco_video_record(video)
+                record = {**self._coco_video_record(video), 'modality': self._modality(video)}
                 merged_videos.append(record)
                 archive.writestr(f'{prefix}/video.json', json.dumps(video, ensure_ascii=False, indent=2))
                 archive.writestr(f'{prefix}/annotations.json', json.dumps(data, ensure_ascii=False, indent=2))
@@ -200,6 +206,10 @@ class ExportService:
                 self._report(low + (high - low) * len(annotations) / total,
                              f'Encoding mask {len(annotations)}/{total}')
         return annotations
+
+    def _modality(self, video: dict) -> list:
+        """[first frame, last frame, 'rgb' | 'ir' | 'unsure'] for the whole clip."""
+        return runs(self.modality.tags(self._project_id, video))
 
     def _active_video(self, project: dict) -> dict:
         active_video_id = project.get("active_video_id")

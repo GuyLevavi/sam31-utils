@@ -1,7 +1,7 @@
 import { api } from "./client";
 import type { FrameAnnotation, MaskPolygon } from "../types/annotation";
 
-const MAX_CACHED_FRAME_ANNOTATIONS = 240;
+const MAX_CACHED_FRAME_ANNOTATIONS = 600;
 const frameAnnotationCache = new Map<string, { annotation: FrameAnnotation; lastUsed: number }>();
 const frameAnnotationRequests = new Map<string, Promise<FrameAnnotation>>();
 // Bumped on every invalidation/forced reload so a response that was already in flight
@@ -126,7 +126,26 @@ export async function batchDeleteAnnotations(
     deleted_prompts: number;
     deleted_object_ids: number[];
     affected_frames: number[];
+    undo: string;
   };
+}
+
+const forVideo = (videoId?: string) => ({ params: videoId ? { video_id: videoId } : undefined });
+
+/** Take back an edit. The new token does it again. moved: numbers taken meanwhile. changed: nothing was done, because the
+ *  object got newer masks or edits since. */
+export async function undoEdit(projectId: string, token: string, videoId?: string, sessionId?: string) {
+  const { data } = await api.post(`/projects/${projectId}/annotations/undo/${token}`, {}, { params: { video_id: videoId, session_id: sessionId } });
+  invalidateVideoAnnotations(projectId, videoId);
+  return data as { changed?: boolean; undo: string; moved: Record<number, number>; gone: number[]; objects: any[] };
+}
+
+/** [frame, state, origin] of masks that were out of date, to take an accept back. */
+export type AcceptedMask = [number, number, number | null];
+
+export async function reviewObject(projectId: string, objectId: number, change: { finished?: boolean; accept?: [number, number]; restore?: AcceptedMask[] }, videoId?: string) {
+  const { data } = await api.put(`/projects/${projectId}/annotations/review/${objectId}`, change, forVideo(videoId));
+  return data as { object: any; accepted: AcceptedMask[] };
 }
 
 function normalizeFrameAnnotation(data: any): FrameAnnotation {

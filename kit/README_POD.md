@@ -101,6 +101,12 @@ a faded row is not part of the run. Dragging the red line shows picture and mask
 Propagate never tracks it outside them, also with Redo. `Delete` removes it from the current frame for good. The same key on the
 same frame takes it back, and hidden masks return. Left click the object on a later frame if it comes back into the picture.
 
+**Undo and redo (v14):** `Ctrl+Z` and `Ctrl+Y`, or the arrows above the picture, for every change on the clip since the page was
+loaded: clicks, drawn masks, deleted objects, classes, start and end, skips, finished marks. Propagate itself is not undone.
+
+**Finished (v14):** `C` says the out-of-date masks around this frame are good as they are, `Shift+C` all of the object's. `F` marks the
+whole object as finished: Propagate and clicks leave it alone until `F` opens it again. The YOLO export is not changed by it.
+
 **Skip frames (`X`):** press it on the first bad frame and again on the last one (`Esc` cancels); on a skipped frame it
 removes that range. Masks stay and tracking still runs through; only the YOLO export leaves these frames out.
 
@@ -110,6 +116,16 @@ removes that range. Masks stay and tracking still runs through; only the YOLO ex
 limit of 16 and 16 objects cost little more than one. It goes fastest when the objects were clicked on the same frame. SAM
 keeps only the last 16 frames, so memory does not grow with the length of the clip. `SAM_TRACK_FROM_MASKS=false` goes back to
 SAM's own session tracking (at most 16 objects, all lost when the session ends).
+
+**RGB and IR (v13):** the strip under the frame numbers shows which frames are RGB and which IR. `S` jumps to the next switch,
+`Shift+S` back: check the masks there first. A red outline marks a switch that flips back and forth; `Shift+X` there leaves it out of
+the export. Click the strip to correct a stretch. Clips made with `explore/prepare.py` bring the tags in a `.json` beside the video;
+other clips are judged by color (gray = IR), which dark RGB or color-palette IR can fool. The YOLO export writes the tag of every
+image to `frames.csv`, and `data_rgb.yaml` / `data_ir.yaml` to score a model on the RGB or IR val images only.
+
+**Clips added before v13:** run `bash scripts/check_frames.sh` once. Older versions read wrong frames from most `.ts`, `.mpg` and
+`.avi` files and from some `.mp4` files made with `ffmpeg -c copy`. `--fix` (labeler stopped) repairs the clips it finds; their
+labels need checking.
 
 **Marking during a run (v12):** keep clicking on the clip while Propagate works on it: new objects, corrections, undo, start and
 end, drawing, deleting. A click waits for the frame SAM is on. The run then tracks what you touched again from there. Find all
@@ -131,7 +147,8 @@ bash scripts/performance.sh            # every run with fps and highest memory u
 bash scripts/performance.sh --watch    # live
 ```
 RAM is that of the pod, from its cgroup, without what the kernel can give back (file cache); `labeler` is the labeler's own
-share. GPU memory is what `nvidia-smi` reports, other programs included. `save%` is the share of time spent writing masks.
+share. GPU memory is what the driver and `nvidia-smi` report, the higher of the two, other programs included. `bash scripts/performance.sh
+--check` prints all of them side by side; if the total is not your share of the GPU, set `LABEL_UI_GPU_LIMIT_GB`. `save%` is the share of time spent writing masks.
 
 **High memory:** the page shows a warning from 85% of the pod's RAM limit, or 90% of the GPU. At 92% (GPU 97%) Propagate stops by
 itself, before the pod is killed; all finished frames are saved and the next run continues from there. Memory that SAM holds but

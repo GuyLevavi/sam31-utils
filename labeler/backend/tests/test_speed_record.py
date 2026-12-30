@@ -42,8 +42,32 @@ class PerformanceTests(unittest.TestCase):
             self.assertIn('fps', monitor.end(monitor.begin('a', 1, 1, lambda row: None), 'done'))
 
     def test_part_of_a_gpu_reports_no_load(self):
-        with patch.object(performance.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '100, 40960, [N/A]\n20480, 40960, [N/A]\n')):
+        with self.smi('0, GPU-a, 100, 40960, [N/A], [N/A]\n1, GPU-b, 20480, 40960, [N/A], [N/A]\n'):
             self.assertEqual(performance.gpu_memory(), {'gpu_used_gb': 20.0, 'gpu_total_gb': 40.0})
+            with patch.dict(performance.os.environ, CUDA_VISIBLE_DEVICES='GPU-a'):
+                self.assertEqual(performance.gpu_memory()['gpu_used_gb'], 100 / 1024)
+
+    @staticmethod
+    def smi(rows, xml=''):
+        return patch.object(performance.subprocess, 'run', side_effect=lambda command, **_: subprocess.CompletedProcess([], 0, xml if '-x' in command else rows))
+
+    def test_a_slice_of_a_gpu_is_not_the_whole_one(self):
+        xml = '<nvidia_smi_log><gpu><fb_memory_usage><total>81559 MiB</total><used>70000 MiB</used></fb_memory_usage><mig_devices><mig_device><fb_memory_usage>' \
+              '<total>40960 MiB</total><used>10240 MiB</used></fb_memory_usage></mig_device></mig_devices></gpu></nvidia_smi_log>'
+        with self.smi('0, GPU-a, 70000, 81559, [N/A], Enabled\n', xml):
+            self.assertEqual(performance.gpu_memory(), {'gpu_used_gb': 10.0, 'gpu_total_gb': 40.0})
+
+    def test_two_sources_for_the_gpu(self):
+        own = lambda used, total: patch.object(performance, 'torch_memory', return_value={'gpu_used_gb': used, 'gpu_total_gb': total, 'gpu_sam_gb': 12.0, 'gpu_spare_gb': 1.0})
+        seen = lambda smi: tuple(performance.gpu_memory(smi)[name] for name in ('gpu_used_gb', 'gpu_total_gb'))
+        with own(20.0, 40.0):
+            self.assertEqual(seen({'gpu_used_gb': 22.0, 'gpu_total_gb': 40.0}), (22.0, 40.0))  # the same GPU: the higher use
+            self.assertEqual(seen({'gpu_used_gb': 60.0, 'gpu_total_gb': 80.0}), (20.0, 40.0))  # nvidia-smi tells about all of it
+            self.assertEqual(seen({}), (20.0, 40.0))
+        with own(60.0, 80.0):
+            self.assertEqual(seen({'gpu_used_gb': 15.0, 'gpu_total_gb': 40.0}), (15.0, 40.0))
+            with patch.object(performance, 'GPU_LIMIT', 40.0):
+                self.assertEqual(seen({'gpu_used_gb': 60.0, 'gpu_total_gb': 80.0}), (12.6, 40.0))
 
     def cgroup(self, folder, files):
         folder = self.path.parent / folder
@@ -55,18 +79,18 @@ class PerformanceTests(unittest.TestCase):
         gb, root, own = 2 ** 30, self.path.parent, self.path.parent / 'own'
         stat = f'anon {gb}\nactive_file {gb}\ninactive_file {2 * gb}\nslab_reclaimable {gb}\n'
         self.cgroup('v2', {'memory.stat': stat, 'memory.current': f'{10 * gb}\n', 'memory.max': f'{64 * gb}\n'})
-        self.assertEqual(performance._cgroup(root / 'v2', own), (6.0, 64.0))
+        self.assertEqual(performance._cgroup(root / 'v2', own), (6.0, 64.0, 2.0))
         self.cgroup('v2', {'memory.max': 'max\n'})
-        self.assertEqual(performance._cgroup(root / 'v2', own), (6.0, None))
+        self.assertEqual(performance._cgroup(root / 'v2', own), (6.0, None, 2.0))
         stat = f'active_file 0\ntotal_active_file {gb}\ntotal_inactive_file {gb}\n'
         self.cgroup('v1/memory', {'memory.stat': stat, 'memory.usage_in_bytes': str(5 * gb), 'memory.limit_in_bytes': str(32 * gb)})
-        self.assertEqual(performance._cgroup(root / 'v1', own), (3.0, 32.0))
+        self.assertEqual(performance._cgroup(root / 'v1', own), (3.0, 32.0, 1.0))
         self.cgroup('v1/memory', {'memory.limit_in_bytes': '9223372036854771712'})
-        self.assertEqual(performance._cgroup(root / 'v1', own), (3.0, None))
+        self.assertEqual(performance._cgroup(root / 'v1', own), (3.0, None, 1.0))
         self.assertIsNone(performance._cgroup(root / 'none', own))
 
     def memory(self, used, **gpu):
-        return patch.multiple(performance, ram=lambda: {'ram_used_gb': used, 'ram_limit_gb': 100.0}, gpu_memory=lambda: gpu)
+        return patch.multiple(performance, ram=lambda: {'ram_used_gb': used, 'ram_limit_gb': 100.0}, gpu_memory=lambda smi=None: gpu)
 
     def test_high_memory_warns_and_nearly_full_stops(self):
         monitor, reports, stopped = PerformanceMonitor(self.path), [], []
