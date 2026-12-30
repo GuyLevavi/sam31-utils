@@ -6,6 +6,7 @@
 Run it again after adding clips or models: only the missing frames and predictions are computed.
 """
 import hashlib
+import json
 import os
 from itertools import combinations, cycle
 from pathlib import Path
@@ -23,20 +24,24 @@ from omegaconf import DictConfig, OmegaConf
 from torchvision.ops import batched_nms
 from ultralytics import YOLO
 
+from prepare import VIDEO_TYPES, measure, modality
+
 COLORS = ["#00e5ff", "#ff9100", "#ff40ff", "#76ff03", "#ffea00", "#ff1744"]     # one per model; readable on gray IR
-VIDEO_TYPES = {".mp4", ".mov", ".avi", ".mkv", ".ts", ".m4v", ".mpg", ".mpeg"}
 
 
 def crop_and_tag(frame: np.ndarray, cfg: DictConfig) -> tuple[np.ndarray, dict]:
     """Crop a full BGR frame to B, and tag it from what lies outside B and the color inside it."""
     x, y, w, h = cfg.crop_b_left, cfg.crop_b_top, cfg.crop_b_width, cfg.crop_b_height
-    crop = frame[y:y + h, x:x + w]
-    outside = np.ones(frame.shape[:2], bool)
-    outside[y:y + h, x:x + w] = False
-    black = float((frame.max(axis=2)[outside] <= cfg.ir.black_level).mean())
-    color = float((crop.max(axis=2) - crop.min(axis=2)).mean())
-    modality = "rgb" if black < cfg.ir.min_black else "ir" if color <= cfg.ir.max_color else "unsure"
-    return crop, {"modality": modality, "outside_black": black, "color": color}
+    black, color = (float(v[0]) for v in measure(frame[None], (x, y, w, h), cfg.ir.black_level))
+    return frame[y:y + h, x:x + w], {"modality": modality(black, color, cfg.ir.min_black, cfg.ir.max_color),
+                                     "outside_black": black, "color": color}
+
+
+def prepared(video: Path) -> dict | None:
+    """What prepare.py wrote next to a clip: it is cropped and tagged already."""
+    about = video.with_suffix(".json")
+    info = json.loads(about.read_text()) if about.exists() else {}
+    return info if "source_frame" in info else None
 
 
 def check_boxes(cfg: DictConfig) -> None:
@@ -48,17 +53,22 @@ def check_boxes(cfg: DictConfig) -> None:
         raise ValueError("crop_b is all of frame_a, so nothing is left outside it to recognize IR by")
 
 
-def add_clips(dataset: fo.Dataset, cfg: DictConfig) -> None:
-    """Sample every clip that is not in the dataset yet."""
+def find_videos(cfg: DictConfig) -> list[Path]:
     root = Path(cfg.videos).resolve()
     videos = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.suffix.lower() in VIDEO_TYPES)
     if not videos:
         raise FileNotFoundError(f"No videos in {root}")
+    return videos
+
+
+def add_clips(dataset: fo.Dataset, videos: list[Path], cfg: DictConfig) -> None:
+    """Sample every clip that is not in the dataset yet."""
     done = set(dataset.distinct("video") if dataset.has_sample_field("video") else [])
     for video in (v for v in videos if str(v) not in done):
         capture = cv2.VideoCapture(str(video))
         size = [int(capture.get(p)) for p in (cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT)]
-        if size != [cfg.frame_a_width, cfg.frame_a_height]:
+        info = prepared(video)
+        if not info and size != [cfg.frame_a_width, cfg.frame_a_height]:
             raise ValueError(f"{video} is {size[0]}x{size[1]}, but frame_a is {cfg.frame_a_width}x{cfg.frame_a_height}")
         rate = capture.get(cv2.CAP_PROP_FPS)
         step = max(1, round(rate / cfg.fps))
@@ -70,7 +80,11 @@ def add_clips(dataset: fo.Dataset, cfg: DictConfig) -> None:
             if number % step == 0:
                 ok, frame = capture.retrieve()
                 if ok:
-                    crop, tags = crop_and_tag(frame, cfg)
+                    if info:
+                        crop, tags = frame, {k: info[k][number] for k in ("modality", "outside_black", "color")}
+                        tags |= {"source": info["source"], "source_frame": info["source_frame"][number]}
+                    else:
+                        crop, tags = crop_and_tag(frame, cfg)
                     path = folder / f"{number:06d}.jpg"
                     cv2.imwrite(str(path), crop, [cv2.IMWRITE_JPEG_QUALITY, 95])
                     samples.append(fo.Sample(filepath=str(path), video=str(video), clip=folder.name, frame=number,
@@ -219,8 +233,11 @@ def embed(dataset: fo.Dataset, shown: fo.DatasetView, cfg: DictConfig) -> None:
 
 @hydra.main(version_base="1.3", config_path="conf", config_name="config")
 def main(cfg: DictConfig) -> None:
-    source = {k: cfg[k] for k in cfg if k == "fps" or k.startswith(("frame_a_", "crop_b_"))}
-    check_boxes(cfg)
+    videos = find_videos(cfg)
+    if not all(prepared(v) for v in videos):
+        check_boxes(cfg)                # A and B may stay ??? when every clip comes from prepare.py
+    source = {k: None if OmegaConf.is_missing(cfg, k) else cfg[k]
+              for k in cfg if k == "fps" or k.startswith(("frame_a_", "crop_b_"))}
     for name in cfg.models:
         model_settings(name, cfg)       # a missing file should stop here, not after an hour
     dataset = fo.load_dataset(cfg.name, create_if_necessary=True)
@@ -231,7 +248,7 @@ def main(cfg: DictConfig) -> None:
     dataset.info.setdefault("covers", {})
     dataset.save()
 
-    add_clips(dataset, cfg)
+    add_clips(dataset, videos, cfg)
     print("Frames:", dataset.count_values("modality"))
     for name in cfg.models:
         run_model(dataset, name, cfg)
