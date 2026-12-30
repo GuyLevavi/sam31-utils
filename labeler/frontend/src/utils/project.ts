@@ -54,7 +54,7 @@ export function normalizeProject(data: RawProject) {
 
 export function normalizeObject(obj: any): TrackedObject { // eslint-disable-line @typescript-eslint/no-explicit-any
   return { objectId: obj.object_id, trackId: obj.track_id, category: obj.category, color: obj.color,
-    visible: obj.visible, locked: obj.locked, createdFrame: obj.created_frame };
+    visible: obj.visible, locked: obj.locked, createdFrame: obj.created_frame, finished: Boolean(obj.finished) };
 }
 
 export function applyProjectPayload(data: ProjectPayload) {

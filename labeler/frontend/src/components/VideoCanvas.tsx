@@ -1,8 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getFrameAnnotations, saveBBoxAnnotation, savePolygonAnnotation } from "../api/annotation";
 import { useAnnotationStore } from "../store/annotationStore";
 import { addClick, clickPoint, useClickStore } from "../store/clickStore";
+import { nameOf, refOf } from "../store/historyStore";
 import { useProjectStore } from "../store/projectStore";
+import { changeBlocked } from "../store/propagationStore";
+import { finishedText } from "../store/reviewStore";
+import { recordToken, showChange } from "../store/tokenEdits";
+import { pictureIsCurrent, useViewStore } from "../store/viewStore";
 import { objectsAt } from "../utils/hit";
 import { displayBoxToImageBox, displayToImageCoord } from "../utils/coordinate";
 import { lookOf } from "../utils/look";
@@ -33,18 +38,17 @@ export default function VideoCanvas() {
   const [manualPolygon, setManualPolygon] = useState<Array<[number, number]>>([]);
   const zoomAnchor = useRef<{ x: number; y: number; clientX: number; clientY: number }>();
   const { project, objects, selectedObjectId, setObjects, setSelectedObjectId } = useProjectStore();
-  const { frameIndex, sessionObjectIds, tool, box, zoom, fit, setBox, setZoom } = useAnnotationStore();
+  const { frameIndex: wanted, sessionObjectIds, tool, box, zoom, fit, setBox, setZoom } = useAnnotationStore();
+  const frameIndex = useViewStore((state) => state.shown) ?? wanted;  // what is on screen, where the mouse draws
   const pointSets = useClickStore((state) => state.points);
   const waiting = useClickStore((state) => state.busy);
   const selectedObject = objects.find((object) => object.objectId === selectedObjectId);
   const promptColor = selectedObject ? lookOf(selectedObject.objectId).color : undefined;
   const pointing = tool === "point";
 
-  const imageUrl = useMemo(() => {
-    if (!project || project.frameCount === 0) return "";
-    const params = project.activeVideoId ? `?video_id=${project.activeVideoId}` : "";
-    return `api/projects/${project.projectId}/frames/${frameIndex}${params}`;
-  }, [project, frameIndex]);
+  const { owner, shown, image, slow, failed } = useViewStore();
+  const picture = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { picture.current?.replaceChildren(...(image ? [image] : [])); }, [image, Boolean(project?.frameCount)]);
 
   // Fit the frame to the space there is, until the user zooms.
   useLayoutEffect(() => {
@@ -134,8 +138,9 @@ export default function VideoCanvas() {
       if (isEditableTarget(event.target)) return;
       if (tool !== "manual-polygon" && tool !== "manual-bbox") return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-        if (tool === "manual-polygon" && manualPolygon.length > 0) {
+        if (tool === "manual-polygon" && manualPolygon.length > 0 && !event.shiftKey) {
           event.preventDefault();
+          event.stopImmediatePropagation();  // the corner, not the last edit
           undoManualPolygonPoint();
         }
         return;
@@ -145,8 +150,8 @@ export default function VideoCanvas() {
         clearManualDraft();
       }
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [tool, manualPolygon.length]);
 
   function localPoint(event: React.PointerEvent) {
@@ -189,6 +194,10 @@ export default function VideoCanvas() {
       return;
     }
     if (event.button !== 0) return;
+    if (tool.startsWith("manual")) {
+      const stop = !pictureIsCurrent() ? `Frame ${wanted} is still loading.` : changeBlocked() ?? finishedText(selectedObjectId);
+      if (stop) { say(stop); return; }
+    }
     if (pointing) {
       addClick(event.shiftKey ? "new" : "current", { ...image, label: 1 });
     } else if (tool === "box" || tool === "manual-bbox") {
@@ -282,7 +291,7 @@ export default function VideoCanvas() {
     try {
       const saved = await saveBBoxAnnotation(project.projectId, frameIndex, selectedObjectId, box, project.activeVideoId, { allowOverwrite: selectedObjectId !== undefined });
       applyManualObject(saved.object);
-      useAnnotationStore.getState().refreshOverlay();
+      drawn(saved, frameIndex);
       setBox(undefined);
     } catch (error) {
       say(requestError(error, "Failed to save manual bbox."));
@@ -300,7 +309,7 @@ export default function VideoCanvas() {
       const polygons = existingObject ? [...(existingObject.polygons ?? []), polygon] : [polygon];
       const saved = await savePolygonAnnotation(project.projectId, frameIndex, objectId, polygons, project.activeVideoId, { allowOverwrite: Boolean(objectId) });
       applyManualObject(saved.object);
-      useAnnotationStore.getState().refreshOverlay();
+      drawn(saved, frameIndex);
       setManualPolygon([]);
     } catch (error) {
       say(requestError(error, "Failed to save manual polygon."));
@@ -337,10 +346,13 @@ export default function VideoCanvas() {
   return (
     <main className="canvas-wrap" onContextMenu={(event) => event.preventDefault()}>
       <CanvasBar />
+      <div className="canvas-area">
+      {(failed || slow) && <div className={`frame-loading ${failed ? "failed" : ""}`} role="status">{!failed && <span className="spinner" />}{failed ? `Frame ${wanted} could not be loaded. Trying again…` : `Loading frame ${wanted}…`}</div>}
       <div ref={shellRef} className="canvas-shell">
       <div ref={stageRef} className="canvas-stage" style={{ width: project.width * zoom, height: project.height * zoom }}>
         <div
           ref={containerRef}
+          data-frame={shown}
           className={`video-canvas ${pan ? "panning" : pointing ? "pointing" : ""}`}
           style={{
             aspectRatio: `${project.width} / ${project.height}`,
@@ -353,8 +365,8 @@ export default function VideoCanvas() {
           onPointerUp={pointerUp}
           onPointerCancel={pointerUp}
         >
-          <img draggable={false} src={imageUrl} />
-          <MaskLayer containerRef={containerRef} />
+          <div ref={picture} className="picture" />
+          {shown !== undefined && <MaskLayer key={owner} frameIndex={shown} containerRef={containerRef} />}
         {box && <BoxOverlay box={box} selected color={promptColor} onDragStart={startBoxDrag} />}
         {selectedObject && (pointSets[selectedObject.objectId]?.[frameIndex] ?? []).map((point, index) => (
           <span
@@ -394,14 +406,22 @@ export default function VideoCanvas() {
         </div>
       </div>
       </div>
+      </div>
     </main>
   );
+}
+
+function drawn(saved: { undo: string; object: { object_id: number } }, frame: number) {
+  const ref = refOf(saved.object.object_id);
+  recordToken(saved.undo, [ref], () => `mask drawn for ${nameOf(ref)}`, frame);
+  void showChange();
 }
 
 /** Select the next (1) or previous (-1) visible object, going round at the ends. */
 export function cycleObject(step: number) {
   const { objects, selectedObjectId, setSelectedObjectId } = useProjectStore.getState();
-  const visible = objects.filter((object) => object.visible);
+  const { hideFinished } = useAnnotationStore.getState();
+  const visible = objects.filter((object) => object.visible && !(hideFinished && object.finished));
   if (!visible.length) return;
   const at = visible.findIndex((object) => object.objectId === selectedObjectId);
   setSelectedObjectId(visible[at < 0 ? (step > 0 ? 0 : visible.length - 1) : (at + step + visible.length) % visible.length].objectId);

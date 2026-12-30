@@ -9,6 +9,7 @@ from app.api import annotations as annotations_api, projects as projects_api, sa
 from app.schemas.annotation import ManualPolygonRequest
 from app.schemas.sam import PropagateRequest, SegmentRequest
 from app.services.annotation_store import AnnotationStore
+from app.services.undo import UndoStore
 from app.services.performance import PerformanceMonitor
 from app.services.sam_tracker import _inner_point, _without_specks
 from app.utils.mask import read_mask_png
@@ -59,6 +60,11 @@ class TrackFromMasksTests(ProjectCase):
             memory.clear()
         self.sam, self.store = FakeSam(), AnnotationStore(self.root)
         videos = SimpleNamespace(active_video_id=lambda p, v: v, video_path=lambda p, v: self.root / 'p/videos' / v, video_info=lambda p, v: self.project['videos'][0])
+        self.undo = UndoStore(self.store)
+        for api in (sam_api, projects_api, annotations_api):
+            patcher = patch.object(api, 'undo_store', self.undo)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         for api in (sam_api, projects_api):
             patcher = patch.multiple(api, sam_service=self.sam, annotation_store=self.store, video_service=videos, settings=SimpleNamespace(projects_dir=self.root))
             patcher.start()

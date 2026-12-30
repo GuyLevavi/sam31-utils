@@ -64,18 +64,18 @@ class ModalityService:
     def view(self, project_id: str, video: dict) -> dict:
         """For the timeline. state: ready, looking (ask again) or failed."""
         if video.get("import_state") not in (None, "ready") or not int(video.get("frame_count") or 0):
-            return {"state": "failed", "origin": None, "runs": [], "fixed": [], "switches": [], "messy": []}
+            return {"state": "failed", "origin": None, "runs": [], "fixed": [], "fixes": [], "switches": [], "messy": []}
         folder, future = self._start(project_id, video)
         error = future.exception() if future is not None and future.done() else None
         if error is not None:
             logger.warning("RGB/IR of %s not found: %s", video.get("name"), error)
         elif future is not None:
-            return {"state": "looking", "origin": None, "runs": [], "fixed": [], "switches": [], "messy": []}
+            return {"state": "looking", "origin": None, "runs": [], "fixed": [], "fixes": [], "switches": [], "messy": []}
         tags, origin = self._automatic(folder, video) or (["unsure"] * int(video["frame_count"]), None)
         fixes = self.store.modality_fixes(project_id, video.get("video_id"))
         found, fps = runs(_corrected(tags, fixes)), float(video.get("fps") or 0) or 10
         first, messy = switches(found, fps)
-        return {"state": "ready" if origin else "failed", "origin": origin, "runs": found, "fixed": [fix[:2] for fix in fixes], "switches": first, "messy": messy}
+        return {"state": "ready" if origin else "failed", "origin": origin, "runs": found, "fixed": [fix[:2] for fix in fixes], "fixes": fixes, "switches": first, "messy": messy}
 
     def tags(self, project_id: str, video: dict) -> list[str]:
         """One tag per frame, for the exports. Waits for the frames to be looked at; what cannot be read is unsure."""

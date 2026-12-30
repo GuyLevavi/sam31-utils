@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import { isCurrentProject } from "../utils/project";
 import { requestError, say } from "../utils/say";
 import { useAnnotationStore } from "./annotationStore";
+import { record } from "./historyStore";
 import { useProjectStore } from "./projectStore";
 import { addSkip } from "./skipStore";
 import { useTrackStore, type FrameRange } from "./trackStore";
@@ -16,11 +17,12 @@ interface ModalityData {
   origin: "clip.json" | "gray" | null;  // gray: judged by color only
   runs: [number, number, Modality][];
   fixed: FrameRange[];  // corrected by hand
+  fixes: [number, number, Modality][];  // the same with their tags
   switches: number[];   // the first frame after each settled stretch
   messy: FrameRange[];  // frames between two settled stretches
 }
 
-const NONE: ModalityData = { state: "looking", origin: null, runs: [], fixed: [], switches: [], messy: [] };
+const NONE: ModalityData = { state: "looking", origin: null, runs: [], fixed: [], fixes: [], switches: [], messy: [] };
 export const useModalityStore = create<ModalityData>(() => NONE);
 
 const params = (videoId?: string) => ({ params: videoId ? { video_id: videoId } : undefined });
@@ -52,9 +54,18 @@ export async function setModality(start: number, end: number, tag: Modality | nu
   try {
     const { data } = await api.put<ModalityData>(`/projects/${projectId}/annotations/modality`, { start, end, tag }, params(activeVideoId));
     if (!isCurrentProject(projectId, activeVideoId)) return;
+    const before = useModalityStore.getState().fixes;
     useModalityStore.setState(data);
+    record({ text: () => `RGB/IR of frames ${start} to ${end}`, frame: start, undo: () => putFixes(before), redo: () => putFixes(data.fixes) });
     say(tag ? `Frames ${start}–${end} are ${MODALITY_NAMES[tag]} now.` : `Frames ${start}–${end} have their automatic tag again.`);
   } catch (error) { say(requestError(error)); }
+}
+
+async function putFixes(fixes: ModalityData["fixes"]) {
+  const project = useProjectStore.getState().project;
+  if (!project) return;
+  const { data } = await api.put<ModalityData>(`/projects/${project.projectId}/annotations/modality/fixes`, { fixes }, params(project.activeVideoId));
+  if (isCurrentProject(project.projectId, project.activeVideoId)) useModalityStore.setState(data);
 }
 
 export function jumpToSwitch(direction: -1 | 1): void {

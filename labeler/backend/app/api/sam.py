@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.api.deps import annotation_store, export_jobs, performance, sam_service, settings, video_service, account_store
+from app.api.deps import annotation_store, export_jobs, performance, sam_service, settings, undo_store, video_service, account_store
 from app.api.numbers import NumbersInUse, changing_numbers, keeps_numbers
 from app.services.sam_pool import GPUCapacityError
 from app.services.gpu_resources import GPUResourceError
@@ -158,6 +158,25 @@ def undo_correction(project_id: str, video_id: str | None, object_id: int, frame
         annotation_store.save_frame_object(project_id, frame_index, known.annotation, is_keyframe=False, video_id=video_id)
         changed = next((f for f in sorted(known.since) if annotation_store.follows(project_id, object_id, frame_index, f, video_id)), None)
         annotation_store.restore_track_state(project_id, object_id, frame_index, known.state if changed is None else (STALE, None), video_id)
+
+
+def corrections_of(project_id: str, video_id: str | None, object_id: int) -> dict[int, Correction]:
+    """As they are now, for undo."""
+    return {key[3]: replace(known, since=set(known.since)) for key, known in _corrections.items() if key[:3] == (project_id, video_id, object_id)}
+
+
+def take_corrections(project_id: str, video_id: str | None, object_id: int) -> dict[int, Correction]:
+    """The object is deleted: what is kept for taking back its clicks must not end up with another object of that number."""
+    keys = [key for key in list(_corrections) if key[:3] == (project_id, video_id, object_id)]
+    return {key[3]: _corrections.pop(key) for key in keys}
+
+
+def object_restored(project_id: str, session_id: str | None, video_id: str | None, object_id: int, corrections: dict[int, Correction] | None) -> None:
+    """A deleted object is back, perhaps with another number."""
+    _unlinked.get(session_id or '', set()).discard(object_id)
+    for frame, known in (corrections or {}).items():
+        annotation = known.annotation and {**known.annotation, 'object_id': object_id, 'track_id': object_id}
+        _corrections[(project_id, video_id, object_id, frame)] = replace(known, annotation=annotation)
 
 
 def clicks_changed(project_id: str, video_id: str | None, object_id: int, frame_index: int) -> None:
@@ -447,6 +466,7 @@ def segment(project_id: str, payload: SegmentRequest, video_id: str | None = Que
 
 def _segment(project_id: str, payload: SegmentRequest, resolved_video_id: str | None, root: Path, image_path: Path, image_size: list[int] | None,
              object_id: int | None, created_object_id: int | None, id_base: int, from_masks: bool, points: list[dict]) -> dict:
+    kept = corrections_of(project_id, resolved_video_id, object_id) if points and object_id is not None else {}
     try:
         if not from_masks and payload.points and created_object_id is None and not payload.retrack and _prompted.get(payload.session_id or '', {}).get(object_id) \
                 and annotation_store.is_lost(project_id, object_id, payload.frame_index, resolved_video_id):
@@ -486,6 +506,18 @@ def _segment(project_id: str, payload: SegmentRequest, resolved_video_id: str | 
         return {"frame_index": payload.frame_index, "objects": {str(object_id): {"object": annotation_store.object_records(project_id, resolved_video_id).get(str(object_id))}}, "session_reset": session_reset}
     objects = {}
     with hold_runs(project_id, resolved_video_id, [object_id] if points else [], join=True):
+        if points and str(object_id) not in annotation_store.object_records(project_id, resolved_video_id):
+            raise HTTPException(status_code=409, detail=f"#{object_id} was deleted while SAM worked on the click.")
+        token = None
+        if not points:
+            token = undo_store.cut(project_id, resolved_video_id, [int(result["object_id"]) for result in results])
+            for item in undo_store.objects(token):
+                item.row = item.row if item.object_id < id_base else None  # it did not exist before
+        elif from_masks:  # else SAM's session would keep the click
+            token = undo_store.cut(project_id, resolved_video_id, [object_id], files={object_id: {payload.frame_index}})
+            for item in undo_store.objects(token):
+                item.extra = kept
+                item.row = item.row if created_object_id is None else None
         for result in results:
             result_object_id = int(result["object_id"])
             obj = annotation_store.ensure_object(
@@ -517,7 +549,9 @@ def _segment(project_id: str, payload: SegmentRequest, resolved_video_id: str | 
             "points": points,
             "text": payload.text,
         }, resolved_video_id)
-    return {"frame_index": payload.frame_index, "objects": objects, "session_reset": session_reset}
+        if token and points:
+            undo_store.seal(token)
+    return {"frame_index": payload.frame_index, "objects": objects, "session_reset": session_reset, "undo": token}
 
 
 def _plan(project_id: str, payload: PropagateRequest, video_id: str | None, left: dict[int, set[int]] | None = None) -> tuple[list[Pass], dict[int, set[int]], dict]:
@@ -536,10 +570,11 @@ def _plan(project_id: str, payload: PropagateRequest, video_id: str | None, left
             need = {o: frames.difference(anchors[o]) for o, frames in need.items()}
         return build_plan(need, anchors, payload.direction, annotation_store.frames_to_refill(project_id, list(anchors), video_id), from_masks), need
 
-    wanted = [int(o) for o in payload.object_ids or sorted(tracked)]
+    finished = {int(k) for k, obj in annotation_store.object_records(project_id, video_id).items() if obj.get('finished')}
+    wanted = [int(o) for o in payload.object_ids or sorted(tracked) if int(o) not in finished]
     plan, need = passes({o: tracked[o] for o in wanted if tracked.get(o)})
     anchors = annotation_store.anchors(project_id, video_id) if payload.others else {}
-    missed, _ = passes({o: anchors[o] for o in payload.others if anchors.get(o) and o not in need})
+    missed, _ = passes({o: anchors[o] for o in payload.others if anchors.get(o) and o not in need and o not in finished})
     return plan, need, {
         "total": sum(len(item) for item in plan), "object_ids": sorted({o for item in plan for o in item.objects}),
         "passes": [[list(item.objects), item.start, item.end] for item in plan],
@@ -595,6 +630,8 @@ def propagate(project_id: str, payload: PropagateRequest, request: Request, vide
                 with run.saving:
                     run.changed.clear()
                 plan, need, summary = _plan(project_id, job, resolved_video_id, None if first else run.left)
+                if first and not need and any(annotation_store.object_records(project_id, resolved_video_id).get(str(o), {}).get('finished') for o in payload.object_ids or []):
+                    raise RuntimeError("These objects are finished. Open one again first (F).")
                 if first and not need:
                     raise RuntimeError("These objects have no mask to track from. Click on each one once, then propagate.")
                 with run.saving:
@@ -712,6 +749,7 @@ def renumber_objects(project_id: str, payload: ResetSessionRequest, video_id: st
             if key[2] in numbers:  # a deleted object's number now belongs to another one
                 number = numbers[key[2]]
                 _corrections[(*key[:2], number, key[3])] = replace(known, annotation=known.annotation and {**known.annotation, 'object_id': number, 'track_id': number})
+        undo_store.renumbered(project_id, resolved_video_id, numbers)
         if payload.session_id in _unlinked:
             _unlinked[payload.session_id] = {numbers[old] for old in _unlinked[payload.session_id] if old in numbers}
     return {"moved": {old: new for old, new in numbers.items() if old != new}, "objects": list(annotation_store.object_records(project_id, resolved_video_id).values())}

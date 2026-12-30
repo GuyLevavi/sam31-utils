@@ -360,6 +360,17 @@ class AnnotationStore:
             self._put_absent(db, object_id, merged)
         return merged
 
+    @serialized
+    def numbers(self, project_id: str, video_id: str | None = None) -> set[int]:
+        with self._database(project_id, video_id) as db:
+            return {k for (k,) in db.execute('SELECT id FROM objects')}
+
+    @serialized
+    def first_and_last(self, project_id: str, video_id: str | None = None) -> dict[int, tuple[int, int]]:
+        """The first and last frame with a mask, per object."""
+        with self._database(project_id, video_id) as db:
+            return {k: (low, high) for k, low, high in db.execute('SELECT object_id,MIN(frame),MAX(frame) FROM frames GROUP BY object_id')}
+
     @staticmethod
     def _put_absent(db, object_id: int, ranges: list[list[int]], reopened: list[dict] | None = None) -> None:
         """Store the ranges and move masks to where they now belong. reopened: ranges cut short by a click, for undoing it."""
@@ -655,8 +666,8 @@ class AnnotationStore:
                 keyframe
                 for keyframe in data.get("keyframes", [])
                 if not (
-                    lower <= (self._optional_int(keyframe.get("frame_index")) or -1) <= upper
-                    and (selected_ids is None or (self._optional_int(keyframe.get("object_id")) or -1) in selected_ids)
+                    lower <= int(keyframe["frame_index"]) <= upper
+                    and (selected_ids is None or int(keyframe["object_id"]) in selected_ids)
                 )
             ]
 
@@ -694,7 +705,6 @@ class AnnotationStore:
             "affected_frames": sorted(affected_frames),
         }
 
-    @serialized
     def frame_annotations(self, project_id: str, frame_index: int, video_id: str | None = None) -> dict[str, Any]:
         with self._database(project_id, video_id) as db:
             objects = {str(k): json.loads(v) for k, v in db.execute('SELECT object_id,data FROM frames WHERE frame=?', (frame_index,))}
@@ -716,25 +726,51 @@ class AnnotationStore:
 
     @serialized
     def delete_object(self, project_id: str, object_id: int, video_id: str | None = None) -> None:
-        data = self.load(project_id, video_id)
-        key = str(object_id)
-        data["objects"].pop(key, None)
-        empty_frames: list[str] = []
-        deleted_annotations: list[dict[str, Any]] = []
-        for frame_key, frame in data.get("frames", {}).items():
-            annotation = frame.get("objects", {}).pop(key, None)
-            if annotation:
-                deleted_annotations.append(annotation)
-            if not frame.get("objects"):
-                empty_frames.append(frame_key)
-        for frame_key in empty_frames:
-            data.get("frames", {}).pop(frame_key, None)
-        data["keyframes"] = [k for k in data.get("keyframes", []) if k["object_id"] != object_id]
-        data["prompts"] = [p for p in data.get("prompts", []) if p.get("object_id") != object_id]
-        self.save(project_id, data, video_id)
-        self._forget_track_state(project_id, video_id, [object_id])
-        for annotation in deleted_annotations:
+        with self._database(project_id, video_id) as db:
+            db.execute('BEGIN IMMEDIATE')
+            masks = [json.loads(data) for (data,) in db.execute('SELECT data FROM frames WHERE object_id=?1 UNION ALL SELECT data FROM outside WHERE object_id=?1', (object_id,))]
+            db.execute('DELETE FROM objects WHERE id=?', (object_id,))
+            for table in ('frames', 'keyframes', 'track_state', 'outside'):
+                db.execute(f'DELETE FROM {table} WHERE object_id=?', (object_id,))
+            for prompt_id, text in db.execute('SELECT id,data FROM prompts').fetchall():
+                if json.loads(text).get('object_id') == object_id:
+                    db.execute('DELETE FROM prompts WHERE id=?', (prompt_id,))
+        for annotation in masks:
             self._delete_mask_file(project_id, annotation)
+
+    # ---- label_ui_kit: what the user looked at and calls good ----
+    @serialized
+    def accept_masks(self, project_id: str, object_id: int, low: int, high: int, video_id: str | None = None) -> list[tuple[int, int, int | None]]:
+        """Out-of-date masks from low to high are good as they are. Returns what is needed to take that back."""
+        with self._database(project_id, video_id) as db:
+            db.execute('BEGIN IMMEDIATE')
+            rows = db.execute(f'''SELECT t.frame,t.state,t.origin FROM track_state t JOIN frames f ON f.object_id=t.object_id AND f.frame=t.frame
+                WHERE t.object_id=? AND t.frame BETWEEN ? AND ? AND t.state IN ({STALE},{LOST}) ORDER BY t.frame''', (object_id, low, high)).fetchall()
+            db.executemany('DELETE FROM track_state WHERE object_id=? AND frame=?', [(object_id, frame) for frame, _, _ in rows])
+        return rows
+
+    @serialized
+    def unaccept_masks(self, project_id: str, object_id: int, rows: list[tuple[int, int, int | None]], video_id: str | None = None) -> None:
+        with self._database(project_id, video_id) as db:
+            db.executemany('''INSERT OR IGNORE INTO track_state SELECT object_id,frame,?,? FROM frames WHERE object_id=? AND frame=?''',
+                           [(state, origin, object_id, frame) for frame, state, origin in rows if state in (STALE, LOST)])
+
+    @serialized
+    def set_finished(self, project_id: str, object_id: int, finished: bool, video_id: str | None = None) -> dict[str, Any]:
+        """A finished object is left alone by Propagate until it is opened again."""
+        with self._database(project_id, video_id) as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT data FROM objects WHERE id=?', (object_id,)).fetchone()
+            if not row:
+                raise KeyError(object_id)
+            obj = {**json.loads(row[0]), 'finished': finished}
+            db.execute('UPDATE objects SET data=? WHERE id=?', (database.dump(obj), object_id))
+        return obj
+
+    @serialized
+    def put_modality_fixes(self, project_id: str, fixes: list[tuple[int, int, str]], video_id: str | None = None) -> None:
+        with self._database(project_id, video_id) as db:
+            db.execute("INSERT OR REPLACE INTO metadata VALUES ('modality_fixes',?)", (database.dump(sorted(map(list, fixes))),))
 
     @serialized
     def nearest_object_mask(self, project_id: str, object_id: int, start_frame: int, video_id: str | None = None) -> tuple[int, dict[str, Any]] | None:

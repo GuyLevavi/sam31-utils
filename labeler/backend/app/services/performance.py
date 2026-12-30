@@ -15,6 +15,7 @@ import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
+from xml.etree import ElementTree
 from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
@@ -24,38 +25,73 @@ CHECK_SECONDS = 1  # RAM during a run: when it runs out the pod is killed withou
 RAM_STOP, GPU_STOP = (float(os.getenv(name) or default) for name, default in (('LABEL_UI_RAM_STOP', 92), ('LABEL_UI_GPU_STOP', 97)))  # percent; 0: never
 WARN_BEFORE = 7  # percent below that
 MAX_BYTES = 5_000_000  # then the file starts over; the one before is kept as performance.old.csv
+GPU_LIMIT = float(os.getenv('LABEL_UI_GPU_LIMIT_GB') or 0)  # your share of a GPU, where nothing in the pod tells it
 GB = 2 ** 30
 MEMORY = ('gpu_used_gb', 'gpu_total_gb', 'gpu_sam_gb', 'gpu_busy_pct', 'ram_used_gb', 'ram_limit_gb', 'ram_labeler_gb')
 FIELDS = ('time', 'event', 'clip', 'objects', 'frames', 'frames_planned', 'seconds', 'fps', 'fps_now', 'saving_pct', *MEMORY, 'note')
 
 
-def gpu_memory() -> dict[str, float]:
-    out: dict[str, float] = {}
+def _smi(*arguments: str) -> str:
+    return subprocess.run(['nvidia-smi', *arguments], capture_output=True, text=True, timeout=5, check=True).stdout
+
+
+def smi_memory() -> dict[str, float]:
+    """The GPU that SAM gets, as nvidia-smi has it. {} if it does not tell."""
     try:
-        text = subprocess.run(['nvidia-smi', '--query-gpu=memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits'],
-                              capture_output=True, text=True, timeout=5, check=True).stdout
-        rows = [[_number(value) for value in line.split(',')] for line in text.splitlines()]
-        used, total, busy = max((row for row in rows if len(row) == 3 and row[0] is not None and row[1]), key=lambda row: row[0])
-        out = {'gpu_used_gb': used / 1024, 'gpu_total_gb': total / 1024}
-        if busy is not None:
-            out['gpu_busy_pct'] = busy
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    torch = sys.modules.get('torch')  # without a GPU pool SAM runs in this process
+        rows = [[value.strip() for value in line.split(',')] for line in _smi('--query-gpu=index,uuid,memory.used,memory.total,utilization.gpu,mig.mode.current', '--format=csv,noheader,nounits').splitlines()]
+        rows = [row for row in rows if len(row) == 6]
+        mine = (os.getenv('CUDA_VISIBLE_DEVICES') or '').split(',')[0].strip()
+        row = next((row for row in rows if mine and (row[0] == mine or row[1].startswith(mine))), max(rows, key=lambda row: _number(row[2]) or 0, default=None))
+        if any(row[5] == 'Enabled' for row in rows):  # a slice of a GPU (MIG): the numbers above are those of the whole one
+            parts = [part for gpu in ElementTree.fromstring(_smi('-q', '-x')).iter('gpu') for part in gpu.iter('mig_device')]
+            sizes = [(_mib(part, 'used'), _mib(part, 'total')) for part in parts]
+            sizes = [size for size in sizes if size[0] is not None and size[1]]
+            return {'gpu_used_gb': sizes[0][0] / 1024, 'gpu_total_gb': sizes[0][1] / 1024} if sizes else {}
+        used, total, busy = (_number(value) for value in row[2:5]) if row else (None, None, None)
+        return {} if used is None or not total else {'gpu_used_gb': used / 1024, 'gpu_total_gb': total / 1024, **({} if busy is None else {'gpu_busy_pct': busy})}
+    except (OSError, ValueError, ElementTree.ParseError, subprocess.SubprocessError):
+        return {}
+
+
+def _mib(part, name: str) -> float | None:
+    return _number((part.findtext(f'fb_memory_usage/{name}') or '').split(' ')[0])
+
+
+def torch_memory() -> dict[str, float]:
+    """The same GPU as its driver tells SAM, and SAM's own share. {} until SAM is loaded in this process."""
+    torch = sys.modules.get('torch')
     try:
-        if torch is not None and torch.cuda.is_initialized():
-            out['gpu_sam_gb'] = torch.cuda.memory_reserved() / GB
-            out['gpu_spare_gb'] = (torch.cuda.memory_reserved() - torch.cuda.memory_allocated()) / GB  # held by torch, free for SAM
-            if 'gpu_used_gb' not in out:
-                free, total = torch.cuda.mem_get_info()
-                out.update(gpu_used_gb=(total - free) / GB, gpu_total_gb=total / GB)
+        if torch is None or not torch.cuda.is_initialized():
+            return {}
+        device = max(range(torch.cuda.device_count()), key=torch.cuda.memory_reserved)
+        reserved = torch.cuda.memory_reserved(device)
+        free, total = torch.cuda.mem_get_info(device)
+        return {'gpu_used_gb': (total - free) / GB, 'gpu_total_gb': total / GB, 'gpu_sam_gb': reserved / GB,
+                'gpu_spare_gb': (reserved - torch.cuda.memory_allocated(device)) / GB}  # held by torch, free for SAM
     except Exception:
         logger.debug('no GPU numbers from torch', exc_info=True)
-    return out
+        return {}
 
 
-def _cgroup(root: Path = Path('/sys/fs/cgroup'), own: Path = Path('/proc/self/cgroup')) -> tuple[float, float | None] | None:
-    """RAM of the pod and its limit, in GB. The numbers of the machine say nothing about when the pod is killed."""
+def gpu_memory(smi: dict[str, float] | None = None) -> dict[str, float]:
+    """Of the two sources the one with the smaller total counts: with part of a GPU, one of them may tell about all of it.
+    When they mean the same GPU the higher use counts, because either may leave something out."""
+    smi, own = smi_memory() if smi is None else smi, torch_memory()
+    found = {**smi, **own}
+    if smi and own:
+        small, large = sorted((smi, own), key=lambda source: source['gpu_total_gb'])
+        same = large['gpu_total_gb'] < small['gpu_total_gb'] * 1.1
+        found['gpu_total_gb'] = small['gpu_total_gb']
+        found['gpu_used_gb'] = max(smi['gpu_used_gb'], own['gpu_used_gb']) if same else small['gpu_used_gb']
+    if GPU_LIMIT and found and found['gpu_total_gb'] > GPU_LIMIT * 1.1:  # neither knows about the share: count SAM only
+        found['gpu_total_gb'] = GPU_LIMIT
+        found['gpu_used_gb'] = min(found['gpu_used_gb'], found.get('gpu_sam_gb', 0) + 0.6)  # what CUDA itself takes
+    return found
+
+
+def _cgroup(root: Path = Path('/sys/fs/cgroup'), own: Path = Path('/proc/self/cgroup')) -> tuple[float, float | None, float] | None:
+    """RAM of the pod, its limit, and the files it caches that Kubernetes and Run:ai count as used too, in GB. The numbers
+    of the machine say nothing about when the pod is killed."""
     folders = [(root, 'memory.current', 'memory.max', ''), (root / 'memory', 'memory.usage_in_bytes', 'memory.limit_in_bytes', 'total_')]
     try:
         inside = next(line.split('::', 1)[1].strip('/ \n') for line in own.read_text().splitlines() if '::' in line)
@@ -71,8 +107,9 @@ def _cgroup(root: Path = Path('/sys/fs/cgroup'), own: Path = Path('/proc/self/cg
             continue
         for name in ('active_file', 'inactive_file', 'slab_reclaimable'):  # given back before the pod runs out
             used -= values.get(prefix + name, 0)
-        most = int(text) if text.isdigit() and int(text) < 1 << 50 else None
-        return max(0, used) / GB, most and most / GB
+        limits = [int(value) for value in (text, str(values.get('hierarchical_memory_limit', ''))) if value.isdigit() and int(value) < 1 << 50]
+        files = values.get(prefix + 'active_file', 0) + values.get(prefix + 'slab_reclaimable', 0)
+        return max(0, used) / GB, min(limits) / GB if limits else None, files / GB
     return None
 
 
@@ -80,7 +117,7 @@ def ram() -> dict[str, float]:
     """RAM of the pod that it cannot give back, and its limit. Without a cgroup, those of the machine."""
     found = _cgroup()
     if found:
-        return {'ram_used_gb': found[0], **({'ram_limit_gb': found[1]} if found[1] else {})}
+        return {'ram_used_gb': found[0], 'ram_files_gb': found[2], **({'ram_limit_gb': found[1]} if found[1] else {})}
     try:
         machine = {line.split(':')[0]: int(line.split()[1]) / 2 ** 20 for line in Path('/proc/meminfo').read_text().splitlines()}
         return {'ram_used_gb': machine['MemTotal'] - machine['MemAvailable'], 'ram_limit_gb': machine['MemTotal']}
@@ -177,6 +214,7 @@ class PerformanceMonitor:
         self._thread: threading.Thread | None = None
         self._printed = self._trimmed = 0.0
         self._asking, self._asked, self._answer = threading.Lock(), float('-inf'), {}
+        self._smi: dict[str, float] = {}  # the last answer of nvidia-smi
         self.warning = ''  # shown in the page
 
     def start(self) -> None:
@@ -229,9 +267,9 @@ class PerformanceMonitor:
             if not self._stopping:
                 self._measure('idle')
 
-    @staticmethod
-    def _memory() -> dict[str, float]:
-        return {**gpu_memory(), **ram(), 'ram_labeler_gb': _own_ram()}
+    def _memory(self) -> dict[str, float]:
+        self._smi = smi_memory()
+        return {**gpu_memory(self._smi), **ram(), 'ram_labeler_gb': _own_ram()}
 
     def now(self) -> dict[str, float]:
         """Memory in use; measured again after 3 s."""
@@ -247,12 +285,15 @@ class PerformanceMonitor:
             raise RuntimeError(f'{text} Propagate would be stopped at once. {ADVICE}')
 
     def _check(self) -> None:
-        """Between two measurements: only RAM, which takes no time to read."""
+        """Between two measurements: what takes no time to read. nvidia-smi is asked every few seconds only."""
         try:
-            memory = ram()
+            memory = {**gpu_memory(self._smi), **ram()}
+            with self._lock:
+                runs = list(self._runs)
+            for run in runs:
+                run.seen(memory)  # or the highest value would be missed
+                run.report({**run.speed(), **memory, 'warning': self.warning})
             if _pressure(memory)[0] == 2:
-                with self._lock:
-                    runs = list(self._runs)
                 self._guard({**memory, 'ram_labeler_gb': _own_ram()}, runs)
         except Exception:
             logger.warning('memory not checked', exc_info=True)

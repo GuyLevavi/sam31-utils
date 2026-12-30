@@ -7,7 +7,10 @@ import { requestError, say } from "../utils/say";
 import { useAnnotationStore } from "./annotationStore";
 import { useClickStore } from "./clickStore";
 import { useProjectStore } from "./projectStore";
+import { record, refOf, nameOf, type Ref } from "./historyStore";
 import { changeBlocked } from "./propagationStore";
+import { finishedText } from "./reviewStore";
+import { clicksDone, isRefused, swapToken } from "./tokenEdits";
 import { inRanges, loadTracks, useTrackStore, type FrameRange } from "./trackStore";
 
 export interface Span { start?: number; end?: number }  // first and last frame, where set
@@ -59,22 +62,34 @@ function selected(objectId = useProjectStore.getState().selectedObjectId) {
   const blocked = changeBlocked();
   if (blocked) { say(blocked); return undefined; }
   if (objectId < 0 || useClickStore.getState().busy.length) { say("SAM is still working on your click. Try again in a moment."); return undefined; }
+  const finished = finishedText(objectId);
+  if (finished) { say(finished); return undefined; }
   const last = project.frameCount - 1;
   const absent = useTrackStore.getState().tracks[objectId]?.absent ?? [];
   return { id: objectId, last, absent, span: spanOf(absent, last), frame: useAnnotationStore.getState().frameIndex };
 }
 
 async function save(objectId: number, ranges: FrameRange[], message: string) {
-  const { project } = useProjectStore.getState();
-  if (!project) return;
-  const { projectId, activeVideoId } = project;
+  const ref = refOf(objectId);
+  const before = useTrackStore.getState().tracks[objectId]?.absent ?? [];
   try {
-    await api.put(`/projects/${projectId}/annotations/absent/${objectId}`, { ranges }, { params: activeVideoId ? { video_id: activeVideoId } : undefined });
-    invalidateVideoAnnotations(projectId, activeVideoId);
-    if (!isCurrentProject(projectId, activeVideoId)) return;
-    useAnnotationStore.getState().refreshOverlay();
-    await loadTracks();
+    let token = await put(ref, ranges);
+    if (!token) return;
+    const swap = async (otherwise: FrameRange[]) => { token = (token && await swapToken(token, [ref]).catch(error => { if (!isRefused(error)) throw error; return undefined; })) ?? await put(ref, otherwise); };
+    record({ text: () => `start, end or "not here" of ${nameOf(ref)}`, ref, frame: useAnnotationStore.getState().frameIndex, ready: () => clicksDone(ref), undo: () => swap(before), redo: () => swap(ranges) });
     say(message);
-    window.dispatchEvent(new Event("video-stats-changed"));
   } catch (error) { say(requestError(error)); }
+}
+
+async function put(ref: Ref, ranges: FrameRange[]): Promise<string | undefined> {
+  const { project } = useProjectStore.getState();
+  if (!project) return undefined;
+  const { projectId, activeVideoId } = project;
+  const { data } = await api.put<{ undo: string }>(`/projects/${projectId}/annotations/absent/${ref.id}`, { ranges }, { params: activeVideoId ? { video_id: activeVideoId } : undefined });
+  invalidateVideoAnnotations(projectId, activeVideoId);
+  if (!isCurrentProject(projectId, activeVideoId)) return undefined;
+  useAnnotationStore.getState().refreshOverlay();
+  await loadTracks();
+  window.dispatchEvent(new Event("video-stats-changed"));
+  return data.undo;
 }

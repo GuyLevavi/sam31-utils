@@ -17,28 +17,36 @@ interface TrackState {
 
 export const useTrackStore = create<TrackState>(() => ({ owner: "", tracks: {}, skip: [] }));
 
-let loading = false;
+let running: Promise<void> | undefined;
 let again = false;
+let retry: number | undefined;
 
-/** Reload the ranges of the open video. Calls made while one is running collapse into a single extra run. */
-export async function loadTracks(): Promise<void> {
-  if (loading) { again = true; return; }
-  loading = true;
+/** Reload the ranges of the open video. Calls made while one is running collapse into a single extra run, which they wait for. */
+export function loadTracks(): Promise<void> {
+  again = true;
+  window.clearTimeout(retry);
+  running ??= load().finally(() => { running = undefined; });
+  return running;
+}
+
+async function load() {
+  let passed = false;
   try {
-    do {
+    while (again) {
       again = false;
       const project = useProjectStore.getState().project;
       if (!project || !project.frameCount) { useTrackStore.setState({ owner: "", tracks: {}, skip: [] }); continue; }
       const { projectId, activeVideoId } = project;
-      const { data } = await api.get<{ objects: Record<number, Track>; skip: FrameRange[] }>(`/projects/${projectId}/annotations/tracks`, { params: activeVideoId ? { video_id: activeVideoId } : undefined });
+      const { data } = await api.get<{ objects: Record<number, Track>; skip: FrameRange[] }>(`/projects/${projectId}/annotations/tracks`,
+        { params: activeVideoId ? { video_id: activeVideoId } : undefined, timeout: 20000 });
       if (!isCurrentProject(projectId, activeVideoId)) { again = true; continue; }
+      if (again && !passed) { passed = true; continue; }  // asked before the latest change: newer ones are on their way
+      passed = false;
       useTrackStore.setState({ owner: `${projectId}:${activeVideoId ?? ""}`, tracks: data.objects, skip: data.skip });
       useAnnotationStore.getState().setAnnotatedFrames(union(Object.values(data.objects).flatMap(track => track.masks)));
-    } while (again);
+    }
   } catch {
-    /* keep the last known ranges; the next change reloads them */
-  } finally {
-    loading = false;
+    retry = window.setTimeout(() => void loadTracks(), 2000);  // the last known ranges stay until then
   }
 }
 

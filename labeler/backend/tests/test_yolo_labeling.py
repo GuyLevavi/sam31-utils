@@ -11,6 +11,7 @@ import numpy as np
 
 from app.api import sam as sam_api
 from app.schemas.sam import SegmentRequest
+from app.services.undo import UndoStore
 from app.services.annotation_store import AnnotationStore
 from app.services.export_jobs import ExportJobs
 from app.services.propagation_plan import Pass, build_plan
@@ -142,7 +143,7 @@ class RestartTests(LostObjectTests):
         from types import SimpleNamespace
         fake = self.FakeSam()
         videos = SimpleNamespace(active_video_id=lambda p, v: v, video_path=lambda p, v: self.root / 'p/videos' / v, video_info=lambda p, v: self.project['videos'][0])
-        with patch.multiple(sam_api, sam_service=fake, annotation_store=self.store, video_service=videos, settings=SimpleNamespace(projects_dir=self.root)):
+        with patch.multiple(sam_api, sam_service=fake, annotation_store=self.store, undo_store=UndoStore(self.store), video_service=videos, settings=SimpleNamespace(projects_dir=self.root)):
             sam_api.segment('p', SegmentRequest(session_id='s', frame_index=frame, object_id=1, points=[{'x': 15, 'y': 25, 'label': 1}]), 'v')
         return fake.calls
 

@@ -3,7 +3,9 @@ import { invalidateFrameAnnotations } from "../api/annotation";
 import { segmentFrame, startSession } from "../api/sam";
 import { useAnnotationStore } from "../store/annotationStore";
 import { useClassStore } from "../store/classStore";
+import { refOf } from "../store/historyStore";
 import { useProjectStore } from "../store/projectStore";
+import { recordToken } from "../store/tokenEdits";
 import { isRunning } from "../store/propagationStore";
 import { normalizeObject, isCurrentProject } from "./project";
 import { requestError, say } from "./say";
@@ -52,6 +54,7 @@ export async function findAll(newClass: string) {
     const store = useProjectStore.getState();
     store.setObjects(Object.values(fresh.annotations.objects).map(normalizeObject));
     store.setSelectedObjectId(ids[0]);
+    recordToken(response.undo, ids.map(id => refOf(id)), () => `search for ${text ? `"${text}"` : "a box"}`, frameIndex);
     const annotation = useAnnotationStore.getState();
     if (response.session_reset) annotation.resetSessionObjects();
     annotation.addSessionObjectIds(ids);

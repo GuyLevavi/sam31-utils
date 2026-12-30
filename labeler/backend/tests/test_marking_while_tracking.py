@@ -1,4 +1,5 @@
 """label_ui_kit v12: clicks, undo, start/end, drawing and deleting while a propagation runs."""
+import os
 import random
 import threading
 import time
@@ -13,6 +14,9 @@ from app.schemas.annotation import ManualPolygonRequest
 from app.services.guest_calls import GuestCalls
 from app.utils.mask import read_mask_png
 from tests.test_track_from_masks import FakeSam, TrackFromMasksTests as Base
+
+SEQUENCES = int(os.getenv('MARK_SEQUENCES', '12'))
+FIRST = int(os.getenv('MARK_SEQUENCES_FROM', '0'))
 
 
 class LiveSam(FakeSam):
@@ -190,7 +194,7 @@ class MarkingTests(Base):
     def test_anything_in_any_order_leaves_consistent_labels(self):
         """Tracking repeats the mask it starts from, so every tracked mask must equal that of the last frame set by hand
         before it (or the first one, for frames before that), whatever happened while it ran."""
-        for seed in range(12):
+        for seed in range(FIRST, FIRST + SEQUENCES):
             with self.subTest(seed=seed):
                 self.new_session()
                 for object_id in list(self.store.object_records('p', 'v')):
@@ -202,15 +206,16 @@ class MarkingTests(Base):
                 running = Future()
 
                 def user():
-                    clicked = []
+                    clicked, tokens, gone = [], [], []
                     try:
                         for _ in range(14):
                             time.sleep(rng.random() * 0.03)
                             ids = [int(k) for k in self.store.object_records('p', 'v')]
                             object_id, frame = rng.choice(ids), rng.randrange(100)
-                            what = rng.choice(['click', 'click', 'click', 'new', 'undo', 'span', 'delete'])
+                            what = rng.choice(['click', 'click', 'click', 'new', 'undo', 'token', 'finish', 'span', 'delete', 'restore'])
                             if what == 'click':
-                                self.segment(frame, [(rng.randint(0, 99), 1)] * rng.randint(1, 6), object_id)
+                                answer = self.segment(frame, [(rng.randint(0, 99), 1)] * rng.randint(1, 6), object_id)
+                                tokens.append(answer['undo'])
                                 clicked.append((object_id, frame))
                             elif what == 'new':
                                 self.segment(frame, [(rng.randint(0, 99), 1)] * rng.randint(1, 6))
@@ -219,6 +224,15 @@ class MarkingTests(Base):
                                 keys = self.store.tracks('p', 'v').get(str(object_id), {}).get('keys', [])
                                 if frame in keys and len(keys) > 1:
                                     projects_api.forget_click('p', object_id, frame, 'v', 's')
+                            elif what == 'finish':
+                                annotations_api.review('p', object_id, annotations_api.Review(finished=True), 'v')
+                                time.sleep(rng.random() * 0.02)
+                                annotations_api.review('p', object_id, annotations_api.Review(finished=False), 'v')
+                            elif what in ('token', 'restore') and (tokens if what == 'token' else gone):
+                                try:
+                                    annotations_api.undo_edit('p', (tokens if what == 'token' else gone).pop(), 'v', 's')
+                                except HTTPException as exc:
+                                    self.assertEqual(exc.status_code, 409)  # the object was deleted since
                             elif what == 'span':
                                 low = rng.randrange(100)
                                 try:
@@ -226,7 +240,7 @@ class MarkingTests(Base):
                                 except HTTPException:
                                     pass  # would leave no mask
                             elif what == 'delete' and len(ids) > 2:
-                                projects_api.delete_object('p', object_id, 'v', 's')
+                                gone.append(projects_api.delete_object('p', object_id, 'v', 's')['undo'])
                                 clicked = [item for item in clicked if item[0] != object_id]
                         running.set_result(None)
                     except BaseException as exc:

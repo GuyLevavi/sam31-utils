@@ -1,16 +1,20 @@
 import AccountGate from "./components/AccountGate";
 import AnnotationPanel from "./components/AnnotationPanel";
 import { useEffect, useState } from "react";
+import ConnectionBanner from "./components/ConnectionBanner";
 import Dock from "./components/Dock";
 import ExportPanel from "./components/ExportPanel";
 import { openHelp } from "./components/HelpTip";
 import HelpWindow, { type HelpTopic } from "./components/HelpWindow";
+import { changeSpeed } from "./components/Playback";
 import ProjectPanel from "./components/ProjectPanel";
 import TopControls from "./components/TopControls";
 import VideoCanvas, { cycleObject } from "./components/VideoCanvas";
 import { useAnnotationStore } from "./store/annotationStore";
 import { pickClass } from "./store/classStore";
-import { undoClick } from "./store/clickStore";
+import { keyFrames, useClickStore } from "./store/clickStore";
+import { redo, undo } from "./store/historyStore";
+import { acceptMasks, toggleFinished } from "./store/reviewStore";
 import { toggleAbsent, toggleEnd, toggleStart } from "./store/absentStore";
 import { acceptSkip, jumpToSwitch } from "./store/modalityStore";
 import { cancelSkip, toggleSkip } from "./store/skipStore";
@@ -55,9 +59,9 @@ function Workspace() {
         return;
       }
       if (isEditableTarget(event.target) || document.querySelector("[data-project-management], .account-modal")) return;
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-        const tool = useAnnotationStore.getState().tool;  // the outline and polygon tools undo their own steps
-        if (tool !== "view" && tool !== "manual-polygon" && !event.defaultPrevented && undoClick()) event.preventDefault();
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && /^[zy]$/i.test(event.key)) {
+        event.preventDefault();
+        (event.key.toLowerCase() === "y" || event.shiftKey ? redo : undo)();
         return;
       }
       if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -116,6 +120,15 @@ function Workspace() {
       } else if (event.key === "Delete" || event.key === "Backspace") {
         event.preventDefault();
         if (!event.repeat) toggleAbsent();
+      } else if (key === "f") {
+        event.preventDefault();
+        if (!event.repeat) void toggleFinished();
+      } else if (key === "c") {
+        event.preventDefault();
+        if (!event.repeat) void acceptMasks(event.shiftKey);
+      } else if (event.key === "," || event.key === "<" || event.key === "." || event.key === ">") {
+        event.preventDefault();
+        changeSpeed(event.key === "," || event.key === "<" ? -1 : 1);
       } else if (key === "h") {
         event.preventDefault();
         void toggleVisible();
@@ -162,6 +175,7 @@ function Workspace() {
   return (
     <div className="app-shell">
       <TopControls left={sides.left} right={sides.right} toggle={toggleSide} />
+      <ConnectionBanner />
       <div className="workspace">
         {/* kept mounted while hidden: it follows imports and the PageUp/PageDown keys */}
         <aside className="sidebar left" hidden={!sides.left}><ProjectPanel /></aside>
@@ -181,7 +195,7 @@ function Workspace() {
 function jumpToKeyframe(direction: -1 | 1) {
   const { frameIndex, annotatedFrames, setFrameIndex } = useAnnotationStore.getState();
   const selected = useProjectStore.getState().selectedObjectId;
-  const frames = selected === undefined ? annotatedFrames : useTrackStore.getState().tracks[selected]?.keys ?? [];
+  const frames = selected === undefined ? annotatedFrames : keyFrames(useTrackStore.getState().tracks[selected], useClickStore.getState().points[selected]);
   const target = direction < 0 ? [...frames].reverse().find(frame => frame < frameIndex) : frames.find(frame => frame > frameIndex);
   if (target !== undefined) setFrameIndex(target);
   else if (selected !== undefined) say(`#${selected} has no clicked frame ${direction < 0 ? "before" : "after"} this one.`);

@@ -3,7 +3,13 @@ import { useEffect, useMemo, useState } from "react";
 import { batchDeleteAnnotations, getFrameAnnotations, updateFrameAnnotation } from "../api/annotation";
 import { toggleAbsent } from "../store/absentStore";
 import { useAnnotationStore } from "../store/annotationStore";
+import { dropObject } from "../store/clickStore";
+import { nameOf, record, refOf } from "../store/historyStore";
 import { useProjectStore } from "../store/projectStore";
+import { finishedText } from "../store/reviewStore";
+import { recordToken, showChange } from "../store/tokenEdits";
+import { useViewStore } from "../store/viewStore";
+import { requestError } from "../utils/say";
 import ObjectMark from "./ObjectMark";
 import type { FrameAnnotation } from "../types/annotation";
 
@@ -16,8 +22,9 @@ interface StoredAnnotation {
 }
 
 export default function AnnotationPanel() {
-  const { project, objects, selectedObjectId, setObjects, setSelectedObjectId } = useProjectStore();
-  const { frameIndex, overlayVersion, scrubbing, setFrameIndex, refreshOverlay } = useAnnotationStore();
+  const { project, objects, selectedObjectId, setSelectedObjectId } = useProjectStore();
+  const { frameIndex: wanted, overlayVersion, scrubbing, setFrameIndex, refreshOverlay } = useAnnotationStore();
+  const frameIndex = useViewStore((state) => state.shown) ?? wanted;
   const [frame, setFrame] = useState<FrameAnnotation>();
   const [busyKey, setBusyKey] = useState("");
   const [message, setMessage] = useState("");
@@ -52,10 +59,15 @@ export default function AnnotationPanel() {
     const key = `${row.frameIndex}:${row.objectId}`;
     setBusyKey(key);
     try {
-      await updateFrameAnnotation(project.projectId, row.frameIndex, row.objectId, { locked: !row.locked }, project.activeVideoId);
-      refreshOverlay();
+      const ref = refOf(row.objectId);
+      const put = async (locked: boolean) => {
+        await updateFrameAnnotation(project.projectId, row.frameIndex, ref.id, { locked }, project.activeVideoId);
+        refreshOverlay();
+      };
+      await put(!row.locked);
+      record({ text: () => `lock of ${nameOf(ref)}`, ref, frame: row.frameIndex, undo: () => put(row.locked), redo: () => put(!row.locked) });
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Failed to update annotation lock.");
+      setMessage(requestError(error));
     } finally {
       setBusyKey("");
     }
@@ -73,10 +85,8 @@ export default function AnnotationPanel() {
       setMessage("Select an object before deleting selected-object data.");
       return;
     }
-    const target = objectIds ? `object #${objectIds[0]}` : "all objects";
-    const content = deleteAnnotations && deletePrompts ? "annotations and prompts" : (deleteAnnotations ? "annotations" : "prompts");
-    const confirmed = window.confirm(`Delete ${content} for ${target} from frame ${lower} to ${upper}?`);
-    if (!confirmed) return;
+    if (objectIds && finishedText(objectIds[0])) { setMessage(finishedText(objectIds[0])!); return; }
+    const refs = (objectIds ?? objects.map(object => object.objectId)).filter(id => id > 0).map(id => refOf(id));
     setBusyKey("batch");
     setMessage("Deleting batch...");
     try {
@@ -87,18 +97,12 @@ export default function AnnotationPanel() {
         deleteAnnotations,
         deletePrompts
       }, project.activeVideoId);
-      if (result.deleted_object_ids.length > 0) {
-        const deleted = new Set(result.deleted_object_ids);
-        const nextObjects = useProjectStore.getState().objects.filter((object) => !deleted.has(object.objectId));
-        setObjects(nextObjects);
-        if (selectedObjectId !== undefined && deleted.has(selectedObjectId)) {
-          setSelectedObjectId(nextObjects[0]?.objectId);
-        }
-      }
-      if (deleteAnnotations) refreshOverlay();
-      setMessage(`Deleted ${result.deleted_annotations} annotations and ${result.deleted_prompts} prompts.`);
+      result.deleted_object_ids.forEach(dropObject);
+      recordToken(result.undo, refs, () => `deletion on frames ${lower} to ${upper}`);
+      void showChange();
+      setMessage(`Ctrl+Z brings them back. Deleted ${result.deleted_annotations} annotations and ${result.deleted_prompts} prompts.`);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Failed to delete batch.");
+      setMessage(requestError(error));
     } finally {
       setBusyKey("");
     }

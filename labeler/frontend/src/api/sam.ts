@@ -56,6 +56,8 @@ export async function segmentFrame(projectId: string, payload: SegmentPayload, v
   return data;
 }
 
+const CUT = "The connection to the labeler was cut. What was done so far is saved; propagate again to continue.";
+
 export async function propagate(
   projectId: string,
   payload: Record<string, unknown>,
@@ -78,8 +80,11 @@ export async function propagate(
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   while (true) {
-    const { value, done } = await reader.read();
-    if (done) throw new Error("The connection to the server was cut. What was done so far is saved; propagate again to continue.");
+    // the server sends a sign of life every few seconds; without one the connection is gone, though the browser may not notice
+    let quiet: number | undefined;
+    const silence = new Promise<never>((_, reject) => { quiet = window.setTimeout(() => { void reader.cancel().catch(() => undefined); reject(new Error(CUT)); }, 45000); });
+    const { value, done } = await Promise.race([reader.read(), silence]).catch((error) => { throw error instanceof TypeError ? new Error(CUT) : error; }).finally(() => window.clearTimeout(quiet));
+    if (done) throw new Error(CUT);
     buffer += value;
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";

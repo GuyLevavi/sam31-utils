@@ -3,8 +3,9 @@ import shutil
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.api.sam import clicks_changed, forget_prompts, hold_runs, still_tracked, undo_correction
-from app.api.deps import account_store, annotation_store, sam_service, settings, video_service, export_jobs
+from app.api.sam import clicks_changed, corrections_of, forget_prompts, hold_runs, still_tracked, take_corrections, undo_correction
+from app.services.undo import CannotUndo
+from app.api.deps import account_store, annotation_store, sam_service, settings, undo_store, video_service, export_jobs
 from app.schemas.annotation import ObjectUpdate, TrackedObjectCreate
 from app.schemas.project import ProjectCreate, ProjectRename, ProjectTransfer, ProjectPermanentDelete
 from app.services.account_store import DuplicateProjectNameError
@@ -187,19 +188,30 @@ def remove_object_from_session(
 
 
 @router.delete("/{project_id}/objects/{object_id}/clicks/{frame_index}")
-def forget_click(project_id: str, object_id: int, frame_index: int, video_id: str | None = Query(default=None), session_id: str | None = Query(default=None)) -> dict:
-    """label_ui_kit: undo the clicks on one frame. Without tracking from masks SAM cannot forget a single frame, so the
+def forget_click(project_id: str, object_id: int, frame_index: int, video_id: str | None = Query(default=None), session_id: str | None = Query(default=None),
+                 undo: str | None = Query(default=None)) -> dict:
+    """label_ui_kit: undo the clicks on one frame. undo: what the first of them returned, to get the mask before it back. Without tracking from masks SAM cannot forget a single frame, so the
     object leaves the session and the page sends its other clicks again (retrack)."""
     resolved_video_id = video_service.active_video_id(project_id, video_id)
     from_masks = sam_service.tracks_from_masks()
     if session_id and not from_masks:
         remove_object_from_session(project_id, object_id, session_id, video_id)
     with hold_runs(project_id, resolved_video_id, [object_id]):
+        token = undo_store.cut(project_id, resolved_video_id, [object_id], files={object_id: {frame_index}}) if from_masks else None
+        for item in undo_store.objects(token or ''):
+            item.extra = corrections_of(project_id, resolved_video_id, object_id)
         annotation_store.forget_click(project_id, object_id, frame_index, resolved_video_id)
         if from_masks:
             undo_correction(project_id, resolved_video_id, object_id, frame_index)
             clicks_changed(project_id, resolved_video_id, object_id, frame_index)
-    return {"ok": True, "from_masks": from_masks, "tracked": still_tracked(project_id, session_id, resolved_video_id, object_id)}
+        if undo:
+            try:
+                undo_store.put_back(undo, project_id, object_id, frame_index, resolved_video_id)
+            except CannotUndo:
+                pass  # the labeler was restarted since: the frame is left empty, for Propagate
+        if token:
+            undo_store.seal(token)
+    return {"ok": True, "undo": token, "from_masks": from_masks, "tracked": still_tracked(project_id, session_id, resolved_video_id, object_id)}
 
 
 @router.delete("/{project_id}/objects/{object_id}")
@@ -223,7 +235,12 @@ def delete_object(
     resolved_video_id = video_service.active_video_id(project_id, video_id)
     with hold_runs(project_id, resolved_video_id, [object_id], gone=True):
         mask_file = annotation_store.mask_files(project_id, 0, resolved_video_id).get(object_id)
+        if not mask_file:
+            raise HTTPException(status_code=404, detail="Object not found")
+        token = undo_store.cut(project_id, resolved_video_id, [object_id])
+        for item in undo_store.objects(token):
+            item.extra = take_corrections(project_id, resolved_video_id, object_id)
         annotation_store.delete_object(project_id, object_id, resolved_video_id)
-        if mask_file:
-            shutil.rmtree(mask_file.parent, ignore_errors=True)
-    return {"ok": True, "sam_removed": sam_removed, "sam_warning": sam_warning}
+        undo_store.deleted(token, [object_id])
+        shutil.rmtree(mask_file.parent, ignore_errors=True)
+    return {"ok": True, "sam_removed": sam_removed, "sam_warning": sam_warning, "undo": token}

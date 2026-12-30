@@ -101,6 +101,12 @@ a faded row is not part of the run. Dragging the red line shows picture and mask
 Propagate never tracks it outside them, also with Redo. `Delete` removes it from the current frame for good. The same key on the
 same frame takes it back, and hidden masks return. Left click the object on a later frame if it comes back into the picture.
 
+**Undo and redo (v14):** `Ctrl+Z` and `Ctrl+Y`, or the arrows above the picture, for every change on the clip since the page was
+loaded: clicks, drawn masks, deleted objects, classes, start and end, skips, finished marks. Propagate itself is not undone.
+
+**Finished (v14):** `C` says the out-of-date masks around this frame are good as they are, `Shift+C` all of the object's. `F` marks the
+whole object as finished: Propagate and clicks leave it alone until `F` opens it again. The YOLO export is not changed by it.
+
 **Skip frames (`X`):** press it on the first bad frame and again on the last one (`Esc` cancels); on a skipped frame it
 removes that range. Masks stay and tracking still runs through; only the YOLO export leaves these frames out.
 
@@ -141,7 +147,8 @@ bash scripts/performance.sh            # every run with fps and highest memory u
 bash scripts/performance.sh --watch    # live
 ```
 RAM is that of the pod, from its cgroup, without what the kernel can give back (file cache); `labeler` is the labeler's own
-share. GPU memory is what `nvidia-smi` reports, other programs included. `save%` is the share of time spent writing masks.
+share. GPU memory is what the driver and `nvidia-smi` report, the higher of the two, other programs included. `bash scripts/performance.sh
+--check` prints all of them side by side; if the total is not your share of the GPU, set `LABEL_UI_GPU_LIMIT_GB`. `save%` is the share of time spent writing masks.
 
 **High memory:** the page shows a warning from 85% of the pod's RAM limit, or 90% of the GPU. At 92% (GPU 97%) Propagate stops by
 itself, before the pod is killed; all finished frames are saved and the next run continues from there. Memory that SAM holds but

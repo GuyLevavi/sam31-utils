@@ -2,7 +2,7 @@
 # On a GPU machine the web stack is installed from kit/pyproject.toml (same versions) next to an existing SAM 3.1 venv.
 [project]
 name = "sam31-labeler"
-version = "13"
+version = "14"
 requires-python = ">=3.12"
 dependencies = [
   "fastapi==0.168.1",
