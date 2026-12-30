@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.classes import yolo_classes
-from app.api import annotations, auth, exports, podfs, projects, sam, videos
+from app.api import annotations, auth, dataset, exports, podfs, projects, sam, videos
 from app.api.deps import sam_service, account_store, video_service, export_jobs, performance
 from app.config import get_settings
 from app.services.login_guard import SETUP_CODE
@@ -79,6 +79,7 @@ app.include_router(videos.router)
 app.include_router(sam.status_router)
 app.include_router(sam.router)
 app.include_router(annotations.router)
+app.include_router(dataset.router)
 app.include_router(exports.router)
 app.include_router(podfs.router)
 

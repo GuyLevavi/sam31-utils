@@ -2,6 +2,7 @@ import AccountGate from "./components/AccountGate";
 import AnnotationPanel from "./components/AnnotationPanel";
 import { useEffect, useState } from "react";
 import ConnectionBanner from "./components/ConnectionBanner";
+import DatasetWindow from "./components/DatasetWindow";
 import Dock from "./components/Dock";
 import ExportPanel from "./components/ExportPanel";
 import { openHelp } from "./components/HelpTip";
@@ -33,6 +34,7 @@ const fire = (name: string, detail?: unknown) => window.dispatchEvent(new Custom
 function Workspace() {
   const project = useProjectStore((state) => state.project);
   const [help, setHelp] = useState<HelpTopic>();
+  const [dataset, setDataset] = useState(false);
   const [sides, setSides] = useState(() => { try { return { left: localStorage.getItem("leftPanel") !== "0", right: localStorage.getItem("rightPanel") === "1" }; } catch { return { left: true, right: false }; } });
   const toggleSide = (side: "left" | "right") => setSides((current) => {
     const next = { ...current, [side]: !current[side] };
@@ -44,6 +46,14 @@ function Workspace() {
     const open = (event: Event) => setHelp((event as CustomEvent<HelpTopic>).detail);
     window.addEventListener("help:open", open);
     return () => window.removeEventListener("help:open", open);
+  }, []);
+
+  useEffect(() => {
+    const open = () => setDataset(Boolean(useProjectStore.getState().project));
+    const exporting = () => setSides(value => value.right ? value : { ...value, right: true });  // its progress is shown there
+    window.addEventListener("dataset:open", open);
+    window.addEventListener("dataset:export", exporting);
+    return () => { window.removeEventListener("dataset:open", open); window.removeEventListener("dataset:export", exporting); };
   }, []);
 
   useEffect(() => {
@@ -186,6 +196,7 @@ function Workspace() {
         </aside>
       </div>
       <Dock />
+      {dataset && <DatasetWindow onClose={() => setDataset(false)} />}
       {help && <HelpWindow topic={help} onTopic={setHelp} onClose={() => setHelp(undefined)} />}
     </div>
   );

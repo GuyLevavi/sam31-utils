@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { exportProject, getExportJob, type ExportJob } from "../api/export";
 import { useProjectStore } from "../store/projectStore";
+import type { DatasetSettings } from "../api/dataset";
+import { openDataset } from "./DatasetWindow";
 import HelpTip from "./HelpTip";
 
 const terminal = (job: ExportJob) => ["completed", "failed", "cancelled"].includes(job.status);
@@ -22,7 +24,6 @@ export default function ExportPanel() {
   const [job, setJob] = useState<ExportJob | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const [stride, setStride] = useState(5);
 
   useEffect(() => {
     setJob(null);
@@ -61,13 +62,13 @@ export default function ExportPanel() {
     return () => { stopped = true; controller.abort(); window.clearTimeout(timer); };
   }, [project?.projectId, jobId, key]);
 
-  async function submit(format: string, stride?: number) {
+  async function submit(format: string, settings?: DatasetSettings) {
     if (!project || !key || submitting) return;
     const submittedKey = key;
     setSubmitting(true);
     setError("");
     try {
-      const created = await exportProject(project.projectId, format, project.activeVideoId, stride);
+      const created = await exportProject(project.projectId, format, project.activeVideoId, settings?.stride, settings?.leave_out);
       localStorage.setItem(submittedKey, created.job_id);
       if (currentKey.current !== submittedKey) return;
       setJob(created);
@@ -79,11 +80,18 @@ export default function ExportPanel() {
     }
   }
 
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
+  useEffect(() => {
+    const start = (event: Event) => void submitRef.current("yolo", (event as CustomEvent<DatasetSettings>).detail);
+    window.addEventListener("dataset:export", start);
+    return () => window.removeEventListener("dataset:export", start);
+  }, []);
+
   const active = submitting || Boolean(jobId && (!job || !terminal(job)));
   return <div className="export-panel">
     <div className="yolo-export">
-      <button className="primary" disabled={!project || active} title="All clips marked Done, as one YOLO dataset in a folder on the pod" onClick={() => void submit("yolo", stride)}><Download size={16} /> Export YOLO dataset</button>
-      <label>every <input type="number" aria-label="Every Nth frame" min={1} max={1000} value={stride} onChange={event => setStride(Math.min(1000, Math.max(1, Math.round(Number(event.target.value)) || 1)))} /> frames</label>
+      <button className="primary" disabled={!project || active} title="Classes, train and val, then all clips marked Done as one YOLO dataset in a folder on the pod" onClick={openDataset}><Download size={16} /> YOLO dataset…</button>
       <HelpTip topic="export" title="YOLO export" />
     </div>
     <div className={`export-select ${project ? "" : "disabled"}`}>

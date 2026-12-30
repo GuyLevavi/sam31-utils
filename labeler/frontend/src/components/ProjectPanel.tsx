@@ -2,6 +2,8 @@ import axios from "axios";
 import { normalizeProject, applyProjectPayload, defaultProjectName, clearWorkspace } from "../utils/project";
 import { FolderOpen, FolderPlus, HardDrive, Search, Sparkles, Trash2 } from "lucide-react";
 import { activateVideo, createProject, getProject, getVideoStats, importFromPod, importPipelineRun, listProjects, removeVideo, setVideoSplit, setVideoStatus, type LabelStatus, type Split, type ProjectSummary, type VideoStats } from "../api/project";
+import { getClipModality, type ClipModality } from "../api/dataset";
+import { openDataset } from "./DatasetWindow";
 import PodBrowser from "./PodBrowser";
 import HelpTip from "./HelpTip";
 import { useMemoryStore } from "../store/memoryStore";
@@ -26,6 +28,10 @@ export default function ProjectPanel() {
   const [creating, setCreating] = useState(false);
   const [createMessage, setCreateMessage] = useState("");
   const [videoFilter, setVideoFilter] = useState("");
+  const [kindFilter, setKindFilter] = useState<Kind | "">("");
+  const [statusFilter, setStatusFilter] = useState<LabelStatus | "">("");
+  const [splitFilter, setSplitFilter] = useState<Split | "">("");
+  const [modality, setModality] = useState<Record<string, ClipModality | null>>({});
   const [podOpen, setPodOpen] = useState(false);
   const [runOpen, setRunOpen] = useState(false);
   const [runMinScore, setRunMinScore] = useState("0.5");
@@ -45,6 +51,27 @@ export default function ProjectPanel() {
     window.addEventListener("video-stats-changed", load);
     return () => { active = false; window.removeEventListener("video-stats-changed", load); };
   }, [project?.projectId, project?.videos.length, project?.videos.filter(video => video.importState === "ready" || !video.importState).length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // which clips are RGB, IR or both; asked again while the pod is still looking at frames
+  useEffect(() => {
+    if (!project) { setModality({}); return; }
+    const projectId = project.projectId;
+    let active = true;
+    let timer: number | undefined;
+    const load = () => {
+      window.clearTimeout(timer);
+      getClipModality(projectId).then(value => {
+        if (!active) return;
+        setModality(value);
+        window.clearTimeout(timer);
+        if (Object.values(value).includes(null)) timer = window.setTimeout(load, 3000);
+      }).catch(() => { if (active) { window.clearTimeout(timer); timer = window.setTimeout(load, 10000); } });
+    };
+    load();
+    window.addEventListener("clip-modality-changed", load);
+    return () => { active = false; window.clearTimeout(timer); window.removeEventListener("clip-modality-changed", load); };
+  }, [project?.projectId, project?.videos.length, project?.videos.filter(video => video.importState === "ready" || !video.importState).length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setKindFilter(""); setStatusFilter(""); setSplitFilter(""); setVideoFilter(""); }, [project?.projectId]);
 
   // reopen the last project after a page reload
   useEffect(() => {
@@ -109,9 +136,14 @@ export default function ProjectPanel() {
     const videos = project?.videos ?? [];
     const indexedVideos = videos.map((video, index) => ({ video, index }));
     const query = videoFilter.trim().toLowerCase();
-    if (!query) return indexedVideos;
-    return indexedVideos.filter(({ video }) => videoDisplayLabel(video).toLowerCase().includes(query));
-  }, [project?.videos, videoFilter]);
+    return indexedVideos.filter(({ video }) => (!query || videoDisplayLabel(video).toLowerCase().includes(query))
+      && (!kindFilter || kindOf(modality[video.videoId ?? ""]) === kindFilter)
+      && (!statusFilter || stats[video.videoId ?? ""]?.label_status === statusFilter)
+      && (!splitFilter || stats[video.videoId ?? ""]?.split === splitFilter));
+  }, [project?.videos, videoFilter, kindFilter, statusFilter, splitFilter, modality, stats]);
+  const kindCount = (kind: Kind) => Object.values(modality).filter(found => kindOf(found) === kind).length;
+  const looking = Object.values(modality).filter(found => found === null).length;
+  const filtering = Boolean(videoFilter.trim() || kindFilter || statusFilter || splitFilter);
 
   useEffect(() => {
     let active = true;
@@ -157,11 +189,10 @@ export default function ProjectPanel() {
   const videoKeyRef = useRef<(step: number) => void>(() => undefined);
   videoKeyRef.current = (step: number) => {
     if (!project) return;
-    const ready = project.videos.filter(video => !video.importState || video.importState === "ready");
-    if (ready.length < 2) return;
+    const ready = filteredVideos.map(item => item.video).filter(video => !video.importState || video.importState === "ready");
     const at = ready.findIndex(video => video.videoId === project.activeVideoId);
-    const next = ready[(at + step + ready.length) % ready.length];
-    if (next?.videoId) void openVideo(next.videoId);
+    const next = at < 0 ? ready[step > 0 ? 0 : ready.length - 1] : ready[(at + step + ready.length) % ready.length];
+    if (next?.videoId && next.videoId !== project.activeVideoId) void openVideo(next.videoId);
   };
   useEffect(() => {
     const run = (event: Event) => videoKeyRef.current(Number((event as CustomEvent).detail) || 1);
@@ -299,8 +330,20 @@ export default function ProjectPanel() {
         <div className="video-picker">
           <div className="video-picker-title">
             <span>Videos</span>
-            <span>{project.videos.length}</span>
+            <button className="video-dataset" title="Choose train and val with the balance in view, and what goes into the YOLO export" onClick={openDataset}>Train / val…</button>
+            <span>{filtering ? `${filteredVideos.length} of ${project.videos.length}` : project.videos.length}</span>
           </div>
+          {project.videos.length > 1 && <div className="video-filters">
+            <select aria-label="Filter by RGB or IR" className={kindFilter ? "on" : ""} title={looking ? `${looking} clips are still being checked for RGB and IR` : "Show clips by picture type"} value={kindFilter} onChange={(event) => { setKindFilter(event.target.value as Kind | ""); event.target.blur(); }}>
+              <option value="">RGB/IR{looking ? " …" : ""}</option>{KINDS.map(([kind, name]) => <option key={kind} value={kind}>{name} ({kindCount(kind)})</option>)}
+            </select>
+            <select aria-label="Filter by status" className={statusFilter ? "on" : ""} title="Show clips by label status" value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value as LabelStatus | ""); event.target.blur(); }}>
+              <option value="">Status</option>{(["todo", "in_progress", "done"] as const).map(status => <option key={status} value={status}>{STATUS_NAME[status]}</option>)}
+            </select>
+            <select aria-label="Filter by train or val" className={splitFilter ? "on" : ""} title="Show clips by dataset half" value={splitFilter} onChange={(event) => { setSplitFilter(event.target.value as Split | ""); event.target.blur(); }}>
+              <option value="">Split</option><option value="train">train</option><option value="val">val</option>
+            </select>
+          </div>}
           {project.videos.length > 5 && (
             <label className="video-search">
               <Search size={15} />
@@ -327,6 +370,7 @@ export default function ProjectPanel() {
                   </span>
                   <span className="video-path">{video.relativePath ?? video.videoId}</span>
                   {(!video.importState || video.importState === "ready") && <span className="video-meta">{video.frameCount} frames · {video.fps.toFixed(2)} fps · {video.width}×{video.height}</span>}
+                  {video.videoId && modality[video.videoId] && <span className="video-kinds">{KIND_TAGS.map(([tag, name]) => { const found = modality[video.videoId!]!; const part = Math.round(100 * found[tag] / Math.max(1, found.rgb + found.ir + found.unsure)); return found.has.includes(tag) && <i key={tag} className={tag}>{name}{part < 100 ? ` ${part}%` : ""}</i>; })}</span>}
                   {video.importNote && video.importState !== "failed" && <span className="video-meta" title={video.importNote}>stored as JPEG frames</span>}
                   {(!video.importState || video.importState === "ready") && video.videoId && stats[video.videoId] && <span className="video-meta" style={{ paddingBottom: 23 }}>
                     <span title={`${stats[video.videoId].annotated_frames} of ${stats[video.videoId].frame_count || video.frameCount} frames labelled`}>{stats[video.videoId].annotated_frames} labelled · {stats[video.videoId].objects} objects</span>
@@ -355,7 +399,7 @@ export default function ProjectPanel() {
                 </div>
               );
             })}
-            {filteredVideos.length === 0 && <span className="empty-prompts">No matching videos</span>}
+            {filteredVideos.length === 0 && <span className="empty-prompts">No matching videos.{filtering && <> <button className="help-link" onClick={() => { setVideoFilter(""); setKindFilter(""); setStatusFilter(""); setSplitFilter(""); }}>Show all</button></>}</span>}
           </div>
         </div>
       )}
@@ -390,6 +434,11 @@ function isVideoFile(file: File) {
 function videoDisplayLabel(video: ProjectInfo["videos"][number]) {
   return [video.name, video.relativePath, video.videoId].filter(Boolean).join(" ");
 }
+
+type Kind = "rgb" | "ir" | "both";
+const KINDS: Array<[Kind, string]> = [["rgb", "RGB only"], ["ir", "IR only"], ["both", "RGB and IR"]];
+const KIND_TAGS = [["rgb", "RGB"], ["ir", "IR"]] as const;
+const kindOf = (found: ClipModality | null | undefined): Kind | undefined => found?.has.length === 2 ? "both" : found?.has[0];
 
 const STATUS_NAME: Record<LabelStatus, string> = { todo: "To do", in_progress: "In progress", done: "Done" };
 const STATUS_LOOK: Record<LabelStatus, { color: string; background: string }> = {

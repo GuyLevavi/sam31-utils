@@ -325,11 +325,19 @@ function Page({ topic, go }: { topic: HelpTopic; go: (topic: HelpTopic) => void 
       <ul>
         <li><b>Add from pod</b> uses files already on the pod. Keep the source file where it is while you label.</li>
         <li><b>Status:</b> To do and In progress are set for you. Set <b>Done</b> yourself.</li>
-        <li><b>train / val</b> decides where the clip goes in the export. Keep clips of one flight on the same side.</li>
+        <li><b>The three lists above the clips</b> show only RGB, IR or mixed clips, one status, or one side of train and val. <K>PgUp</K> <K>PgDn</K> stay within them.</li>
         <li><b>Removing a clip</b> moves its labels to the project's <code>removed_videos</code> folder. The video file is not touched.</li>
       </ul>
       <h3>YOLO export</h3>
-      <p>Open the right panel with <K>F3</K> and press <b>Export YOLO dataset</b>. It takes every Done clip and makes a new folder on the pod.</p>
+      <p>Press <b>Train / val…</b> above the clips, or <b>YOLO dataset…</b> in the right panel (<K>F3</K>).</p>
+      <ol className="help-steps">
+        <li><b>Classes.</b> Click one to leave it out. Its labels stay in the project. The class numbers in the export then run on without a gap; <code>data.yaml</code> lists them.</li>
+        <li><b>Suggest a split.</b> It gives val your share of the images, of RGB and IR, and of the objects of each class. Clips of one <b>flight</b> stay together, because they show the same vehicles.</li>
+        <li><b>Check the flight names.</b> They come from the source video. Give clips the same name if they belong together.</li>
+        <li><b>Change sides</b> by clicking train or val in the list. The table follows.</li>
+        <li><b>Export.</b> It takes every Done clip and makes a new folder on the pod.</li>
+      </ol>
+      <p className="help-note">Leave "keep the present val clips" ticked once you have trained. New scores can then be compared with old ones.</p>
       <ul>
         <li>Boxes are drawn around the masks. A frame with no objects gets an empty label file.</li>
         <li><b>Left out:</b> skipped frames, frames with an out-of-date mask, and frames an object was not tracked to. The count is shown at the end.</li>
