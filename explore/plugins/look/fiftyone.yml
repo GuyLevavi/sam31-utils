@@ -1,0 +1,10 @@
+name: "@uav/look"
+version: "1.0.0"
+description: Choose what to see and how sure the models have to be; search and ask with Qwen
+fiftyone:
+  version: ">=1.10"
+panels:
+  - look
+operators:
+  - search_pieces
+  - ask_qwen

@@ -1,0 +1,15 @@
+defaults:
+  - _self_
+  - override hydra/job_logging: disabled
+
+runs: ???               # the runs folder that finetune.py writes; searched recursively
+only: null              # text or regular expression: only the runs whose name matches
+
+match_iou: 0.3          # a labeled object counts as found when a box of its class overlaps this much (low: tiny objects)
+min_conf: 0.05          # boxes below this are not loaded at all
+evaluation_panel: true  # also fill FiftyOne's Model Evaluation panel; the slowest step, so false if there are many val images
+sizes: [16, 32, 96]     # borders between the size groups: the square root of width x height, in pixels
+
+hydra:
+  run: {dir: .}
+  output_subdir: null
