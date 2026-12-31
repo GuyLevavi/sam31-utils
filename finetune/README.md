@@ -12,6 +12,7 @@ size is enough, which starting weights are best, and whether inverting IR helps.
 | console log, remaining files and model registry in MLflow | `tracking.py` |
 | ready-made MLflow views | `views.py` |
 | inverted IR frames | `infrared.py` |
+| leaving a class out | `ignore.py` |
 | images/s, time waiting for data, peak VRAM in MLflow | `speed_log.py` |
 | one table and two charts over all seeds | `report.py` |
 
@@ -33,7 +34,7 @@ mlflow ui --backend-store-uri sqlite:///mlflow.db                     # http://1
   or edit `conf/`. `+` adds a setting that `conf/` does not list.
 - Put the weight files in the current folder, or pass `weights=/path/to/folder`.
 - A shared MLflow server: set `MLFLOW_TRACKING_URI` before running either script.
-- The studies share runs: a finished run with the same settings is skipped. Restart an interrupted study with the same
+- The studies share runs, except `labels`, which fixes the optimizer: a finished run with the same settings is skipped. Restart an interrupted study with the same
   command; the run that was cut off starts over.
 - `report.py` averages runs that differ only in seed or `train.epochs`, so delete quick test runs in MLflow first.
 - The MLflow experiment is named after the dataset folder.
@@ -50,10 +51,10 @@ A model trained with `ir=inverted` needs inverted IR frames when you use it, too
 
 ## Leave a class out
 
-`'+train.classes=[1,2,3,4,5]'` trains and scores without class 0 (person) and needs no other export or class numbers. Its
-labels are ignored in training and in every score, so those objects count as background. Use it when a class has too few
-labels. The model keeps its output for that class and learns to leave it empty. `report.py` keeps such runs apart from runs
-on all classes; their mAP is over fewer classes, so compare them per class.
+`ignore=[person]` leaves person out of training and of every score, with the same export and class numbers. Use it when a
+class has too few labels. People are not taught as background either, so unlabeled people do no harm. It combines with any study.
+The model still has an untrained person output, so pass the other classes when you use it: `YOLO("best.pt").predict(..., classes=[1,2,3,4,5])`.
+`report.py` keeps such runs apart from runs on all classes. Their mAP is over fewer classes, so compare them per class.
 
 ## In MLflow
 

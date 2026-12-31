@@ -25,6 +25,7 @@ from ultralytics.models.yolo.detect import DetectionTrainer, DetectionValidator
 from ultralytics.utils.torch_utils import model_info_for_loggers
 
 import views
+from ignore import class_ids, ignore_classes
 from infrared import ir_frames, with_ir
 from speed_log import add_speed_log
 from tracking import attempt, recorded, register, write_summary
@@ -66,12 +67,18 @@ def main(cfg: DictConfig) -> None:
     if cfg.ir not in ("as_is", "inverted", "random"):
         raise ValueError(f"ir={cfg.ir}, expected as_is, inverted or random")
     infrared = set() if cfg.ir == "as_is" else ir_frames(dataset)
+    if cfg.ignore and train.get("classes") is not None:
+        raise ValueError("Use either ignore or train.classes, not both")
+    ignored, others = class_ids(dataset, cfg.ignore or [])
+    if ignored:
+        train["classes"] = others
     settings.update({"mlflow": True, "weights_dir": str(Path(cfg.weights).resolve())})
     mlflow.set_tracking_uri(cfg.tracking_uri)
     mlflow.set_experiment(dataset.name)
 
     # A finished run with the same settings is not trained again, so an interrupted study can simply be restarted.
     settings_used = [str(dataset), clips, cfg.seed, cfg.model, train, *splits] + ([] if cfg.ir == "as_is" else [cfg.ir])
+    settings_used += [{"ignore": ignored}] if ignored else []
     key = hashlib.sha1(json.dumps(settings_used, sort_keys=True).encode()).hexdigest()
     finished = mlflow.search_runs(filter_string=f"tags.key = '{key}' and attributes.status = 'FINISHED'")
     if len(finished):
@@ -80,14 +87,17 @@ def main(cfg: DictConfig) -> None:
         return
 
     classes = train.get("classes")  # class ids to train on, None = all
+    left_out = "_no-" + "-".join(cfg.ignore) if ignored else "" if classes is None else "_classes-" + "-".join(map(str, classes))
     name = (f"{Path(cfg.model).stem}_{clips}clips{'' if cfg.ir == 'as_is' else f'_ir-{cfg.ir}'}"
-            f"{'' if classes is None else '_classes-' + '-'.join(map(str, classes))}_s{cfg.seed}")
+            f"{left_out}_s{cfg.seed}")
     tags = {"key": key, "study": HydraConfig.get().runtime.choices.get("study") or "none"}
     with mlflow.start_run(run_name=name, tags=tags) as run, recorded(out) as upload_log:
-        mlflow.log_params({"clips": clips, "dataset": str(dataset), "ir": cfg.ir})
+        mlflow.log_params({"clips": clips, "dataset": str(dataset), "ir": cfg.ir, "ignore": ",".join(cfg.ignore or []) or "none"})
         attempt("write the views", views.write, run.info.experiment_id)
         yolo = YOLO(cfg.model)
         add_speed_log(yolo)
+        if ignored:
+            yolo.add_callback("on_pretrain_routine_end", ignore_classes(ignored))
         yolo.add_callback("on_train_start", upload_log)
         yolo.add_callback("on_fit_epoch_end", upload_log)
         yolo.train(data=str(data), seed=cfg.seed, project=str(out), name="train", **train,  # Ultralytics logs the rest

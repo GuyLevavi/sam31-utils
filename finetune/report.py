@@ -24,7 +24,8 @@ if runs.empty:
 runs["model"] = runs["params.model"].map(lambda p: Path(p).stem)
 runs["ir"] = runs.get("params.ir", pd.Series(index=runs.index, dtype=object)).fillna("as_is")  # runs from before the setting
 classes = runs.get("params.classes", pd.Series(index=runs.index, dtype=object)).fillna("None")
-runs["classes"] = classes.replace("None", "all")
+ignored = runs.get("params.ignore", pd.Series(index=runs.index, dtype=object)).fillna("none")
+runs["classes"] = classes.radd("classes ").replace("classes None", "all").where(ignored == "none", "no " + ignored)
 runs["clips"] = runs["params.clips"].astype(int)
 runs["imgsz"] = runs["params.imgsz"].astype(int)
 for name, metric in {**SCORES, **OTHER}.items():
@@ -40,7 +41,7 @@ table.to_csv("report.csv")
 
 
 def label(model: str, classes: str, ir: str, imgsz: int) -> str:
-    return f"{model} @{imgsz}" + ("" if classes == "all" else f", classes {classes}") + ("" if ir == "as_is" else f", IR {ir}")
+    return f"{model} @{imgsz}" + ("" if classes == "all" else f", {classes}") + ("" if ir == "as_is" else f", IR {ir}")
 
 
 figure, (left, right) = plt.subplots(1, 2, figsize=(13, 5), layout="constrained")

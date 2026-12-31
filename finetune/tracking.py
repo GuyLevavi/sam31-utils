@@ -68,6 +68,7 @@ def write_summary(run_id: str, out: Path) -> None:
     summary = {"name": run.info.run_name, "mlflow_run_id": run_id, "mlflow_url": page, "study": tags.get("study"),
                **{key: params.get(key) for key in ("dataset", "model", "ir")},
                **{key: int(params[key]) for key in ("clips", "seed", "imgsz") if key in params},
+               "ignore": [name for name in params.get("ignore", "none").split(",") if name != "none"],
                "classes": None if params.get("classes") in (None, "None") else json.loads(params["classes"]),
                "scores": {k: v for k, v in run.data.metrics.items() if k.startswith(("metrics/", "rgb/", "ir/", "ir_inverted/", "model/"))}}
     (out / "run.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

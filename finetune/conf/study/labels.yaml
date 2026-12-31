@@ -1,5 +1,8 @@
 # @package _global_
 # Would more labels help? Same model, growing sets of clips. Two seeds show how much is noise.
+# The optimizer is fixed: Ultralytics' automatic choice changes with the number of images (at 100 epochs, above 6400),
+# which would look like an effect of the labels. These are its values for small sets with six classes.
+train: {optimizer: AdamW, lr0: 0.001, momentum: 0.9, warmup_bias_lr: 0.0}
 hydra:
   mode: MULTIRUN
   sweeper:
