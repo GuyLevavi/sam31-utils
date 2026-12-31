@@ -1,0 +1,8 @@
+# @package _global_
+# Do inverted IR frames (black-hot <-> white-hot) help? Every clip, two seeds. Add model=... to choose the model.
+hydra:
+  mode: MULTIRUN
+  sweeper:
+    params:
+      ir: as_is,inverted,random
+      seed: 0,1

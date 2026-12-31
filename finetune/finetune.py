@@ -4,8 +4,10 @@
     python finetune.py dataset=/data/yolo_export +study=labels    # would more labels help?
     python finetune.py dataset=/data/yolo_export +study=size      # which model size?
     python finetune.py dataset=/data/yolo_export +study=pretrain  # which starting weights?
+    python finetune.py dataset=/data/yolo_export +study=ir        # IR as it is, or inverted?
 
-Hydra reads the settings and runs the sweeps, Ultralytics trains and logs to MLflow, report.py summarises.
+Hydra reads the settings and runs the sweeps, Ultralytics trains and logs to MLflow (tracking.py adds
+the console log, the remaining files and the model registry), report.py summarises.
 """
 import hashlib
 import json
@@ -19,7 +21,12 @@ from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf
 from ultralytics import YOLO, settings
 from ultralytics.utils import YAML
+from ultralytics.models.yolo.detect import DetectionTrainer, DetectionValidator
 from ultralytics.utils.torch_utils import model_info_for_loggers
+
+from infrared import ir_frames, with_ir
+from speed_log import add_speed_log
+from tracking import recorded, register
 
 
 def pick_clips(dataset: Path, count: int | None, seed: int, out: Path) -> tuple[Path, int]:
@@ -55,26 +62,42 @@ def main(cfg: DictConfig) -> None:
     data, clips = pick_clips(dataset, cfg.clips, cfg.seed, out)
     splits = val_splits(dataset, out)
     train = OmegaConf.to_container(cfg.train, resolve=True)
+    if cfg.ir not in ("as_is", "inverted", "random"):
+        raise ValueError(f"ir={cfg.ir}, expected as_is, inverted or random")
+    infrared = set() if cfg.ir == "as_is" else ir_frames(dataset)
     settings.update({"mlflow": True, "weights_dir": str(Path(cfg.weights).resolve())})
     mlflow.set_tracking_uri(cfg.tracking_uri)
     mlflow.set_experiment(dataset.name)
 
     # A finished run with the same settings is not trained again, so an interrupted study can simply be restarted.
-    settings_used = [str(dataset), clips, cfg.seed, cfg.model, train, *splits]
+    settings_used = [str(dataset), clips, cfg.seed, cfg.model, train, *splits] + ([] if cfg.ir == "as_is" else [cfg.ir])
     key = hashlib.sha1(json.dumps(settings_used, sort_keys=True).encode()).hexdigest()
-    if len(mlflow.search_runs(filter_string=f"tags.key = '{key}' and attributes.status = 'FINISHED'")):
-        print(f"Already trained: {cfg.model}, {clips} clips, seed {cfg.seed}")
+    finished = mlflow.search_runs(filter_string=f"tags.key = '{key}' and attributes.status = 'FINISHED'")
+    if len(finished):
+        print(f"Already trained: {cfg.model}, {clips} clips, ir {cfg.ir}, seed {cfg.seed}")
+        register(finished.run_id[0], cfg.registered_model)
         return
 
-    with mlflow.start_run(run_name=f"{Path(cfg.model).stem}_{clips}clips_s{cfg.seed}", tags={"key": key}):
-        mlflow.log_params({"clips": clips, "dataset": str(dataset)})
+    name = f"{Path(cfg.model).stem}_{clips}clips{'' if cfg.ir == 'as_is' else f'_ir-{cfg.ir}'}_s{cfg.seed}"
+    with mlflow.start_run(run_name=name, tags={"key": key}) as run, recorded(out) as upload_log:
+        mlflow.log_params({"clips": clips, "dataset": str(dataset), "ir": cfg.ir})
         yolo = YOLO(cfg.model)
-        yolo.train(data=str(data), seed=cfg.seed, project=str(out), name="train", **train)  # Ultralytics logs the rest
+        add_speed_log(yolo)
+        yolo.add_callback("on_train_start", upload_log)
+        yolo.add_callback("on_fit_epoch_end", upload_log)
+        yolo.train(data=str(data), seed=cfg.seed, project=str(out), name="train", **train,  # Ultralytics logs the rest
+                   trainer=with_ir(DetectionTrainer, infrared, cfg.ir) if infrared else None)
         mlflow.log_metrics({k.replace("(ms)", "_ms"): v for k, v in model_info_for_loggers(yolo.trainer).items()})
-        for tag, split in splits.items():
-            scores = YOLO(yolo.trainer.best).val(data=str(split), imgsz=cfg.train.imgsz, batch=cfg.train.batch, plots=False,
-                                                 save_json=True, project=str(out), name=f"val_{tag}").results_dict
+
+        scored = {tag: (split, cfg.ir) for tag, split in splits.items()}
+        if cfg.ir == "random" and "ir" in splits:
+            scored["ir_inverted"] = (splits["ir"], "inverted")  # does it handle both kinds of IR?
+        for tag, (split, ir) in scored.items():
+            scores = YOLO(yolo.trainer.best).val(
+                data=str(split), imgsz=cfg.train.imgsz, batch=cfg.train.batch, save_json=True, project=str(out), name=f"val_{tag}",
+                validator=with_ir(DetectionValidator, infrared, ir) if infrared else None).results_dict
             mlflow.log_metrics({f"{tag}/{k.removeprefix('metrics/').replace('(B)', '')}": v for k, v in scores.items()})
+    register(run.info.run_id, cfg.registered_model)
 
 
 if __name__ == "__main__":

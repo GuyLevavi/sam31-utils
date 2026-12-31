@@ -1,7 +1,7 @@
 # finetune
 
-Fine-tunes YOLO on a labeler export (**Export YOLO**) and answers three questions: would more labels help, which model
-size is enough, and which starting weights are best. The code here only picks clips and connects packages:
+Fine-tunes YOLO on a labeler export (**Export YOLO**) and answers four questions: would more labels help, which model
+size is enough, which starting weights are best, and whether inverting IR helps. The code here only picks clips and connects packages:
 
 | job | done by |
 |---|---|
@@ -9,6 +9,9 @@ size is enough, and which starting weights are best. The code here only picks cl
 | training, curves, confusion matrix, small/medium/large mAP | Ultralytics |
 | run history, comparison page, weights | MLflow, through Ultralytics' own MLflow callback |
 | whole-clip subsets, RGB and IR scores, skipping finished runs | `finetune.py` |
+| console log, remaining files and model registry in MLflow | `tracking.py` |
+| inverted IR frames | `infrared.py` |
+| images/s, time waiting for data, peak VRAM in MLflow | `speed_log.py` |
 | one table and two charts over all seeds | `report.py` |
 
 ## Use
@@ -20,6 +23,7 @@ python finetune.py dataset=/data/yolo_export                          # one run,
 python finetune.py dataset=/data/yolo_export +study=labels            # 5, 10, 20 clips x 2 seeds
 python finetune.py dataset=/data/yolo_export +study=size              # n, s, m x 2 seeds
 python finetune.py dataset=/data/yolo_export +study=pretrain          # COCO, VisDrone, NightEye, thermal x 2 seeds
+python finetune.py dataset=/data/yolo_export +study=ir                # IR as it is, inverted, random x 2 seeds
 python report.py yolo_export                                          # table + report.csv + report.png
 mlflow ui --backend-store-uri sqlite:///mlflow.db                     # http://127.0.0.1:5000, no login
 ```
@@ -30,7 +34,28 @@ mlflow ui --backend-store-uri sqlite:///mlflow.db                     # http://1
 - A shared MLflow server: set `MLFLOW_TRACKING_URI` before running either script.
 - The studies share runs: a finished run with the same settings is skipped. Restart an interrupted study with the same
   command; the run that was cut off starts over.
+- `report.py` averages runs that differ only in seed or `train.epochs`, so delete quick test runs in MLflow first.
 - The MLflow experiment is named after the dataset folder.
+
+## Black-hot IR
+
+`ir=inverted` turns every IR frame into its negative, in training and in scoring, so black-hot looks white-hot. That suits
+starting weights trained on white-hot IR, such as the thermal model. `ir=random` inverts half of the IR frames in training
+only; its runs also get `mAP_ir_inverted`, the score on inverted IR, to see if one model handles both. RGB frames never
+change. Which frames are IR comes from `frames.csv` (labeler v13 or later). It combines with any study, for example
+`+study=pretrain ir=inverted`. Check `train_batch0.jpg` to see what the model gets.
+
+A model trained with `ir=inverted` needs inverted IR frames when you use it, too.
+
+## In MLflow
+
+- **Log of a run:** open the run, Artifacts, `console.log`. It is refreshed after every epoch, and also kept when a run fails.
+- **Files:** everything Ultralytics wrote, with the RGB and IR plots in `val_rgb/` and `val_ir/`, and the settings in `settings/`.
+- **Models:** each finished run becomes a version of `yolo-finetune`, tagged with its model, clips, IR setting and scores.
+  Runs that finished before this existed are added when you start their study again; they are not trained again.
+  Change the name with `registered_model=...`, or turn it off with `registered_model=null`. To load a version:
+  `YOLO(mlflow.artifacts.download_artifacts("models:/yolo-finetune/3") + "/best.pt")`.
+- If the server refuses an upload or the registry, training goes on and prints a line starting with `MLflow: could not`.
 
 ## Read the result
 
