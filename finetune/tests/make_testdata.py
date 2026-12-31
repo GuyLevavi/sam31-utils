@@ -21,4 +21,8 @@ for split, count in (("train", clips), ("val", 2)):
             name = f"{split}{clip}_ab12cd_f{frame:06d}"
             cv2.imwrite(str(out / "images" / split / f"{name}.jpg"), image)
             (out / "labels" / split / f"{name}.txt").write_text("".join(lines))
-(out / "data.yaml").write_text(f"path: {out.resolve()}\ntrain: images/train\nval: images/val\nnames:\n  0: person\n  1: car\n")
+for name, val in (("data", "images/val"), ("data_rgb", "val_rgb.txt"), ("data_ir", "val_ir.txt")):
+    (out / f"{name}.yaml").write_text(f"path: {out.resolve()}\ntrain: images/train\nval: {val}\nnames:\n  0: person\n  1: car\n")
+for tag, clip in (("rgb", "val0"), ("ir", "val1")):
+    images = sorted((out / "images/val").glob(f"{clip}_*.jpg"))
+    (out / f"val_{tag}.txt").write_text("".join(f"./images/val/{image.name}\n" for image in images))

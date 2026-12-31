@@ -1,15 +1,15 @@
 # finetune
 
-Fine-tunes YOLO on a labeler export (**Export YOLO**) and answers two questions: would more labels help, and which model
-size is enough. The code here only picks clips and connects packages:
+Fine-tunes YOLO on a labeler export (**Export YOLO**) and answers three questions: would more labels help, which model
+size is enough, and which starting weights are best. The code here only picks clips and connects packages:
 
 | job | done by |
 |---|---|
 | settings, sweeps | [Hydra](https://hydra.cc) (`conf/`) |
 | training, curves, confusion matrix, small/medium/large mAP | Ultralytics |
 | run history, comparison page, weights | MLflow, through Ultralytics' own MLflow callback |
-| whole-clip subsets, skipping finished runs | `finetune.py` |
-| one table and chart over all seeds | `report.py` |
+| whole-clip subsets, RGB and IR scores, skipping finished runs | `finetune.py` |
+| one table and two charts over all seeds | `report.py` |
 
 ## Use
 
@@ -19,15 +19,16 @@ Run everything from one folder, because the default MLflow store (`mlflow.db`, `
 python finetune.py dataset=/data/yolo_export                          # one run, every train clip
 python finetune.py dataset=/data/yolo_export +study=labels            # 5, 10, 20 clips x 2 seeds
 python finetune.py dataset=/data/yolo_export +study=size              # n, s, m x 2 seeds
+python finetune.py dataset=/data/yolo_export +study=pretrain          # COCO, VisDrone, NightEye, thermal x 2 seeds
 python report.py yolo_export                                          # table + report.csv + report.png
 mlflow ui --backend-store-uri sqlite:///mlflow.db                     # http://127.0.0.1:5000, no login
 ```
 
 - Change any setting on the command line: `model=visdrone_yolo26s_p2.pt`, `train.imgsz=960`, `+train.workers=4`,
   or edit `conf/`. `+` adds a setting that `conf/` does not list.
-- Put the `yolo26*.pt` files in the current folder, or pass `weights=/path/to/folder`.
+- Put the weight files in the current folder, or pass `weights=/path/to/folder`.
 - A shared MLflow server: set `MLFLOW_TRACKING_URI` before running either script.
-- Both studies share runs: a finished run with the same settings is skipped. Restart an interrupted study with the same
+- The studies share runs: a finished run with the same settings is skipped. Restart an interrupted study with the same
   command; the run that was cut off starts over.
 - The MLflow experiment is named after the dataset folder.
 
@@ -39,6 +40,12 @@ mlflow ui --backend-store-uri sqlite:///mlflow.db                     # http://1
   of the same will not help much; look at the per-class curves and `mAP_small` in MLflow and label what is weak.
 - **Model size:** take the smallest model within the spread of the best one. `ms` is measured on the training machine, so
   time the chosen model on the real hardware.
+- **Starting weights:** `+study=pretrain` trains `yolo26s.pt`, `visdrone_yolo26s_p2.pt`, `nighteye_v2.pt` and
+  `thermal_yolo26s_p2.pt` the same way. Compare them on `mAP_rgb` and `mAP_ir`, then run `+study=labels model=<winner>.pt`.
+  The VisDrone and thermal models have an extra layer for tiny objects (P2), so a win can come from that layer and not
+  from the pretraining. The thermal model was trained on white-hot IR.
+- **RGB and IR:** every run is also scored on the RGB and the IR val images alone, when the export has `data_rgb.yaml` and
+  `data_ir.yaml` (labeler v13 or later). Images tagged unsure count only in `mAP`. The best epoch is picked on all val images.
 - With two seeds the spread is itself a rough number. For a close call add seeds: `'hydra.sweeper.params.seed="0,1,2,3"'`.
 - Fewer clips also means fewer training steps at the same number of epochs. If the small sets have not levelled off in
   `results.csv`, raise `train.epochs`.

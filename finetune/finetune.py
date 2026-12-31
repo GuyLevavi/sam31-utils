@@ -3,6 +3,7 @@
     python finetune.py dataset=/data/yolo_export                  # one run on every train clip
     python finetune.py dataset=/data/yolo_export +study=labels    # would more labels help?
     python finetune.py dataset=/data/yolo_export +study=size      # which model size?
+    python finetune.py dataset=/data/yolo_export +study=pretrain  # which starting weights?
 
 Hydra reads the settings and runs the sweeps, Ultralytics trains and logs to MLflow, report.py summarises.
 """
@@ -37,18 +38,30 @@ def pick_clips(dataset: Path, count: int | None, seed: int, out: Path) -> tuple[
     return out / "data.yaml", count
 
 
+def val_splits(dataset: Path, out: Path) -> dict[str, Path]:
+    """The export's RGB-only and IR-only val sets (data_rgb.yaml, data_ir.yaml), usable after the folder was moved."""
+    splits = {tag: dataset / f"data_{tag}.yaml" for tag in ("rgb", "ir") if (dataset / f"data_{tag}.yaml").exists()}
+    out.mkdir(parents=True, exist_ok=True)
+    for tag, source in splits.items():
+        splits[tag] = out / source.name
+        YAML.save(splits[tag], {**YAML.load(source), "path": str(dataset)})
+    return splits
+
+
 @hydra.main(version_base="1.3", config_path="conf", config_name="config")
 def main(cfg: DictConfig) -> None:
     out = Path(HydraConfig.get().runtime.output_dir)
     dataset = Path(cfg.dataset).resolve()
     data, clips = pick_clips(dataset, cfg.clips, cfg.seed, out)
+    splits = val_splits(dataset, out)
     train = OmegaConf.to_container(cfg.train, resolve=True)
     settings.update({"mlflow": True, "weights_dir": str(Path(cfg.weights).resolve())})
     mlflow.set_tracking_uri(cfg.tracking_uri)
     mlflow.set_experiment(dataset.name)
 
     # A finished run with the same settings is not trained again, so an interrupted study can simply be restarted.
-    key = hashlib.sha1(json.dumps([str(dataset), clips, cfg.seed, cfg.model, train], sort_keys=True).encode()).hexdigest()
+    settings_used = [str(dataset), clips, cfg.seed, cfg.model, train, *splits]
+    key = hashlib.sha1(json.dumps(settings_used, sort_keys=True).encode()).hexdigest()
     if len(mlflow.search_runs(filter_string=f"tags.key = '{key}' and attributes.status = 'FINISHED'")):
         print(f"Already trained: {cfg.model}, {clips} clips, seed {cfg.seed}")
         return
@@ -58,6 +71,10 @@ def main(cfg: DictConfig) -> None:
         yolo = YOLO(cfg.model)
         yolo.train(data=str(data), seed=cfg.seed, project=str(out), name="train", **train)  # Ultralytics logs the rest
         mlflow.log_metrics({k.replace("(ms)", "_ms"): v for k, v in model_info_for_loggers(yolo.trainer).items()})
+        for tag, split in splits.items():
+            scores = YOLO(yolo.trainer.best).val(data=str(split), imgsz=cfg.train.imgsz, batch=cfg.train.batch, plots=False,
+                                                 save_json=True, project=str(out), name=f"val_{tag}").results_dict
+            mlflow.log_metrics({f"{tag}/{k.removeprefix('metrics/').replace('(B)', '')}": v for k, v in scores.items()})
 
 
 if __name__ == "__main__":
