@@ -1,0 +1,44 @@
+# Read by qwen.py and, on every click, by the buttons in FiftyOne: a change here needs no restart.
+
+vlm:
+  url: ???                                    # up to and including /v1, such as http://qwen.company:8000/v1
+  model: ???                                  # the name the server uses; `curl URL/models` lists it
+  key: ${oc.env:QWEN_API_KEY,EMPTY}
+  extra:                                      # added to every request
+    temperature: 0
+    max_tokens: 1000
+    chat_template_kwargs: {enable_thinking: false}
+
+embedder:
+  url: ???
+  model: ???
+  key: ${oc.env:QWEN_API_KEY,EMPTY}
+  extra: {encoding_format: float, continue_final_message: true, add_special_tokens: true}     # what vLLM needs for Qwen3-VL-Embedding
+
+videos: ???             # a clip from prepare.py, or a folder of them (searched recursively)
+seconds: 15             # length of a segment, about
+fps: 1                  # frames per second that Qwen sees
+embed_frames: 8         # frames per segment for the embedder, whose servers often allow less input
+workers: 8              # requests at a time
+timeout: 300            # seconds for one answer
+
+# Told to Qwen with every question. Check black-hot or white-hot against your own footage.
+about: >-
+  The frames come from a drone that looks down, so people and vehicles can be only a few pixels large.
+  Gray frames without color are infrared, black-hot: warm things such as people and running engines are dark, cold things are light.
+  Say only what you can see. When you are not sure, say so instead of guessing.
+
+caption: Two sentences. What is in the scene, what moves and where to.
+
+tags:                   # Qwen picks one of the values for each; add, rename or remove freely
+  scene: [urban, road, rural, forest, desert, sea, industrial, other]
+  time: [day, night, unclear]
+  view: [straight_down, oblique, horizon]
+  camera: [still, following, panning, zooming]
+  quality: [good, blurred, blocked, too_far]
+  sure: ["yes", "no"]
+
+activity:               # Qwen picks any number of these
+  [nothing_moves, driving, convoy, parking, people_walking, people_gathering, loading, construction, other]
+
+summary: Summarize this whole video in at most five sentences, in order of time. Mention changes and anything unusual.
