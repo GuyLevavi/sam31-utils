@@ -1,37 +1,80 @@
 # explore
 
-Shows how several YOLO models behave on raw, unlabeled clips, side by side in [FiftyOne](https://docs.voxel51.com). It is for
-looking, not for scoring. The code here only connects packages:
+For looking at what models do on your drone videos, in [FiftyOne](https://docs.voxel51.com). Two questions, two commands:
 
-| job | done by |
-|---|---|
-| browsing, filtering, maps, similarity and text search | FiftyOne |
-| detection | Ultralytics |
-| embeddings of frames and detection crops | PE-Core, through FiftyOne's OpenCLIP model |
-| settings | [Hydra](https://hydra.cc) (`conf/config.yaml`) |
-| crop to B, IR/RGB tag, class names, equal box counts | `explore.py` |
+| question | command | dataset in FiftyOne |
+|---|---|---|
+| How do several models behave on clips without labels? | `explore.py` | `uav`: videos that play with every model's boxes. `uav_frames`: single frames for embedding maps |
+| Where are my finetunes right and wrong? | `finetunes.py` | `finetunes_<export>`: val images with your labels and every run's boxes |
+
+`qwen.py` adds captions, tags and search by sentence to the clips; see [QWEN.md](QWEN.md). `app.py` opens it all.
 
 ## Use
 
-First fill in A (the full video frame) and B (the box that IR fills) in `conf/config.yaml`. Every frame is cropped to B. To
-find B from an IR clip, let FFmpeg look for the black border; it prints `crop=width:height:left:top`:
-
 ```bash
-ffmpeg -i ir_clip.mp4 -t 20 -vf cropdetect=limit=24:round=2 -f null - 2>&1 | grep -o 'crop=.*' | sort | uniq -c | sort -n | tail -3
+export HF_HUB_OFFLINE=1                                    # fish: set -gx HF_HUB_OFFLINE 1
+python prepare.py /data/raw /data/clips --frame-a ... --crop-b ...      # once per raw video, see below
+python qwen.py videos=/data/clips                          # optional; before or after explore.py
+python explore.py videos=/data/clips                       # add pe=/path/to/PE-Core-L-14-336 for embedding maps
+python finetunes.py runs=/path/to/finetune/runs            # the folder that finetune.py writes
+python app.py                                              # prints the addresses; forward port 5151
 ```
 
-On-screen text outside B makes that box too large, so check it by eye. Then:
+Run any of them again after adding clips, models, descriptions or trainings: only what is missing is done. Models and settings are
+in `conf/config.yaml` and `conf/finetunes.yaml`. Restart `app.py` after a run, because an open App keeps old colors and menus.
 
-```bash
-export FIFTYONE_DO_NOT_TRACK=true HF_HUB_OFFLINE=1        # fish: set -gx FIFTYONE_DO_NOT_TRACK true; set -gx HF_HUB_OFFLINE 1
-python explore.py videos=/data/clips                      # without embeddings
-python explore.py videos=/data/clips pe=/path/to/PE-Core-L-14-336
-fiftyone app launch uav --remote --wait -1      # port-forward 5151, then http://localhost:5151/datasets/uav?view=shuffled
-```
+FiftyOne keeps its database in `~/.fiftyone`. If that does not survive a restart of the pod, set `FIFTYONE_DATABASE_DIR` to a folder
+that does, on a local or block disk if possible.
 
-Run it again after adding clips or models: frames and predictions that exist are kept. Another crop or `fps` needs another
-`name=`. Restart the App after a run, because an open one keeps the old colors. FiftyOne keeps its database in `~/.fiftyone`; if that does not survive a restart of the pod, set
-`FIFTYONE_DATABASE_DIR` to a folder that does, on a local or block disk if possible.
+## Look
+
+The addresses that `app.py` prints open the **Look** panel beside the grid (or press `+` next to "Samples"). Everything starts there:
+
+- **Show, First, Camera**: whole clips or pieces of them, infrared or color, what the models disagree on first.
+- **All models**: one confidence slider for every model. Weaker boxes disappear while you look, also in the videos. Below it is one
+  slider per model, because 0.4 from one model does not mean the same as 0.4 from another.
+- **Start again** puts everything back.
+
+The menu at the top left has the same views ready-made. A view that you filter yourself can be saved there too. All tabs on one App
+share one view; for two at once, run a second one with `python app.py 5152`.
+
+**Clips.** Open a tile to play it. `camera` (RGB, IR), `switches` and `pieces` are on the timeline when they are ticked. A piece is
+about 10 seconds, or Qwen's segment, and has `objects` (boxes per frame, average of the models), `disagree` (boxes that only one of two
+models has) and Qwen's caption and tags. Filter on them under `pieces` in the sidebar; put the mouse on a label to read them.
+
+**Qwen.** The orange magnifier finds pieces by a sentence, best match first. The score is `match`; it only ranks, so the best match for
+something that is not there is still a match. The speech bubble asks a question about the tiles you ticked (8 at most; of a video it
+sees 8 frames).
+
+**Frames** (`uav_frames`). The Embeddings panel has `frames_map` for whole frames and `<model>_map` for the crops around boxes. Color
+by `camera`, `clip` or label. A tight group of crops that are all wrong is a repeated false alarm. The gray magnifier searches by
+image or text with PE. To play a clip's frames, open it, then gear > "Dynamic Groups Navigation" > "video", once.
+
+**Finetunes.** The table under the slider has all runs, best first. Every run starts at its own best cut, the confidence that balances
+misses and false alarms best. In "Show":
+
+| | |
+|---|---|
+| missed, false alarms | of the run chosen under "Of run", most first; they follow the slider |
+| missed by every run | too small, too rare in training, or labeled wrongly |
+| runs differ | what one training learned and another did not |
+| maybe not labeled | false alarms that other runs have too: often a real object. Correct those labels before the next training |
+
+The layout menu at the top right has **compare**, with FiftyOne's own Model Evaluation: open a run, then "Compare against" another.
+The name in the table links to MLflow if the run knows its address.
+
+## Know before you judge
+
+- **"found" and "right" are at one confidence** and an overlap of 0.3 (`match_iou`), which suits tiny boxes. mAP50-95 comes from
+  Ultralytics and is stricter. Use mAP to rank and the pictures to understand.
+- **Labels corrected after a training?** Export them to the same folder and run `finetunes.py` again: all runs are matched with the
+  new labels. Their mAP still belongs to the old ones.
+- **The thermal models need white-hot IR.** The [thermal YOLO26s-P2 card](https://github.com/Devguru-codes/thermal-uav-detection)
+  reports that inverted images drop it to zero. For black-hot footage set `invert_ir: true` on that model.
+- **Classes differ.** The thermal model has no truck, bus or motorcycle; NightEye only finds people. A missing label there is not a
+  miss, and does not count as disagreement.
+- **IR tag**: it comes from `prepare.py`. A dark night scene in gray RGB can pass as IR.
+- **Boxes below 0.1 are not saved** (`predict.conf`), nor boxes of finetunes below 0.05 (`min_conf`).
 
 ## Prepare raw videos
 
@@ -45,7 +88,6 @@ It needs just the SAM environment (torch, torchcodec, numpy, and the kit's `ffmp
 source /path/to/sam31_kit/sam31_env.sh          # fish: sam31_env.fish
 python prepare.py /data/raw /data/clips --frame-a 1920 1080 --crop-b 360 140 1200 800     # your own A and B: left top width height
 python prepare.py ... --cuts cuts.csv           # only these pieces; lines of video,start,end such as flight3.mp4,2:00,3:30
-python explore.py videos=/data/clips            # A and B are not needed for prepared clips
 ```
 
 - **Speed:** one worker per usable CPU. All of it runs on the CPU: the kit's torchcodec has no GPU decoding, and an H100 has no
@@ -69,35 +111,6 @@ Next to `flight3.mp4` comes `flight3.json`. The lists have one entry per frame o
 | `modality` | `rgb`, `ir` or `unsure` |
 | `outside_black`, `color` | what the tag was decided on |
 | `settings` | to recognize a clip made with other settings |
-
-## Look
-
-The menu at the top left ("Unsaved view") has the saved views:
-
-- **shuffled**: random frames, so that you do not only see the striking ones. Start here.
-- **most disagreement**: frames where the models differ most, by the number of boxes that only one of them has. Also a good
-  list of what to label next.
-- **clips**: each clip in order.
-
-In these views every model shows about the same number of boxes per frame (`boxes_per_frame`), separately for IR and RGB,
-because 0.4 from one model does not mean the same as 0.4 from another. The weaker boxes are in the full dataset.
-
-- **One field per model**: switch them on and off in the sidebar. `original_class` on a box is the model's own class name.
-- **Only one model has it**: filter a box attribute such as `visdrone_s_vs_coco_s` on `fp` (only the second model) or `fn` (only
-  the first). Classes that one of the two never learned are left out.
-- **Embeddings panel**: `frames_map` for whole frames, `<model>_map` for the crops around its boxes. Color by `modality`,
-  `clip` or label. A tight group of crops that are all wrong is a repeated false alarm.
-- **Search**: the image icon finds frames or crops similar to the selected ones; the magnifier takes text.
-
-## Know before you judge
-
-- **IR tag**: `ir` = black outside B and no color inside it; `unsure` = black outside but colored inside, such as a color palette.
-  A dark night scene in gray RGB can pass as IR. Sort by `outside_black` and `color` to check, and change `ir:` if needed.
-- **The thermal models need white-hot IR.** The [thermal YOLO26s-P2 card](https://github.com/Devguru-codes/thermal-uav-detection)
-  reports that inverted images drop it to zero. For black-hot footage set `invert_ir: true` on that model.
-- **Classes differ.** The thermal model has no truck, bus or motorcycle; NightEye only finds people. A missing label there is
-  not a miss.
-- **Equal counts are not equal quality.** A model with nothing to find still shows its best guesses.
 
 ## Install
 

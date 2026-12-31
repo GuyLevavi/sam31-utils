@@ -2,23 +2,11 @@ defaults:
   - _self_
   - override hydra/job_logging: disabled
 
-videos: ???             # a video, or a folder of videos (searched recursively)
-name: uav               # dataset name in FiftyOne
-out: explore_data       # where the sampled frames are written
-fps: 1                  # frames sampled per second of video
-
-# Pixels in the original video. Every frame, RGB too, is cropped to crop_b.
-frame_a_width: ???      # A: the full video frame
-frame_a_height: ???
-crop_b_left: ???        # B: the smaller box inside A that IR fills
-crop_b_top: ???
-crop_b_width: ???
-crop_b_height: ???
-
-ir:                     # a frame is IR when A outside B is black and B has no color
-  black_level: 20       # a pixel this dark or darker (0-255) counts as black
-  min_black: 0.9        # share of the pixels outside B that must be black
-  max_color: 8          # mean (max - min) of R, G, B inside B; 0 is pure gray
+videos: ???             # clips from prepare.py: one, or a folder of them (searched recursively)
+name: uav               # dataset of videos in FiftyOne; single frames go to <name>_frames
+out: explore_data       # where the single frames are written
+frames_per_second: 1    # how many single frames to keep; boxes are made on every frame of the video
+piece_seconds: 10       # clips are sorted and searched in pieces about this long; clips that Qwen described use its segments
 
 models:                 # name shown in FiftyOne: weights, or {weights: x.pt, ...} with settings only for this model
   visdrone_s: visdrone_yolo26s_p2.pt
@@ -30,12 +18,12 @@ models:                 # name shown in FiftyOne: weights, or {weights: x.pt, ..
 
 predict:                # any Ultralytics predict setting
   imgsz: 1280
-  conf: 0.01            # keep weak boxes; boxes_per_frame decides what is shown
-  max_det: 1000
+  conf: 0.1             # weaker boxes are not saved at all; the slider in the App starts at start_conf
+  max_det: 300
   batch: 16
   quantize: 16          # half precision
 
-boxes_per_frame: 10     # each model gets its own confidence cut, for IR and for RGB, that shows this many on average
+start_conf: 0.3         # what the App shows before you move the slider, and what models are compared at
 match_iou: 0.3          # two models agree on a box when class matches and overlap is at least this (low: tiny boxes)
 
 pe: null                # folder with PE-Core's open_clip_config.json and open_clip_model.safetensors; null = skip PE
