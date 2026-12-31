@@ -1,0 +1,8 @@
+# @package _global_
+# Which starting weights? Small models only, every clip, two seeds. Put the four files in the folder you run from.
+hydra:
+  mode: MULTIRUN
+  sweeper:
+    params:
+      model: yolo26s.pt,visdrone_yolo26s_p2.pt,nighteye_v2.pt,thermal_yolo26s_p2.pt
+      seed: 0,1

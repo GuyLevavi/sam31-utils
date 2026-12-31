@@ -2,8 +2,12 @@ dataset: ???            # folder the labeler exported (has data.yaml and images/
 model: yolo26s.pt       # or a path, such as visdrone_yolo26s_p2.pt
 clips: null             # number of train clips, null = all
 seed: 0                 # picks the clips and seeds training
+ir: as_is               # IR frames: as_is, inverted (black-hot <-> white-hot) or random (see infrared.py)
+ignore: []              # class names to leave out for now, such as [person] (see ignore.py)
 weights: .              # folder with the yolo26*.pt files
 tracking_uri: ${oc.env:MLFLOW_TRACKING_URI,"sqlite:///mlflow.db"}
+experiment: null        # MLflow experiment, null = name of the dataset folder
+registered_model: yolo-finetune   # every finished run becomes a version of it in the model registry, null = off
 
 train:                  # any Ultralytics train setting
   epochs: 100

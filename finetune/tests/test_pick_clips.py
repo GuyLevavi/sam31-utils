@@ -2,9 +2,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from ultralytics.utils import YAML
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-from finetune import pick_clips  # noqa: E402
+from finetune import pick_clips, val_splits  # noqa: E402
 
 
 @pytest.fixture
@@ -37,3 +38,11 @@ def test_default_is_every_clip(dataset, tmp_path):
 def test_rejects_impossible_counts(dataset, tmp_path, count):
     with pytest.raises(ValueError):
         pick_clips(dataset, count, 0, tmp_path / "bad")
+
+
+def test_rgb_and_ir_sets_follow_a_moved_export(dataset, tmp_path):
+    assert val_splits(dataset, tmp_path / "none") == {}
+    (dataset / "data_ir.yaml").write_text("path: /old/place\nval: val_ir.txt\nnames:\n  0: person\n")
+    splits = val_splits(dataset, tmp_path / "ir")
+    assert list(splits) == ["ir"]
+    assert YAML.load(splits["ir"]) == {"path": str(dataset), "val": "val_ir.txt", "names": {0: "person"}}
