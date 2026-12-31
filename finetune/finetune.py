@@ -19,7 +19,7 @@ import hydra
 import mlflow
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf
-from ultralytics import YOLO, settings
+from ultralytics import YOLO
 from ultralytics.utils import YAML
 from ultralytics.models.yolo.detect import DetectionTrainer, DetectionValidator
 from ultralytics.utils.torch_utils import model_info_for_loggers
@@ -47,6 +47,15 @@ def pick_clips(dataset: Path, count: int | None, seed: int, out: Path) -> tuple[
     return out / "data.yaml", count
 
 
+def labels_version(dataset: Path, out: Path) -> str:
+    """Changes when a frame or a label of the chosen train clips or of the val clips changes."""
+    digest = hashlib.sha1()
+    for image in [Path(line) for line in (out / "train.txt").read_text().split("\n") if line] + sorted((dataset / "images/val").glob("*.jpg")):
+        label = dataset / "labels" / image.parent.name / f"{image.stem}.txt"
+        digest.update(image.name.encode() + (label.read_bytes() if label.exists() else b"none"))
+    return digest.hexdigest()
+
+
 def val_splits(dataset: Path, out: Path) -> dict[str, Path]:
     """The export's RGB-only and IR-only val sets (data_rgb.yaml, data_ir.yaml), usable after the folder was moved."""
     splits = {tag: dataset / f"data_{tag}.yaml" for tag in ("rgb", "ir") if (dataset / f"data_{tag}.yaml").exists()}
@@ -59,6 +68,7 @@ def val_splits(dataset: Path, out: Path) -> dict[str, Path]:
 
 @hydra.main(version_base="1.3", config_path="conf", config_name="config")
 def main(cfg: DictConfig) -> None:
+    from ultralytics import settings  # not at the top: it holds a lock, which hydra/launcher=joblib cannot send to its workers
     out = Path(HydraConfig.get().runtime.output_dir)
     dataset = Path(cfg.dataset).resolve()
     data, clips = pick_clips(dataset, cfg.clips, cfg.seed, out)
@@ -74,23 +84,29 @@ def main(cfg: DictConfig) -> None:
         train["classes"] = others
     settings.update({"mlflow": True, "weights_dir": str(Path(cfg.weights).resolve())})
     mlflow.set_tracking_uri(cfg.tracking_uri)
-    mlflow.set_experiment(dataset.name)
+    mlflow.set_experiment(cfg.experiment or dataset.name)
 
     # A finished run with the same settings is not trained again, so an interrupted study can simply be restarted.
     settings_used = [str(dataset), clips, cfg.seed, cfg.model, train, *splits] + ([] if cfg.ir == "as_is" else [cfg.ir])
     settings_used += [{"ignore": ignored}] if ignored else []
     key = hashlib.sha1(json.dumps(settings_used, sort_keys=True).encode()).hexdigest()
     finished = mlflow.search_runs(filter_string=f"tags.key = '{key}' and attributes.status = 'FINISHED'")
+    labels = labels_version(dataset, out)
+    if len(finished):
+        saved = finished["tags.labels"] if "tags.labels" in finished else finished["run_id"].map(lambda _: None)
+        finished = finished[saved.isna() | (saved == labels)]
+        if len(finished) and saved.loc[finished.index].isna().all():
+            print("This run is from before labels were tracked. If you changed labels since, delete it in MLflow to train again.")
     if len(finished):
         print(f"Already trained: {cfg.model}, {clips} clips, ir {cfg.ir}, seed {cfg.seed}")
-        register(finished.run_id[0], cfg.registered_model)
+        register(finished.run_id.iloc[0], cfg.registered_model)
         return
 
     classes = train.get("classes")  # class ids to train on, None = all
     left_out = "_no-" + "-".join(cfg.ignore) if ignored else "" if classes is None else "_classes-" + "-".join(map(str, classes))
     name = (f"{Path(cfg.model).stem}_{clips}clips{'' if cfg.ir == 'as_is' else f'_ir-{cfg.ir}'}"
             f"{left_out}_s{cfg.seed}")
-    tags = {"key": key, "study": HydraConfig.get().runtime.choices.get("study") or "none"}
+    tags = {"key": key, "labels": labels, "study": HydraConfig.get().runtime.choices.get("study") or "none"}
     with mlflow.start_run(run_name=name, tags=tags) as run, recorded(out) as upload_log:
         mlflow.log_params({"clips": clips, "dataset": str(dataset), "ir": cfg.ir, "ignore": ",".join(cfg.ignore or []) or "none"})
         attempt("write the views", views.write, run.info.experiment_id)
@@ -102,6 +118,7 @@ def main(cfg: DictConfig) -> None:
         yolo.add_callback("on_fit_epoch_end", upload_log)
         yolo.train(data=str(data), seed=cfg.seed, project=str(out), name="train", **train,  # Ultralytics logs the rest
                    trainer=with_ir(DetectionTrainer, infrared, cfg.ir) if infrared else None)
+        mlflow.set_tag("batch_used", yolo.trainer.batch_size)  # Ultralytics halves the batch when the GPU runs out of memory
         mlflow.log_metrics({k.replace("(ms)", "_ms"): v for k, v in model_info_for_loggers(yolo.trainer).items()})
 
         scored = {tag: (split, cfg.ir) for tag, split in splits.items()}

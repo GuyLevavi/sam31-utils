@@ -14,6 +14,7 @@ size is enough, which starting weights are best, and whether inverting IR helps.
 | inverted IR frames | `infrared.py` |
 | leaving a class out | `ignore.py` |
 | images/s, time waiting for data, peak VRAM in MLflow | `speed_log.py` |
+| decoding images ahead of training | `cache_npy.py` |
 | one table and two charts over all seeds | `report.py` |
 
 ## Use
@@ -26,6 +27,7 @@ python finetune.py dataset=/data/yolo_export +study=labels            # 5, 10, 2
 python finetune.py dataset=/data/yolo_export +study=size              # n, s, m x 2 seeds
 python finetune.py dataset=/data/yolo_export +study=pretrain          # COCO, VisDrone, NightEye, thermal x 2 seeds
 python finetune.py dataset=/data/yolo_export +study=ir                # IR as it is, inverted, random x 2 seeds
+python finetune.py dataset=/data/yolo_export +study=speed             # batch, deterministic, half precision
 python report.py yolo_export                                          # table + report.csv + report.png
 mlflow ui --backend-store-uri sqlite:///mlflow.db                     # http://127.0.0.1:5000, no login
 ```
@@ -34,10 +36,24 @@ mlflow ui --backend-store-uri sqlite:///mlflow.db                     # http://1
   or edit `conf/`. `+` adds a setting that `conf/` does not list.
 - Put the weight files in the current folder, or pass `weights=/path/to/folder`.
 - A shared MLflow server: set `MLFLOW_TRACKING_URI` before running either script.
-- The studies share runs: a finished run with the same settings is skipped. Restart an interrupted study with the same
+- The studies share runs: a finished run with the same settings and the same labels is skipped. After you correct labels and
+  export to the same folder, the affected runs train again, and `report.py` uses the newest run of each setting. Restart an interrupted study with the same
   command; the run that was cut off starts over.
 - `report.py` averages runs that differ only in seed or `train.epochs`, so delete quick test runs in MLflow first.
 - The MLflow experiment is named after the dataset folder.
+
+## Faster training
+
+[PERFORMANCE.md](PERFORMANCE.md) says what to watch during training, what each reading means and what to change.
+
+`+study=speed` runs eight short trainings in their own MLflow experiment, `speed`. Compare `speed/images_per_s` of the last epoch,
+then put the winner on the command line or in `conf/config.yaml`. Look at `batch_used` too: Ultralytics halves the batch when the
+GPU runs out of memory. Settings are part of what makes a run "the same", so choose before a study, not halfway.
+`speed/val_pct` is the share of an epoch spent on validation, `speed/data_wait_pct` the share spent waiting for images.
+
+To run a study two runs at a time, install `hydra-joblib-launcher` and add `hydra/launcher=joblib hydra.launcher.n_jobs=2`.
+It needs an MLflow server (`MLFLOW_TRACKING_URI`), not `mlflow.db`. The peak VRAM of both runs together must fit on the GPU, and the
+P2 models need clearly more than the plain ones. It only helps when one run leaves the GPU partly idle.
 
 ## Black-hot IR
 

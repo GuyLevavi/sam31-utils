@@ -24,15 +24,18 @@ unpack script never touches an existing folder. Keep the local behaviour where t
 | `finetune.py` | uses the new modules, scores RGB and IR separately, leaves classes out of those scores too | see the list below |
 | `tracking.py` (new) | run log, upload of every file, model registry, `run.json` | copy |
 | `views.py` (new) | the ready-made MLflow views | copy |
+| `PERFORMANCE.md` (new) | how to watch and improve training speed | copy |
+| `cache_npy.py` (new) | optional, decodes images ahead of training | copy |
 | `ignore.py` (new) | leaves classes out of training without teaching them as background | copy |
 | `infrared.py` (new) | inverts IR frames while loading, never on disk | copy |
 | `speed_log.py` (new) | images per second and the share of time spent waiting for data | copy |
-| `report.py` | RGB and IR columns, groups by classes and IR handling | replace unless changed locally |
-| `conf/config.yaml` | three new keys: `ir: as_is`, `ignore: []` and `registered_model: yolo-finetune` | add the three lines |
+| `conf/study/speed.yaml` (new) | short runs that compare speed settings | copy |
+| `report.py` | newest run of each setting, RGB and IR columns, groups by classes and IR handling | replace unless changed locally |
+| `conf/config.yaml` | four new keys: `ir: as_is`, `ignore: []`, `experiment: null` and `registered_model: yolo-finetune` | add the four lines |
 | `conf/study/pretrain.yaml`, `conf/study/ir.yaml` (new) | two studies | copy; check the weight file names |
 | `tests/` | new tests and test images | copy |
 
-In `finetune.py`, five things matter:
+In `finetune.py`, these things matter:
 
 - The `mlflow.start_run(...)` line also enters `recorded(out)`. That wrapper uploads the log and files, also when a run fails.
 - `yolo.train(...)` and the later `.val(...)` calls get `trainer=` / `validator=` only when `ir` is not `as_is`.
@@ -40,7 +43,10 @@ In `finetune.py`, five things matter:
   would otherwise count as missed in the RGB and IR scores.
 - `register(...)` comes after the `with` block, so that only finished runs reach the registry.
 - The `key` tag decides whether a run was already trained. `ir` and `ignore` are only part of it when used,
-  so earlier finished runs still count. A local change to what goes into `key` makes finished runs train again.
+  so earlier finished runs still count.
+- The `labels` tag is a hash of the labels a run used. Changed labels train again. Runs without the tag count as finished, with a
+  printed note, so delete those in MLflow if their labels changed since.
+- `settings` is imported inside `main()`, because parallel studies fail when it is at the top. A local change to what goes into `key` makes finished runs train again.
 
 ## Things other tools rely on
 
@@ -52,7 +58,7 @@ In `finetune.py`, five things matter:
 
 ## Needs
 
-No new packages. The MLflow address comes from `MLFLOW_TRACKING_URI`, as before; put logins in MLflow's own environment variables.
+No new packages, except `hydra-joblib-launcher` if you want to run a study in parallel. The MLflow address comes from `MLFLOW_TRACKING_URI`, as before; put logins in MLflow's own environment variables.
 Uploads, views and registration are best-effort: if the server refuses one, the run prints it and goes on.
 
 ## Try it

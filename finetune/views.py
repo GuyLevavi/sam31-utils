@@ -35,7 +35,7 @@ VIEWS = {
     "curves": ("Training curves", "finished or overfitting?",
                [line(SCORES[0]), line("train/box_loss", "val/box_loss"), line("train/cls_loss", "val/cls_loss"), line("metrics/recallB", "metrics/precisionB")], []),
     "speed": ("Speed", "waiting for data?",
-              [line("speed/images_per_s"), line("speed/data_wait_pct"), line("speed/peak_vram_reserved_GiB"), bar("model/speed_PyTorch_ms")], []),
+              [line("speed/images_per_s"), line("speed/data_wait_pct"), line("speed/val_pct"), line("speed/peak_vram_reserved_GiB"), bar("model/speed_PyTorch_ms")], []),
 }
 
 

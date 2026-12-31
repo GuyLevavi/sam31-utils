@@ -1,0 +1,13 @@
+# @package _global_
+# Which settings train fastest on this machine? Short runs in their own MLflow experiment, not registered.
+# Compare speed/images_per_s of the last epoch. Run it alone on the GPU.
+experiment: speed
+registered_model: null
+train: {epochs: 3, fraction: 0.3, plots: false}
+hydra:
+  mode: MULTIRUN
+  sweeper:
+    params:
+      train.batch: 16,32
+      +train.deterministic: true,false
+      +train.amp: true,bf16

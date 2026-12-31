@@ -21,6 +21,7 @@ mlflow.set_tracking_uri(sys.argv[2] if len(sys.argv) > 2 else os.environ.get("ML
 runs = mlflow.search_runs(experiment_names=[sys.argv[1]], filter_string="attributes.status = 'FINISHED'")
 if runs.empty:
     sys.exit(f"No finished runs in experiment '{sys.argv[1]}'")
+runs = runs.sort_values("start_time").drop_duplicates("tags.key", keep="last")  # after a label change only the new run counts
 runs["model"] = runs["params.model"].map(lambda p: Path(p).stem)
 runs["ir"] = runs.get("params.ir", pd.Series(index=runs.index, dtype=object)).fillna("as_is")  # runs from before the setting
 classes = runs.get("params.classes", pd.Series(index=runs.index, dtype=object)).fillna("None")
