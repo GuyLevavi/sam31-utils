@@ -29,7 +29,6 @@ unpack script never touches an existing folder. Keep the local behaviour where t
 | `speed_log.py` (new) | images per second and the share of time spent waiting for data | copy |
 | `report.py` | RGB and IR columns, groups by classes and IR handling | replace unless changed locally |
 | `conf/config.yaml` | three new keys: `ir: as_is`, `ignore: []` and `registered_model: yolo-finetune` | add the three lines |
-| `conf/study/labels.yaml` | fixes the optimizer, see below | replace unless changed locally |
 | `conf/study/pretrain.yaml`, `conf/study/ir.yaml` (new) | two studies | copy; check the weight file names |
 | `tests/` | new tests and test images | copy |
 
@@ -41,15 +40,7 @@ In `finetune.py`, five things matter:
   would otherwise count as missed in the RGB and IR scores.
 - `register(...)` comes after the `with` block, so that only finished runs reach the registry.
 - The `key` tag decides whether a run was already trained. `ir` and `ignore` are only part of it when used,
-  so earlier finished runs still count, except those of the labels study (below). A local change to what goes into `key` makes finished runs train again.
-
-## The labels study trains again
-
-`conf/study/labels.yaml` now fixes the optimizer. Before, Ultralytics chose it from the number of images: at 100 epochs, AdamW up
-to 6400 images and MuSGD above. The study could therefore change optimizer between two label counts. Finished runs of this
-study count as different settings and train again if it is restarted. To keep them instead, keep the old file.
-Look for `optimizer:` in the logs of the old runs: if all used the same one, they are still a fair comparison.
-`report.py` would average old and new runs of one label count, so delete the old ones in MLflow or keep the old file.
+  so earlier finished runs still count. A local change to what goes into `key` makes finished runs train again.
 
 ## Things other tools rely on
 

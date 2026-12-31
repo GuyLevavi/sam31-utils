@@ -34,7 +34,7 @@ mlflow ui --backend-store-uri sqlite:///mlflow.db                     # http://1
   or edit `conf/`. `+` adds a setting that `conf/` does not list.
 - Put the weight files in the current folder, or pass `weights=/path/to/folder`.
 - A shared MLflow server: set `MLFLOW_TRACKING_URI` before running either script.
-- The studies share runs, except `labels`, which fixes the optimizer: a finished run with the same settings is skipped. Restart an interrupted study with the same
+- The studies share runs: a finished run with the same settings is skipped. Restart an interrupted study with the same
   command; the run that was cut off starts over.
 - `report.py` averages runs that differ only in seed or `train.epochs`, so delete quick test runs in MLflow first.
 - The MLflow experiment is named after the dataset folder.
@@ -75,6 +75,8 @@ The model still has an untrained person output, so pass the other classes when y
 
 - **More labels:** mAP still rising from 10 to 20 clips by clearly more than the spread means label more. Flat means more
   of the same will not help much; look at the per-class curves and `mAP_small` in MLflow and label what is weak.
+  Above 6400 training images (at 100 epochs) Ultralytics switches optimizer by itself. If a labels study crosses that, fix it with
+  `+train.optimizer=AdamW +train.lr0=0.001 +train.momentum=0.9 +train.warmup_bias_lr=0`, so that only the labels differ.
 - **Model size:** take the smallest model within the spread of the best one. `ms` is measured on the training machine, so
   time the chosen model on the real hardware.
 - **Starting weights:** `+study=pretrain` trains `yolo26s.pt`, `visdrone_yolo26s_p2.pt`, `nighteye_v2.pt` and
