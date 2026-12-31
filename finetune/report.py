@@ -23,11 +23,14 @@ if runs.empty:
     sys.exit(f"No finished runs in experiment '{sys.argv[1]}'")
 runs["model"] = runs["params.model"].map(lambda p: Path(p).stem)
 runs["ir"] = runs.get("params.ir", pd.Series(index=runs.index, dtype=object)).fillna("as_is")  # runs from before the setting
+classes = runs.get("params.classes", pd.Series(index=runs.index, dtype=object)).fillna("None")
+runs["classes"] = classes.replace("None", "all")
 runs["clips"] = runs["params.clips"].astype(int)
 runs["imgsz"] = runs["params.imgsz"].astype(int)
 for name, metric in {**SCORES, **OTHER}.items():
-    runs[name] = runs.get(f"metrics.{metric}", float("nan"))
-groups = runs.groupby(["model", "ir", "imgsz", "clips"])
+    runs[name] = pd.to_numeric(runs.get(f"metrics.{metric}", pd.Series(index=runs.index, dtype=float)))
+    runs[name] = runs[name].where(runs[name] >= 0)  # -1 = no objects of that size
+groups = runs.groupby(["model", "classes", "ir", "imgsz", "clips"])
 mean, spread = groups[[*SCORES, *OTHER]].mean(), groups[[*SCORES]].std()
 table = mean[[*SCORES]].join(spread.add_suffix("_spread")).join(mean[[*OTHER]])
 table.insert(0, "runs", groups.size())
@@ -36,14 +39,14 @@ print(table.round(3).to_string())
 table.to_csv("report.csv")
 
 
-def label(model: str, ir: str, imgsz: int) -> str:
-    return f"{model} @{imgsz}" + ("" if ir == "as_is" else f", IR {ir}")
+def label(model: str, classes: str, ir: str, imgsz: int) -> str:
+    return f"{model} @{imgsz}" + ("" if classes == "all" else f", classes {classes}") + ("" if ir == "as_is" else f", IR {ir}")
 
 
 figure, (left, right) = plt.subplots(1, 2, figsize=(13, 5), layout="constrained")
-for (model, ir, imgsz), curve in table.reset_index().groupby(["model", "ir", "imgsz"]):
-    error = spread.loc[(model, ir, imgsz), "mAP"].fillna(0).tolist()
-    curve.plot(x="clips", y="mAP", yerr=error, marker="o", capsize=4, label=label(model, ir, imgsz), ax=left)
+for (model, classes, ir, imgsz), curve in table.reset_index().groupby(["model", "classes", "ir", "imgsz"]):
+    error = spread.loc[(model, classes, ir, imgsz), "mAP"].fillna(0).tolist()
+    curve.plot(x="clips", y="mAP", yerr=error, marker="o", capsize=4, label=label(model, classes, ir, imgsz), ax=left)
 left.set(xlabel="training clips", ylabel="mAP50-95", title="All val images", ylim=(0, None))
 most = mean.index.get_level_values("clips").max()
 shown = [name for name in SCORES if name in table]

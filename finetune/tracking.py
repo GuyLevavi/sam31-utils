@@ -2,6 +2,7 @@
 
 A problem on the MLflow side is printed and never stops a training run.
 """
+import json
 import re
 import traceback
 from contextlib import contextmanager
@@ -57,6 +58,19 @@ def _upload_missing(client: mlflow.MlflowClient, run_id: str, out: Path) -> None
         if target.parts[0] not in there:
             folder = target.parent.as_posix().replace(".hydra", "settings")
             client.log_artifact(run_id, str(file), None if folder == "." else folder)
+
+
+def write_summary(run_id: str, out: Path) -> None:
+    """run.json: what the run was and scored, so that other tools can read a run folder without MLflow."""
+    run, uri = mlflow.MlflowClient().get_run(run_id), mlflow.get_tracking_uri()
+    page = f"{uri.rstrip('/')}/#/experiments/{run.info.experiment_id}/runs/{run_id}" if uri.startswith("http") else None
+    params, tags = run.data.params, run.data.tags
+    summary = {"name": run.info.run_name, "mlflow_run_id": run_id, "mlflow_url": page, "study": tags.get("study"),
+               **{key: params.get(key) for key in ("dataset", "model", "ir")},
+               **{key: int(params[key]) for key in ("clips", "seed", "imgsz") if key in params},
+               "classes": None if params.get("classes") in (None, "None") else json.loads(params["classes"]),
+               "scores": {k: v for k, v in run.data.metrics.items() if k.startswith(("metrics/", "rgb/", "ir/", "ir_inverted/", "model/"))}}
+    (out / "run.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
 
 def register(run_id: str, name: str | None) -> None:

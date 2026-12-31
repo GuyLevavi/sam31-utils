@@ -24,9 +24,10 @@ from ultralytics.utils import YAML
 from ultralytics.models.yolo.detect import DetectionTrainer, DetectionValidator
 from ultralytics.utils.torch_utils import model_info_for_loggers
 
+import views
 from infrared import ir_frames, with_ir
 from speed_log import add_speed_log
-from tracking import recorded, register
+from tracking import attempt, recorded, register, write_summary
 
 
 def pick_clips(dataset: Path, count: int | None, seed: int, out: Path) -> tuple[Path, int]:
@@ -78,9 +79,13 @@ def main(cfg: DictConfig) -> None:
         register(finished.run_id[0], cfg.registered_model)
         return
 
-    name = f"{Path(cfg.model).stem}_{clips}clips{'' if cfg.ir == 'as_is' else f'_ir-{cfg.ir}'}_s{cfg.seed}"
-    with mlflow.start_run(run_name=name, tags={"key": key}) as run, recorded(out) as upload_log:
+    classes = train.get("classes")  # class ids to train on, None = all
+    name = (f"{Path(cfg.model).stem}_{clips}clips{'' if cfg.ir == 'as_is' else f'_ir-{cfg.ir}'}"
+            f"{'' if classes is None else '_classes-' + '-'.join(map(str, classes))}_s{cfg.seed}")
+    tags = {"key": key, "study": HydraConfig.get().runtime.choices.get("study") or "none"}
+    with mlflow.start_run(run_name=name, tags=tags) as run, recorded(out) as upload_log:
         mlflow.log_params({"clips": clips, "dataset": str(dataset), "ir": cfg.ir})
+        attempt("write the views", views.write, run.info.experiment_id)
         yolo = YOLO(cfg.model)
         add_speed_log(yolo)
         yolo.add_callback("on_train_start", upload_log)
@@ -94,9 +99,11 @@ def main(cfg: DictConfig) -> None:
             scored["ir_inverted"] = (splits["ir"], "inverted")  # does it handle both kinds of IR?
         for tag, (split, ir) in scored.items():
             scores = YOLO(yolo.trainer.best).val(
-                data=str(split), imgsz=cfg.train.imgsz, batch=cfg.train.batch, save_json=True, project=str(out), name=f"val_{tag}",
+                data=str(split), imgsz=cfg.train.imgsz, batch=cfg.train.batch, classes=classes, save_json=True,
+                project=str(out), name=f"val_{tag}",
                 validator=with_ir(DetectionValidator, infrared, ir) if infrared else None).results_dict
             mlflow.log_metrics({f"{tag}/{k.removeprefix('metrics/').replace('(B)', '')}": v for k, v in scores.items()})
+        attempt("write run.json", write_summary, run.info.run_id, out)
     register(run.info.run_id, cfg.registered_model)
 
 

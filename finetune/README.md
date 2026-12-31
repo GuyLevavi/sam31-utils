@@ -10,6 +10,7 @@ size is enough, which starting weights are best, and whether inverting IR helps.
 | run history, comparison page, weights | MLflow, through Ultralytics' own MLflow callback |
 | whole-clip subsets, RGB and IR scores, skipping finished runs | `finetune.py` |
 | console log, remaining files and model registry in MLflow | `tracking.py` |
+| ready-made MLflow views | `views.py` |
 | inverted IR frames | `infrared.py` |
 | images/s, time waiting for data, peak VRAM in MLflow | `speed_log.py` |
 | one table and two charts over all seeds | `report.py` |
@@ -47,14 +48,24 @@ change. Which frames are IR comes from `frames.csv` (labeler v13 or later). It c
 
 A model trained with `ir=inverted` needs inverted IR frames when you use it, too.
 
+## Leave a class out
+
+`'+train.classes=[1,2,3,4,5]'` trains and scores without class 0 (person) and needs no other export or class numbers. Its
+labels are ignored in training and in every score, so those objects count as background. Use it when a class has too few
+labels. The model keeps its output for that class and learns to leave it empty. `report.py` keeps such runs apart from runs
+on all classes; their mAP is over fewer classes, so compare them per class.
+
 ## In MLflow
 
+- **Views:** the links at the top of the experiment open its runs as Best runs, Models, More labels, Training curves or Speed.
+  They are written again at every run. MLflow has no official call for this, so check them after an MLflow upgrade.
 - **Log of a run:** open the run, Artifacts, `console.log`. It is refreshed after every epoch, and also kept when a run fails.
 - **Files:** everything Ultralytics wrote, with the RGB and IR plots in `val_rgb/` and `val_ir/`, and the settings in `settings/`.
 - **Models:** each finished run becomes a version of `yolo-finetune`, tagged with its model, clips, IR setting and scores.
   Runs that finished before this existed are added when you start their study again; they are not trained again.
   Change the name with `registered_model=...`, or turn it off with `registered_model=null`. To load a version:
   `YOLO(mlflow.artifacts.download_artifacts("models:/yolo-finetune/3") + "/best.pt")`.
+- `run.json` in each run folder has the run's settings, scores and MLflow page, for tools that read `runs/`.
 - If the server refuses an upload or the registry, training goes on and prints a line starting with `MLflow: could not`.
 
 ## Read the result
@@ -74,7 +85,7 @@ A model trained with `ir=inverted` needs inverted IR frames when you use it, too
 - With two seeds the spread is itself a rough number. For a close call add seeds: `'hydra.sweeper.params.seed="0,1,2,3"'`.
 - Fewer clips also means fewer training steps at the same number of epochs. If the small sets have not levelled off in
   `results.csv`, raise `train.epochs`.
-- "Small" is under 32 x 32 px. Targets under 16 px are not reported separately. -1 means the val clips have none.
+- "Small" is under 32 x 32 px. Targets under 16 px are not reported separately. Empty in the table, or -1 in MLflow, means the val clips have none.
 - The val clips also pick the best epoch, so the scores are slightly optimistic. Compare runs with them; do not quote them.
 
 ## Install on the pod (offline)
